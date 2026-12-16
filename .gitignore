@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Local runtime / secrets / logs
+.env
+.env.*
+*.log
+*.tmp
+*.pem
+dist/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Agent workspace (local mission state, not product)
+.opencode/
+
+# Local test artifacts
+tmp/
+coverage/
