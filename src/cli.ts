@@ -1,0 +1,80 @@
+#!/usr/bin/env bun
+import { loadConfig, ConfigError, getPaths } from "./config";
+import { formatDoctor, runDoctor } from "./doctor";
+import { sendControlCommand } from "./state";
+
+const HELP = [
+  "opendive — open-source real-time voice computer-use assistant for Omarchy",
+  "",
+  "Commands:",
+  "  daemon            Run the OpenDive daemon in the foreground",
+  "  listen            Toggle Hex dictation to give OpenDive an instruction",
+  "  stop              Stop the current task / cancel listening",
+  "  status [--json]   Show daemon state",
+  "  doctor [--json]   Check required tools and configuration",
+  "  help              Show this help",
+  "",
+].join("\n");
+
+async function main(argv: string[]): Promise<number> {
+  const [command = "help", ...args] = argv;
+  const flags = new Set(args.filter((a) => a.startsWith("--")));
+  try {
+    if (command === "help" || flags.has("--help") || command === "-h") {
+      console.log(HELP);
+      return 0;
+    }
+    if (command === "doctor") {
+      const checks = await runDoctor();
+      if (flags.has("--json")) console.log(JSON.stringify(checks, null, 2));
+      else console.log(formatDoctor(checks));
+      return checks.some((c) => c.required && !c.ok) ? 1 : 0;
+    }
+    if (command === "status") {
+      const paths = getPaths();
+      try {
+        const result = await sendControlCommand(paths.controlSocket, "status");
+        if (flags.has("--json")) console.log(JSON.stringify(result));
+        else console.log("phase=" + String((result as { phase?: string }).phase ?? "unknown"));
+        return 0;
+      } catch {
+        console.error("OpenDive daemon is not running");
+        return 1;
+      }
+    }
+    if (command === "listen" || command === "stop") {
+      const paths = getPaths();
+      try {
+        const result = await sendControlCommand(paths.controlSocket, command);
+        if (flags.has("--json")) console.log(JSON.stringify(result));
+        else console.log((result as { message?: string }).message ?? command + ": ok");
+        return 0;
+      } catch (error) {
+        console.error("Could not reach OpenDive daemon: " + (error instanceof Error ? error.message : String(error)));
+        return 1;
+      }
+    }
+    if (command === "daemon") {
+      const { runDaemon } = await import("./daemon");
+      const config = loadConfig();
+      await runDaemon({ config });
+      return 0;
+    }
+    console.error("Unknown command: " + command);
+    console.error(HELP);
+    return 2;
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      console.error("Config error: " + error.message);
+      return 2;
+    }
+    console.error(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+}
+
+if (import.meta.main) {
+  main(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
+}

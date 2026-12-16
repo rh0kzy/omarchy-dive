@@ -1,0 +1,210 @@
+import { accessSync, constants, existsSync } from "node:fs";
+import { loadConfig, getPaths, Config, OpenDivePaths } from "./config";
+import { runCommand, RunCommand } from "./exec";
+import { resolveOpenCodeToken, OpenCodeAuthError } from "./opencode-auth";
+
+export interface DoctorCheck {
+  name: string;
+  ok: boolean;
+  required: boolean;
+  detail: string;
+}
+
+export interface DoctorDeps {
+  run?: RunCommand;
+  fetch?: typeof fetch;
+  which?: (cmd: string) => string | null;
+  env?: NodeJS.ProcessEnv;
+  config?: Config;
+  paths?: OpenDivePaths;
+  fileExists?: (path: string) => boolean;
+  accessWritable?: (path: string) => boolean;
+}
+
+const defaultWhich = (cmd: string): string | null => {
+  const result = Bun.spawnSync(["sh", "-c", 'command -v "$1"', "sh", cmd]);
+  const path = result.stdout.toString().trim();
+  return result.exitCode === 0 && path ? path : null;
+};
+
+export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
+  const run = deps.run ?? runCommand;
+  const fetchImpl = deps.fetch ?? fetch;
+  const which = deps.which ?? defaultWhich;
+  const env = deps.env ?? process.env;
+  const config = deps.config ?? loadConfig(env);
+  const paths = deps.paths ?? getPaths(env);
+  const fileExists = deps.fileExists ?? existsSync;
+  const accessWritable =
+    deps.accessWritable ??
+    ((p: string) => {
+      try {
+        accessSync(p, constants.W_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  const checks: DoctorCheck[] = [];
+  const add = (name: string, ok: boolean, detail: string, required = true) => {
+    checks.push({ name, ok, required, detail });
+  };
+
+  add(
+    "bun",
+    typeof Bun !== "undefined",
+    typeof Bun !== "undefined" ? "Bun " + Bun.version : "Bun runtime not detected",
+  );
+
+  const hexStatus = await run("hex", ["status", "--json"], { timeoutMs: 5000 });
+  let hexOk = hexStatus.code === 0 && !hexStatus.timedOut;
+  let hexDetail = hexOk
+    ? "hex status ok"
+    : "hex status failed (exit " + String(hexStatus.code ?? "?") + ": " + (hexStatus.stderr.trim() || hexStatus.error || "timeout") + ")";
+  if (hexOk) {
+    try {
+      const parsed = JSON.parse(hexStatus.stdout) as {
+        app_version?: string;
+        status?: string;
+        permissions?: { ready?: boolean };
+        model?: { name?: string };
+      };
+      hexOk = parsed.permissions?.ready === true;
+      hexDetail =
+        "Hex " +
+        (parsed.app_version ?? "?") +
+        ", permissions " +
+        (parsed.permissions?.ready ? "ready" : "not ready") +
+        ", model " +
+        (parsed.model?.name ?? "?");
+    } catch (error) {
+      hexOk = false;
+      hexDetail = "Could not parse hex status JSON: " + (error instanceof Error ? error.message : String(error));
+    }
+  }
+  add("hex", hexOk, hexDetail);
+
+  let ocOk = false;
+  let ocDetail = "";
+  try {
+    const token = await resolveOpenCodeToken({ env, run });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetchImpl(config.apiBaseUrl + "/models", {
+        headers: { Authorization: "Bearer " + token },
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      if (!response.ok) {
+        ocOk = false;
+        ocDetail = "OpenCode models request failed: HTTP " + response.status;
+      } else {
+        const parsed = JSON.parse(text) as { data?: Array<{ id?: string; name?: string }> };
+        const model = parsed.data?.find((m) => m.id === config.model);
+        ocOk = Boolean(model);
+        ocDetail = model
+          ? "model " + model.id + " (" + (model.name ?? "unknown name") + ")"
+          : "model " + config.model + " not listed";
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (error) {
+    ocOk = false;
+    ocDetail =
+      error instanceof OpenCodeAuthError
+        ? error.message
+        : "OpenCode check failed: " + (error instanceof Error ? error.message : String(error));
+  }
+  add("opencode", ocOk, ocDetail);
+
+  const grim = which("grim");
+  add("grim", Boolean(grim), grim ? "found " + grim : "grim not found (install grim)");
+
+  const monitors = await run("hyprctl", ["monitors", "-j"], { timeoutMs: 5000 });
+  let monOk = monitors.code === 0 && !monitors.timedOut;
+  let monDetail = monOk
+    ? "hyprctl monitors ok"
+    : "hyprctl monitors failed: " + (monitors.stderr.trim() || monitors.error || "timeout");
+  if (monOk) {
+    try {
+      const parsed = JSON.parse(monitors.stdout) as Array<{
+        name?: string;
+        width?: number;
+        height?: number;
+        scale?: number;
+      }>;
+      monOk = Array.isArray(parsed) && parsed.length > 0;
+      const m = parsed[0];
+      monDetail = monOk
+        ? String(parsed.length) +
+          " monitor(s); primary " +
+          String(m?.name) +
+          " " +
+          String(m?.width) +
+          "x" +
+          String(m?.height) +
+          " scale " +
+          String(m?.scale)
+        : "no monitors reported";
+    } catch (error) {
+      monOk = false;
+      monDetail = "Could not parse hyprctl monitors JSON: " + (error instanceof Error ? error.message : String(error));
+    }
+  }
+  add("hyprland", monOk, monDetail);
+
+  const ydotool = which("ydotool");
+  const uinputWritable = accessWritable("/dev/uinput");
+  const ydoService = await run("systemctl", ["--user", "is-active", "ydotool.service"], { timeoutMs: 5000 });
+  const ydoActive = ydoService.code === 0 && ydoService.stdout.trim() === "active";
+  const ydoOk = Boolean(ydotool) && uinputWritable && ydoActive;
+  add(
+    "ydotool",
+    ydoOk,
+    "binary=" +
+      (ydotool ? "yes" : "no") +
+      ", /dev/uinput writable=" +
+      (uinputWritable ? "yes" : "no") +
+      ", service=" +
+      (ydoService.stdout.trim() || "unknown"),
+  );
+
+  const wtype = which("wtype");
+  add("wtype", Boolean(wtype), wtype ? "found " + wtype : "wtype not found (install wtype)");
+
+  const qs = which("qs");
+  const themePath = (env.HOME ?? "") + "/.local/state/omarchy/current/theme/colors.toml";
+  const themeExists = fileExists(themePath);
+  add(
+    "hud",
+    Boolean(qs) && themeExists,
+    "qs=" + (qs ? "yes" : "no") + ", theme colors=" + (themeExists ? "yes" : "no"),
+  );
+
+  add(
+    "config",
+    config.model.length > 0,
+    "model=" + config.model + ", api=" + config.apiBaseUrl + ", maxSteps=" + String(config.maxSteps),
+    false,
+  );
+
+  const runtimeDir = paths.runtimeDir;
+  let runtimeOk = true;
+  try {
+    const parent = runtimeDir.split("/").slice(0, -1).join("/") || "/";
+    runtimeOk = fileExists(parent) || true;
+  } catch {
+    runtimeOk = true;
+  }
+  add("paths", runtimeOk, "state=" + paths.statePath + ", socket=" + paths.controlSocket, false);
+
+  return checks;
+}
+
+export function formatDoctor(checks: DoctorCheck[]): string {
+  return checks
+    .map((c) => (c.ok ? "ok  " : c.required ? "FAIL" : "warn") + "  " + c.name.padEnd(10) + " " + c.detail)
+    .join("\n");
+}
