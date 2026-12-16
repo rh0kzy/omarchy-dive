@@ -1,0 +1,92 @@
+import { describe, expect, test } from "bun:test";
+import { executeToolCall, TOOL_SCHEMAS } from "../src/tools";
+import type { ToolContext } from "../src/tools";
+import type { Actuator } from "../src/actuator";
+import type { ToolCall } from "../src/opencode";
+
+function call(name: string, args: unknown): ToolCall {
+  return { id: "call_1", type: "function", function: { name, arguments: JSON.stringify(args) } };
+}
+
+function makeCtx() {
+  const calls: unknown[][] = [];
+  const annotations: ToolContext["annotations"] = [];
+  const notifications: unknown[][] = [];
+  const actuator = {
+    click: async (...args: unknown[]) => calls.push(["click", ...args]),
+    moveTo: async (...args: unknown[]) => calls.push(["moveTo", ...args]),
+    type: async (...args: unknown[]) => calls.push(["type", ...args]),
+    key: async (...args: unknown[]) => calls.push(["key", ...args]),
+    scroll: async (...args: unknown[]) => calls.push(["scroll", ...args]),
+    drag: async (...args: unknown[]) => calls.push(["drag", ...args]),
+    openApp: async (...args: unknown[]) => calls.push(["openApp", ...args]),
+  } as unknown as Actuator;
+  const ctx: ToolContext = {
+    actuator,
+    monitor: { name: "eDP-1", width: 1920, height: 1080, scale: 1.25, x: 0, y: 0, focused: true },
+    screenshotWidth: 1920,
+    screenshotHeight: 1080,
+    annotations,
+    sleep: async () => {},
+    onAnnotations: (list) => notifications.push(list.map((a) => ({ ...a }))),
+  };
+  return { ctx, calls, annotations, notifications };
+}
+
+describe("tools", () => {
+  test("schemas include core tools and finish", () => {
+    const names = TOOL_SCHEMAS.map((t) => t.function.name);
+    for (const expected of ["click", "type_text", "press_key", "scroll", "drag", "open_app", "annotate", "clear_annotations", "wait", "finish"]) {
+      expect(names).toContain(expected);
+    }
+  });
+
+  test("click maps screenshot pixels to layout coordinates", async () => {
+    const { ctx, calls } = makeCtx();
+    const result = await executeToolCall(call("click", { x: 960, y: 540, button: "left" }), ctx);
+    expect(result.finished).toBe(false);
+    expect(calls[0]).toEqual(["click", 768, 432, "left"]);
+  });
+
+  test("annotate converts circle/arrow/text coordinates and clears", async () => {
+    const { ctx, notifications, annotations } = makeCtx();
+    await executeToolCall(call("annotate", { type: "circle", x: 960, y: 540, radius: 50 }), ctx);
+    expect(annotations[0]).toEqual({ type: "circle", x: 768, y: 432, radius: 40 });
+    await executeToolCall(call("annotate", { type: "arrow", x: 100, y: 100, x2: 960, y2: 540 }), ctx);
+    expect(annotations[1]).toMatchObject({ type: "arrow", x: 80, y: 80, x2: 768, y2: 432 });
+    await executeToolCall(call("annotate", { type: "text", x: 0, y: 0, text: "Click here", color: "#ff00aa" }), ctx);
+    expect(annotations[2]).toMatchObject({ type: "text", x: 0, y: 0, text: "Click here", color: "#ff00aa" });
+    expect(notifications.length).toBe(3);
+    await executeToolCall(call("clear_annotations", {}), ctx);
+    expect(annotations.length).toBe(0);
+    expect(notifications.length).toBe(4);
+  });
+
+  test("finish returns finalMessage, invalid args become model-visible errors", async () => {
+    const { ctx } = makeCtx();
+    const ok = await executeToolCall(call("finish", { message: "All done" }), ctx);
+    expect(ok).toEqual({ name: "finish", output: "Finished", finished: true, finalMessage: "All done" });
+    const bad = await executeToolCall({ id: "c", type: "function", function: { name: "click", arguments: "{oops" } }, ctx);
+    expect(bad.output).toContain("Error:");
+    expect(bad.finished).toBe(false);
+    const outOfRange = await executeToolCall(call("click", { x: 5000, y: 10 }), ctx);
+    expect(outOfRange.output).toContain("Error:");
+  });
+
+  test("type, key, scroll, drag, open_app, wait dispatch safely", async () => {
+    const { ctx, calls } = makeCtx();
+    await executeToolCall(call("type_text", { text: "hello" }), ctx);
+    await executeToolCall(call("press_key", { keys: "ctrl+l" }), ctx);
+    await executeToolCall(call("scroll", { dx: 0, dy: -3 }), ctx);
+    await executeToolCall(call("drag", { from_x: 100, from_y: 100, to_x: 200, to_y: 200 }), ctx);
+    await executeToolCall(call("open_app", { command: "firefox", args: ["--new-window"] }), ctx);
+    await executeToolCall(call("wait", { ms: 100 }), ctx);
+    expect(calls).toEqual([
+      ["type", "hello"],
+      ["key", "ctrl+l"],
+      ["scroll", 0, -3],
+      ["drag", 80, 80, 160, 160, "left"],
+      ["openApp", "firefox", ["--new-window"]],
+    ]);
+  });
+});

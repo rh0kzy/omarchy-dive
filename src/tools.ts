@@ -1,0 +1,312 @@
+import { Actuator, MouseButton } from "./actuator";
+import { ToolCall, ToolSchema } from "./opencode";
+import { Monitor, pixelToLayout } from "./screen";
+import { Annotation } from "./state";
+
+export interface ToolContext {
+  actuator: Actuator;
+  monitor: Monitor;
+  screenshotWidth: number;
+  screenshotHeight: number;
+  annotations: Annotation[];
+  sleep: (ms: number) => Promise<void>;
+  onAnnotations?: (annotations: Annotation[]) => void;
+}
+
+export interface ToolExecution {
+  name: string;
+  output: string;
+  finished: boolean;
+  finalMessage?: string;
+}
+
+const MOUSE_BUTTONS = ["left", "right", "middle"] as const;
+const MAX_ANNOTATIONS = 20;
+
+function pointProps(): Record<string, unknown> {
+  return {
+    x: { type: "integer", description: "X coordinate in screenshot pixels from the left edge" },
+    y: { type: "integer", description: "Y coordinate in screenshot pixels from the top edge" },
+  };
+}
+
+export const TOOL_SCHEMAS: ToolSchema[] = [
+  {
+    type: "function",
+    function: {
+      name: "click",
+      description: "Move the mouse to a point on the current screenshot and click a mouse button.",
+      parameters: {
+        type: "object",
+        properties: { ...pointProps(), button: { type: "string", enum: [...MOUSE_BUTTONS], description: "Mouse button (default left)" } },
+        required: ["x", "y"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "move_mouse",
+      description: "Move the mouse pointer to a point on the current screenshot without clicking.",
+      parameters: { type: "object", properties: pointProps(), required: ["x", "y"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "type_text",
+      description: "Type text into the currently focused input.",
+      parameters: { type: "object", properties: { text: { type: "string", description: "Text to type" } }, required: ["text"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "press_key",
+      description: "Press a keyboard key or shortcut, e.g. Return, Escape, ctrl+l, super+space, Tab.",
+      parameters: { type: "object", properties: { keys: { type: "string", description: "Key or modifier+key combo" } }, required: ["keys"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "scroll",
+      description: "Scroll the mouse wheel by dx and dy steps at the current pointer position.",
+      parameters: { type: "object", properties: { dx: { type: "integer" }, dy: { type: "integer" } }, required: ["dx", "dy"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "drag",
+      description: "Press a mouse button at one point, drag to another point, and release.",
+      parameters: {
+        type: "object",
+        properties: {
+          from_x: { type: "integer" },
+          from_y: { type: "integer" },
+          to_x: { type: "integer" },
+          to_y: { type: "integer" },
+          button: { type: "string", enum: [...MOUSE_BUTTONS] },
+        },
+        required: ["from_x", "from_y", "to_x", "to_y"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "open_app",
+      description: "Launch a desktop application or command directly (no shell).",
+      parameters: {
+        type: "object",
+        properties: {
+          command: { type: "string", description: "Executable name or path" },
+          args: { type: "array", items: { type: "string" }, description: "Arguments" },
+        },
+        required: ["command"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "annotate",
+      description: "Draw an annotation on the screen for the user: a circle, arrow, or text label. Coordinates are screenshot pixels.",
+      parameters: {
+        type: "object",
+        properties: {
+          type: { type: "string", enum: ["circle", "arrow", "text"] },
+          x: { type: "integer" },
+          y: { type: "integer" },
+          x2: { type: "integer", description: "Arrow end x (arrow only)" },
+          y2: { type: "integer", description: "Arrow end y (arrow only)" },
+          radius: { type: "integer", description: "Circle radius in screenshot pixels" },
+          text: { type: "string", description: "Label text" },
+          color: { type: "string", description: "Optional #RRGGBB color" },
+        },
+        required: ["type", "x", "y"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "clear_annotations",
+      description: "Remove all annotations from the screen.",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "wait",
+      description: "Wait a short time for the UI to settle (100 to 5000 ms).",
+      parameters: { type: "object", properties: { ms: { type: "integer", minimum: 100, maximum: 5000 } }, required: ["ms"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "finish",
+      description: "Finish the task and tell the user what happened. Call this when the request is done.",
+      parameters: { type: "object", properties: { message: { type: "string", description: "Concise result for the user" } }, required: ["message"] },
+    },
+  },
+];
+
+function parseArguments(raw: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw || "{}");
+  } catch {
+    throw new Error("arguments are not valid JSON");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("arguments must be a JSON object");
+  return parsed as Record<string, unknown>;
+}
+
+function intArg(args: Record<string, unknown>, key: string, min = -100000, max = 100000): number {
+  const value = args[key];
+  if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(key + " must be an integer");
+  const rounded = Math.round(value);
+  if (rounded < min || rounded > max) throw new Error(key + " out of range");
+  return rounded;
+}
+
+function optionalString(args: Record<string, unknown>, key: string, maxLength = 5000): string | undefined {
+  const value = args[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") throw new Error(key + " must be a string");
+  if (value.length > maxLength) throw new Error(key + " too long");
+  return value;
+}
+
+function buttonArg(args: Record<string, unknown>): MouseButton {
+  const value = args.button ?? "left";
+  if (value !== "left" && value !== "right" && value !== "middle") throw new Error("button must be left, right or middle");
+  return value;
+}
+
+function layoutPoint(ctx: ToolContext, x: number, y: number): { x: number; y: number } {
+  return pixelToLayout(ctx.monitor, x, y);
+}
+
+export async function executeToolCall(call: ToolCall, ctx: ToolContext): Promise<ToolExecution> {
+  const name = call.function?.name ?? "unknown";
+  let args: Record<string, unknown>;
+  try {
+    args = parseArguments(call.function?.arguments ?? "{}");
+  } catch (error) {
+    return { name, output: "Error: " + (error instanceof Error ? error.message : String(error)), finished: false };
+  }
+  try {
+    switch (name) {
+      case "click": {
+        const x = intArg(args, "x", 0, ctx.screenshotWidth - 1);
+        const y = intArg(args, "y", 0, ctx.screenshotHeight - 1);
+        const button = buttonArg(args);
+        const p = layoutPoint(ctx, x, y);
+        await ctx.actuator.click(p.x, p.y, button);
+        return { name, output: "Clicked " + button + " at screenshot (" + String(x) + "," + String(y) + "), layout (" + String(p.x) + "," + String(p.y) + ")", finished: false };
+      }
+      case "move_mouse": {
+        const x = intArg(args, "x", 0, ctx.screenshotWidth - 1);
+        const y = intArg(args, "y", 0, ctx.screenshotHeight - 1);
+        const p = layoutPoint(ctx, x, y);
+        await ctx.actuator.moveTo(p.x, p.y);
+        return { name, output: "Moved pointer to screenshot (" + String(x) + "," + String(y) + "), layout (" + String(p.x) + "," + String(p.y) + ")", finished: false };
+      }
+      case "type_text": {
+        const text = optionalString(args, "text", 5000);
+        if (text === undefined) throw new Error("text is required");
+        await ctx.actuator.type(text);
+        return { name, output: "Typed " + String(text.length) + " characters", finished: false };
+      }
+      case "press_key": {
+        const keys = optionalString(args, "keys", 100);
+        if (!keys) throw new Error("keys is required");
+        await ctx.actuator.key(keys);
+        return { name, output: "Pressed " + keys, finished: false };
+      }
+      case "scroll": {
+        const dx = intArg(args, "dx", -20, 20);
+        const dy = intArg(args, "dy", -20, 20);
+        await ctx.actuator.scroll(dx, dy);
+        return { name, output: "Scrolled (" + String(dx) + "," + String(dy) + ")", finished: false };
+      }
+      case "drag": {
+        const fromX = intArg(args, "from_x", 0, ctx.screenshotWidth - 1);
+        const fromY = intArg(args, "from_y", 0, ctx.screenshotHeight - 1);
+        const toX = intArg(args, "to_x", 0, ctx.screenshotWidth - 1);
+        const toY = intArg(args, "to_y", 0, ctx.screenshotHeight - 1);
+        const button = buttonArg(args);
+        const from = layoutPoint(ctx, fromX, fromY);
+        const to = layoutPoint(ctx, toX, toY);
+        await ctx.actuator.drag(from.x, from.y, to.x, to.y, button);
+        return { name, output: "Dragged " + button + " from (" + String(fromX) + "," + String(fromY) + ") to (" + String(toX) + "," + String(toY) + ")", finished: false };
+      }
+      case "open_app": {
+        const command = optionalString(args, "command", 200);
+        if (!command || !command.trim()) throw new Error("command is required");
+        let list: string[] = [];
+        if (args.args !== undefined) {
+          if (!Array.isArray(args.args) || args.args.some((a) => typeof a !== "string")) throw new Error("args must be an array of strings");
+          list = args.args as string[];
+        }
+        await ctx.actuator.openApp(command, list);
+        return { name, output: "Launched " + command, finished: false };
+      }
+      case "annotate": {
+        if (ctx.annotations.length >= MAX_ANNOTATIONS) throw new Error("annotation limit reached");
+        const type = args.type;
+        if (type !== "circle" && type !== "arrow" && type !== "text") throw new Error("type must be circle, arrow or text");
+        const x = intArg(args, "x", 0, ctx.screenshotWidth - 1);
+        const y = intArg(args, "y", 0, ctx.screenshotHeight - 1);
+        const p = layoutPoint(ctx, x, y);
+        const annotation: Annotation = { type, x: p.x, y: p.y };
+        if (type === "circle") {
+          const radius = intArg(args, "radius", 4, 4000);
+          annotation.radius = Math.max(4, Math.round(radius / ctx.monitor.scale));
+        } else if (type === "arrow") {
+          const x2 = intArg(args, "x2", 0, ctx.screenshotWidth - 1);
+          const y2 = intArg(args, "y2", 0, ctx.screenshotHeight - 1);
+          const p2 = layoutPoint(ctx, x2, y2);
+          annotation.x2 = p2.x;
+          annotation.y2 = p2.y;
+        } else {
+          const text = optionalString(args, "text", 200);
+          if (!text) throw new Error("text is required for text annotations");
+          annotation.text = text;
+        }
+        const color = optionalString(args, "color", 7);
+        if (color !== undefined) {
+          if (!/^#[0-9a-fA-F]{6}$/.test(color)) throw new Error("color must be #RRGGBB");
+          annotation.color = color;
+        }
+        ctx.annotations.push(annotation);
+        ctx.onAnnotations?.([...ctx.annotations]);
+        return { name, output: "Annotated " + type + " at layout (" + String(p.x) + "," + String(p.y) + ")", finished: false };
+      }
+      case "clear_annotations": {
+        ctx.annotations.length = 0;
+        ctx.onAnnotations?.([]);
+        return { name, output: "Cleared annotations", finished: false };
+      }
+      case "wait": {
+        const ms = intArg(args, "ms", 100, 5000);
+        await ctx.sleep(ms);
+        return { name, output: "Waited " + String(ms) + " ms", finished: false };
+      }
+      case "finish": {
+        const message = optionalString(args, "message", 2000);
+        if (!message || !message.trim()) throw new Error("message is required");
+        return { name, output: "Finished", finished: true, finalMessage: message.trim() };
+      }
+      default:
+        return { name, output: "Error: unknown tool " + name, finished: false };
+    }
+  } catch (error) {
+    return { name, output: "Error: " + (error instanceof Error ? error.message : String(error)), finished: false };
+  }
+}

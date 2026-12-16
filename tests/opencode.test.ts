@@ -1,0 +1,108 @@
+import { describe, expect, test } from "bun:test";
+import { defaultConfig } from "../src/config";
+import { chatCompletion, OpenCodeApiError } from "../src/opencode";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+describe("chatCompletion", () => {
+  test("sends required headers, image content, tools and parses tool calls", async () => {
+    let seenUrl = "";
+    let seenInit: RequestInit | undefined;
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      seenUrl = String(url);
+      seenInit = init;
+      return jsonResponse({
+        choices: [
+          {
+            finish_reason: "tool_calls",
+            message: {
+              role: "assistant",
+              content: null,
+              reasoning_content: "thinking",
+              tool_calls: [
+                { id: "call_1", type: "function", function: { name: "finish", arguments: "{\"message\":\"pong\"}" } },
+              ],
+            },
+          },
+        ],
+        usage: { total_tokens: 10 },
+      });
+    }) as typeof fetch;
+
+    const result = await chatCompletion({
+      config: defaultConfig(),
+      token: "test-token",
+      sessionId: "session-1",
+      messages: [
+        { role: "system", content: "sys" },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "hi" },
+            { type: "image_url", image_url: { url: "data:image/jpeg;base64,AAAA" } },
+          ],
+        },
+      ],
+      tools: [{ type: "function", function: { name: "finish", description: "finish", parameters: { type: "object" } } }],
+      fetchImpl,
+    });
+
+    expect(seenUrl).toBe("https://opencode.ai/inference/go/openai/v1/chat/completions");
+    const headers = seenInit?.headers as Record<string, string>;
+    expect(headers.Authorization).toBe("Bearer test-token");
+    expect(headers["x-opencode-session"]).toBe("session-1");
+    const body = JSON.parse(String(seenInit?.body));
+    expect(body.model).toBe("deepseek-v4.1-flash");
+    expect(body.tool_choice).toBe("auto");
+    expect(body.tools.length).toBe(1);
+    expect(body.messages[1].content[1].image_url.url).toContain("data:image/jpeg");
+    expect(result.toolCalls.length).toBe(1);
+    expect(result.toolCalls[0].function.name).toBe("finish");
+    expect(result.assistantMessage.tool_calls?.[0].id).toBe("call_1");
+    expect(result.content).toBe("");
+    expect(result.finishReason).toBe("tool_calls");
+  });
+
+  test("non-2xx responses throw OpenCodeApiError with server message", async () => {
+    const fetchImpl = (async () => jsonResponse({ error: { type: "MissingSessionID", message: "missing header" } }, 400)) as typeof fetch;
+    await expect(
+      chatCompletion({
+        config: defaultConfig(),
+        token: "t",
+        sessionId: "s",
+        messages: [{ role: "user", content: "hi" }],
+        tools: [],
+        fetchImpl,
+      }),
+    ).rejects.toThrow("missing header");
+  });
+
+  test("already aborted signal rejects with AbortError without calling fetch", async () => {
+    let called = false;
+    const fetchImpl = (async () => {
+      called = true;
+      return jsonResponse({});
+    }) as unknown as typeof fetch;
+    const controller = new AbortController();
+    controller.abort();
+    let caught: Error | undefined;
+    try {
+      await chatCompletion({
+        config: defaultConfig(),
+        token: "t",
+        sessionId: "s",
+        messages: [{ role: "user", content: "hi" }],
+        tools: [],
+        signal: controller.signal,
+        fetchImpl,
+      });
+    } catch (error) {
+      caught = error as Error;
+    }
+    expect(caught?.name).toBe("AbortError");
+    expect(caught instanceof OpenCodeApiError).toBe(false);
+    expect(called).toBe(false);
+  });
+});

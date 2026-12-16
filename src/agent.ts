@@ -1,0 +1,169 @@
+import { Actuator } from "./actuator";
+import { Config } from "./config";
+import { Annotation } from "./state";
+import { captureScreen, Screenshot } from "./screen";
+import { chatCompletion, ChatMessage, createAbortError, ToolCall } from "./opencode";
+import { executeToolCall, TOOL_SCHEMAS, ToolContext } from "./tools";
+
+export interface AgentDeps {
+  config: Config;
+  token: string;
+  actuator: Actuator;
+  sessionId?: string;
+  capture?: (config: Config) => Promise<Screenshot>;
+  chat?: typeof chatCompletion;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface AgentHooks {
+  onAction?: (action: string) => void;
+  onAnnotations?: (annotations: Annotation[]) => void;
+  onBeforeCapture?: () => Promise<void> | void;
+  onAfterCapture?: () => Promise<void> | void;
+}
+
+export interface AgentResult {
+  finalMessage: string;
+  steps: number;
+}
+
+const SYSTEM_PROMPT = [
+  "You are OpenDive, a voice-controlled computer-use assistant on Omarchy Linux (Hyprland/Wayland).",
+  "You see screenshots of the user's desktop and control the real mouse and keyboard through tools.",
+  "Coordinates passed to click, move_mouse, drag and annotate are pixels in the screenshot attached to the latest user message: (0,0) is the top-left, x grows right, y grows down.",
+  "The screenshot may show annotations or a small HUD; never click your own HUD or annotations.",
+  "Work step by step: call one or a few tools, inspect the new screenshot after they run, then continue.",
+  "If the user must do something manually or you need clarification, call finish with a clear message.",
+  "When the task succeeds, call finish with a concise description of what you did. Do not claim success without seeing the result.",
+  "Never modify the OpenDive settings, API credentials, or files unless the user explicitly asked.",
+].join("\n");
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) throw createAbortError();
+}
+
+function pruneImages(messages: ChatMessage[]): void {
+  for (const message of messages) {
+    if (Array.isArray(message.content)) {
+      message.content = message.content.map((part) =>
+        part.type === "image_url" ? ({ type: "text", text: "[previous screenshot omitted]" } as const) : part,
+      );
+    }
+  }
+}
+
+function userPrompt(transcript: string, shot: Screenshot): string {
+  return (
+    "User request: " +
+    transcript +
+    "\n\nScreenshot dimensions: " +
+    String(shot.width) +
+    "x" +
+    String(shot.height) +
+    " pixels. Use these pixel coordinates for tools."
+  );
+}
+
+export class Agent {
+  private config: Config;
+  private actuator: Actuator;
+  private token: string;
+  private sessionId: string;
+  private captureFn: (config: Config) => Promise<Screenshot>;
+  private chatFn: typeof chatCompletion;
+  private sleepFn: (ms: number) => Promise<void>;
+
+  constructor(deps: AgentDeps) {
+    this.config = deps.config;
+    this.actuator = deps.actuator;
+    this.token = deps.token;
+    this.sessionId = deps.sessionId ?? ("opendive-" + crypto.randomUUID());
+    this.captureFn = deps.capture ?? ((config) => captureScreen({ config: config.capture, maxBytes: config.maxScreenshotBytes }));
+    this.chatFn = deps.chat ?? chatCompletion;
+    this.sleepFn = deps.sleep ?? defaultSleep;
+  }
+
+  private async capture(hooks: AgentHooks): Promise<Screenshot> {
+    await hooks.onBeforeCapture?.();
+    try {
+      return await this.captureFn(this.config);
+    } finally {
+      await hooks.onAfterCapture?.();
+    }
+  }
+
+  async run(transcript: string, signal: AbortSignal, hooks: AgentHooks = {}): Promise<AgentResult> {
+    const annotations: Annotation[] = [];
+    const messages: ChatMessage[] = [{ role: "system", content: SYSTEM_PROMPT }];
+    let steps = 0;
+    let finalMessage = "";
+    let currentShot = await this.capture(hooks);
+    messages.push({
+      role: "user",
+      content: [
+        { type: "text", text: userPrompt(transcript, currentShot) },
+        { type: "image_url", image_url: { url: currentShot.dataUrl } },
+      ],
+    });
+
+    while (steps < this.config.maxSteps) {
+      throwIfAborted(signal);
+      hooks.onAction?.(steps === 0 ? "Looking at the screen..." : "Deciding the next step...");
+      const response = await this.chatFn({
+        config: this.config,
+        token: this.token,
+        messages,
+        tools: TOOL_SCHEMAS,
+        sessionId: this.sessionId,
+        signal,
+      });
+      steps += 1;
+      messages.push(response.assistantMessage as ChatMessage);
+
+      if (response.toolCalls.length === 0) {
+        finalMessage = response.content.trim() || "Done.";
+        break;
+      }
+
+      let finished = false;
+      for (const call of response.toolCalls) {
+        throwIfAborted(signal);
+        hooks.onAction?.("Running " + call.function.name + "...");
+        const ctx: ToolContext = {
+          actuator: this.actuator,
+          monitor: currentShot.monitor,
+          screenshotWidth: currentShot.width,
+          screenshotHeight: currentShot.height,
+          annotations,
+          sleep: this.sleepFn,
+          onAnnotations: hooks.onAnnotations,
+        };
+        const execution = await executeToolCall(call, ctx);
+        messages.push({ role: "tool", tool_call_id: call.id, content: execution.output });
+        if (execution.finished) {
+          finished = true;
+          finalMessage = execution.finalMessage || "Done.";
+          break;
+        }
+      }
+      if (finished) break;
+      throwIfAborted(signal);
+      pruneImages(messages);
+      currentShot = await this.capture(hooks);
+      messages.push({
+        role: "user",
+        content: [
+          { type: "text", text: "Current screenshot after the actions (" + String(currentShot.width) + "x" + String(currentShot.height) + " pixels):" },
+          { type: "image_url", image_url: { url: currentShot.dataUrl } },
+        ],
+      });
+    }
+
+    if (!finalMessage) finalMessage = "Reached the maximum number of steps (" + String(this.config.maxSteps) + ").";
+    return { finalMessage, steps };
+  }
+}
