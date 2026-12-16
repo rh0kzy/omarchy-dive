@@ -81,3 +81,9 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
 - Config: `voice.autoStopOnSilence` (default true), `voice.silenceMs` (1400), `voice.speechRmsThreshold` (700), `voice.silenceRmsThreshold` (450). `opendive doctor` shows `audio parec found ...` and `autoStop=true (1400ms)`.
 - Verified: `bun test` -> **69 pass, 0 fail** (13 files, 321 expect calls) including SilenceDetector synthetic PCM tests, ParecMicWatcher spawn/trigger/kill tests and daemon fake-watcher auto-stop/manual-toggle tests.
 - Live: `opendive listen` spawned parec (PID confirmed); 3.6s of ambient silence did not false-trigger (phase stayed listening); `opendive stop` canceled and no parec process remained; Hex capture returned idle; HUD/daemon services active.
+
+## HUD full text (no truncation)
+
+- Problem: HUD used `shortLabel()` (32-char ellipsis) for final messages/errors/transcripts and capped pill width at 260px single-line, so final replies like "I'm doing great, thanks for..." were cut off.
+- Fix in `hud/shell.qml`: status text for idle message, errors, transcripts and confirmation details is no longer shortened; Text uses `TextMetrics` + `wrapMode: Text.Wrap` up to 620px logical width, pill height grows with wrapped text (`displayedPillHeight`), radius caps at 22, window/hud height follows the pill, and state text caps raised to 8000 chars. Idle message display time scales with text length (6.5s..20s).
+- Verified with a long idle-message fixture: full ~250-char message rendered across 5 wrapped lines in the glass pill with orb/stop button intact; separate `qs -p hud` log had no QML errors; `opendive-hud.service` restarted active. `bun test` 69 pass, 0 fail. Commit/push HUD fix.

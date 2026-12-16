@@ -12,6 +12,7 @@ ShellRoot {
   readonly property int pillTop: 80
   readonly property int pillHeight: 38
   readonly property int contentHeight: 118
+  readonly property int maxTextWidth: 620
 
   property string phase: "idle"
   property string transcript: ""
@@ -25,6 +26,7 @@ ShellRoot {
   property bool hideHud: false
   property bool showIdleMessage: false
   property real orbScale: 1.0
+  property int displayedPillHeight: root.pillHeight
 
   readonly property bool hasConfirmation: root.confirmationId !== ""
   readonly property bool active: root.phase === "listening" || root.phase === "working" || root.phase === "confirming" || root.phase === "error"
@@ -46,7 +48,7 @@ ShellRoot {
     if (root.phase === "listening") return "Listening"
     if (root.phase === "confirming") {
       var detail = root.confirmationDetail !== "" ? root.confirmationDetail : root.confirmationTitle
-      return "Allow? " + shortLabel(detail)
+      return "Allow? " + detail
     }
     if (root.phase === "working") {
       var a = String(root.action || "")
@@ -75,9 +77,9 @@ ShellRoot {
       if (a.length > 0) return shortLabel(a.replace(/\.+$/, ""))
       return "Working"
     }
-    if (root.phase === "error") return root.error !== "" ? shortLabel(root.error) : "Error"
-    if (root.message !== "") return shortLabel(root.message)
-    if (root.transcript !== "") return shortLabel(root.transcript)
+    if (root.phase === "error") return root.error !== "" ? root.error : "Error"
+    if (root.message !== "") return root.message
+    if (root.transcript !== "") return root.transcript
     return "OpenDive"
   }
 
@@ -112,10 +114,10 @@ ShellRoot {
     var previousPhase = root.phase
     var previousMessage = root.message
     var nextPhase = (parsed.phase === "listening" || parsed.phase === "working" || parsed.phase === "confirming" || parsed.phase === "error" || parsed.phase === "idle") ? parsed.phase : "idle"
-    var nextMessage = root.safeText(parsed.message, 800)
-    var nextTranscript = root.safeText(parsed.transcript, 4000)
+    var nextMessage = root.safeText(parsed.message, 8000)
+    var nextTranscript = root.safeText(parsed.transcript, 8000)
     var nextAction = root.safeText(parsed.action, 400)
-    var nextError = root.safeText(parsed.error, 800)
+    var nextError = root.safeText(parsed.error, 8000)
     var nextHide = parsed.hideHud === true
     var nextConfId = ""
     var nextConfTitle = ""
@@ -123,7 +125,7 @@ ShellRoot {
     if (parsed.confirmation && typeof parsed.confirmation === "object") {
       nextConfId = root.safeText(parsed.confirmation.id, 120)
       nextConfTitle = root.safeText(parsed.confirmation.title, 200)
-      nextConfDetail = root.safeText(parsed.confirmation.detail, 600)
+      nextConfDetail = root.safeText(parsed.confirmation.detail, 8000)
     }
 
     var clean = []
@@ -170,6 +172,8 @@ ShellRoot {
     if (nextPhase === "idle" && (nextMessage !== "" || nextTranscript !== "")) {
       if (previousPhase !== "idle" || previousMessage !== nextMessage) {
         root.showIdleMessage = true
+        var idleText = nextMessage !== "" ? nextMessage : nextTranscript
+        hideTimer.interval = Math.min(20000, Math.max(6500, 4000 + idleText.length * 45))
         hideTimer.restart()
       }
     } else {
@@ -220,7 +224,7 @@ ShellRoot {
       visible: root.hudVisible
       anchors { top: true; left: true; right: true }
       margins { top: 10 }
-      implicitHeight: 140
+      implicitHeight: Math.max(140, root.pillTop + root.displayedPillHeight + 22)
       color: "transparent"
       exclusionMode: ExclusionMode.Ignore
       WlrLayershell.layer: WlrLayer.Overlay
@@ -233,7 +237,7 @@ ShellRoot {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         width: Math.max(root.orbSize, pill.width)
-        height: root.contentHeight
+        height: Math.max(root.contentHeight, root.pillTop + root.displayedPillHeight + 4)
 
         Item {
           id: orbRoot
@@ -259,9 +263,10 @@ ShellRoot {
           id: pill
           y: root.pillTop
           x: Math.round((hudRoot.width - width) / 2)
-          width: Math.min(label.implicitWidth, root.hasConfirmation ? 150 : 260) + 18 + 12 + 28 + 8 + (root.hasConfirmation ? 118 : 0)
-          height: root.pillHeight
-          radius: root.pillHeight / 2
+          width: label.width + 18 + 12 + 28 + 8 + (root.hasConfirmation ? 118 : 0)
+          height: Math.max(root.pillHeight, label.implicitHeight + 16)
+          radius: Math.min(height / 2, 22)
+          onHeightChanged: root.displayedPillHeight = height
           border.width: 1
           border.color: Qt.rgba(1, 1, 1, 0.68)
           gradient: Gradient {
@@ -283,12 +288,20 @@ ShellRoot {
             z: -1
           }
 
+          TextMetrics {
+            id: labelMetrics
+            font.family: root.uiFont
+            font.pixelSize: 19
+            font.weight: Font.DemiBold
+            text: root.statusLabel
+          }
+
           Text {
             id: label
             x: 18
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, root.hasConfirmation ? 150 : 260)
-            elide: Text.ElideRight
+            width: Math.min(labelMetrics.advanceWidth, root.maxTextWidth)
+            wrapMode: Text.Wrap
             text: root.statusLabel
             textFormat: Text.PlainText
             color: "#06152e"
