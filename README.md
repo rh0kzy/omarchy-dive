@@ -33,6 +33,7 @@ The installer:
 - links `~/.local/bin/opendive` -> `bin/opendive` in this repo
 - enables the user `ydotool.service` (needed for pointer buttons/typing)
 - installs and starts user units `opendive.service` (daemon) and `opendive-hud.service` (Quickshell HUD)
+- installs an OpenDive desktop launcher + orb icon (`~/.local/share/applications/opendive.desktop`, `~/.local/share/icons/hicolor/scalable/apps/opendive.svg`) and pins `opendive` to the Omarchy dock via `omarchy-dock pin opendive`; clicking the dock icon runs `opendive listen`
 - does **not** edit your Hyprland config; add the snippet from `scripts/hypr-bindings.lua` to `~/.config/hypr/bindings.lua`:
 
 ```lua

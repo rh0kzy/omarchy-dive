@@ -67,3 +67,9 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
 - Providers: config now supports `provider: "opencode" | "openai-compatible" | "ollama"` with provider-specific defaults, `apiKeyEnv` selection and no `x-opencode-session`/reasoning field for non-OpenCode providers. Unit tests cover config defaults/validation, token resolution and headers. `opendive doctor` reports `provider=opencode, model=deepseek-v4.1-flash (DeepSeek V4.1 Flash 1214)`.
 - Private capture live: `capture.mode: "window"` captured only the focused Chrome window via `grim -g "0,22 1536x842"` -> 1920x1052 screenshot with synthetic monitor `{name:"window", x:0, y:22, scale:1.25}`; pinned `capture.monitor: "eDP-1"` captured 1920x1080. Unit tests cover geometry, JPEG dimension parsing and coordinate mapping.
 - CI: added `.github/workflows/ci.yml` (checkout + bun 1.4.4 + `bun test` on push/PR). Repo remains private; no public release/visibility change.
+
+## Desktop app + Omarchy dock
+
+- `scripts/install.sh` now installs `~/.local/share/applications/opendive.desktop`, `~/.local/share/icons/hicolor/scalable/apps/opendive.svg` (Skydive orb) and runs `omarchy-dock pin opendive`; `uninstall.sh` removes them and unpins.
+- Desktop entry validated with `desktop-file-validate`; `omarchy-dock pinned` lists `opendive` last; `~/.config/omarchy/shell.json` dock.pinned updated; dock hover screenshot shows the orb icon.
+- Desktop Exec is `~/.local/bin/opendive listen`; tested it transitions to listening and `opendive stop` returns idle.
