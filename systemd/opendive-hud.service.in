@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenDive Quickshell HUD
+PartOf=graphical-session.target
+After=graphical-session.target opendive.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/qs -p @REPO_DIR@/hud
+Restart=on-failure
+RestartSec=2
+Environment=HOME=@HOME@
+Environment=PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=graphical-session.target
