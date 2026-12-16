@@ -229,7 +229,7 @@ export class OpenDiveDaemon {
         },
         onBeforeCapture: async () => {
           if (mySeq === this.seq) this.setState({ hideHud: true });
-          await this.sleep(60);
+          await this.sleep(220);
         },
         onAfterCapture: async () => {
           if (mySeq === this.seq) this.setState({ hideHud: false });
