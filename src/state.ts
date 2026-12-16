@@ -30,7 +30,8 @@ export interface OpenDiveState {
 export type StatePatch = Partial<Omit<OpenDiveState, "version" | "updatedAt">>;
 
 export interface ControlRequest {
-  cmd: "listen" | "stop" | "status";
+  cmd: "listen" | "stop" | "status" | "ask";
+  text?: string;
 }
 
 export interface ControlResponse {
@@ -102,7 +103,7 @@ export async function startControlServer(
         let response: ControlResponse;
         try {
           const request = JSON.parse(line) as ControlRequest;
-          if (!request || (request.cmd !== "listen" && request.cmd !== "stop" && request.cmd !== "status")) {
+          if (!request || (request.cmd !== "listen" && request.cmd !== "stop" && request.cmd !== "status" && request.cmd !== "ask")) {
             response = { ok: false, error: "invalid command" };
           } else {
             response = await handler(request);
@@ -150,9 +151,10 @@ export async function startControlServer(
 
 export function sendControlCommand(
   socketPath: string,
-  cmd: ControlRequest["cmd"],
+  command: ControlRequest["cmd"] | ControlRequest,
   timeoutMs = 5000,
 ): Promise<ControlResponse> {
+  const request: ControlRequest = typeof command === "string" ? { cmd: command } : command;
   return new Promise((resolve, reject) => {
     let buffer = "";
     let settled = false;
@@ -173,7 +175,7 @@ export function sendControlCommand(
     };
     socket.setEncoding("utf8");
     socket.on("connect", () => {
-      socket.write(JSON.stringify({ cmd }) + "\n");
+      socket.write(JSON.stringify(request) + "\n");
     });
     socket.on("data", (chunk: string) => {
       buffer += chunk;
