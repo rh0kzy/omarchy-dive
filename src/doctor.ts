@@ -172,7 +172,7 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
   );
 
   const wtype = which("wtype");
-  add("wtype", Boolean(wtype), wtype ? "found " + wtype : "wtype not found (install wtype)");
+  add("wtype", Boolean(wtype), wtype ? "found " + wtype + " (optional; keys use ydotool)" : "not installed (optional; keys use ydotool)", false);
 
   const qs = which("qs");
   const themePath = (env.HOME ?? "") + "/.local/state/omarchy/current/theme/colors.toml";

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Actuator, buildKeyArgs } from "../src/actuator";
+import { Actuator, buildKeySequence } from "../src/actuator";
 import type { ExecResult, RunCommand } from "../src/exec";
 
 function runRecorder(results?: Partial<ExecResult>[]): { run: RunCommand; calls: Array<{ cmd: string; args: string[]; options?: unknown }> } {
@@ -13,21 +13,24 @@ function runRecorder(results?: Partial<ExecResult>[]): { run: RunCommand; calls:
   return { run, calls };
 }
 
-describe("buildKeyArgs", () => {
-  test("maps combos to wtype args", () => {
-    expect(buildKeyArgs("ctrl+l")).toEqual(["-M", "ctrl", "-k", "l"]);
-    expect(buildKeyArgs("Return")).toEqual(["-k", "Return"]);
-    expect(buildKeyArgs("enter")).toEqual(["-k", "Return"]);
-    expect(buildKeyArgs("super+space")).toEqual(["-M", "logo", "-k", "space"]);
-    expect(buildKeyArgs("ctrl+shift+Tab")).toEqual(["-M", "ctrl", "-M", "shift", "-k", "Tab"]);
-    expect(buildKeyArgs("escape")).toEqual(["-k", "Escape"]);
+describe("buildKeySequence", () => {
+  test("maps combos to ydotool key events", () => {
+    expect(buildKeySequence("ctrl+l")).toEqual(["29:1", "38:1", "38:0", "29:0"]);
+    expect(buildKeySequence("Return")).toEqual(["28:1", "28:0"]);
+    expect(buildKeySequence("enter")).toEqual(["28:1", "28:0"]);
+    expect(buildKeySequence("super+space")).toEqual(["125:1", "57:1", "57:0", "125:0"]);
+    expect(buildKeySequence("ctrl+shift+Tab")).toEqual(["29:1", "42:1", "15:1", "15:0", "42:0", "29:0"]);
+    expect(buildKeySequence("escape")).toEqual(["1:1", "1:0"]);
+    expect(buildKeySequence("!")).toEqual(["42:1", "2:1", "2:0", "42:0"]);
+    expect(buildKeySequence("A")).toEqual(["42:1", "30:1", "30:0", "42:0"]);
+    expect(buildKeySequence("F5")).toEqual(["63:1", "63:0"]);
   });
 
   test("rejects malformed combos", () => {
-    expect(() => buildKeyArgs("")).toThrow();
-    expect(() => buildKeyArgs("ctrl+")).toThrow();
-    expect(() => buildKeyArgs("hyper+x")).toThrow();
-    expect(() => buildKeyArgs("ctrl+not a key")).toThrow();
+    expect(() => buildKeySequence("")).toThrow();
+    expect(() => buildKeySequence("ctrl+")).toThrow();
+    expect(() => buildKeySequence("hyper+x")).toThrow();
+    expect(() => buildKeySequence("ctrl+not a key")).toThrow();
   });
 });
 
@@ -60,11 +63,11 @@ describe("Actuator", () => {
     expect(calls[0]).toMatchObject({ cmd: "ydotool", args: ["type", "-f", "-"], options: { input: "hello world" } });
   });
 
-  test("key uses wtype args and scroll uses ydotool wheel", async () => {
+  test("key uses ydotool key with keycodes and scroll uses ydotool wheel", async () => {
     const { run, calls } = runRecorder();
     const actuator = new Actuator({ run });
     await actuator.key("ctrl+l");
-    expect(calls[0]).toMatchObject({ cmd: "wtype", args: ["-M", "ctrl", "-k", "l"] });
+    expect(calls[0]).toMatchObject({ cmd: "ydotool", args: ["key", "29:1", "38:1", "38:0", "29:0"] });
     await actuator.scroll(0, -2);
     expect(calls[1]).toMatchObject({ cmd: "ydotool", args: ["mousemove", "--wheel", "-x", "0", "-y", "-2"] });
   });

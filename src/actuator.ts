@@ -15,48 +15,39 @@ const BUTTONS: Record<MouseButton, { click: string; down: string; up: string }> 
   middle: { click: "0xC2", down: "0x42", up: "0x82" },
 };
 
-const KEY_ALIASES: Record<string, string> = {
-  enter: "Return",
-  return: "Return",
-  esc: "Escape",
-  escape: "Escape",
-  tab: "Tab",
-  space: "space",
-  backspace: "BackSpace",
-  delete: "Delete",
-  del: "Delete",
-  insert: "Insert",
-  home: "Home",
-  end: "End",
-  pageup: "Page_Up",
-  pagedown: "Page_Down",
-  up: "Up",
-  down: "Down",
-  left: "Left",
-  right: "Right",
-  minus: "minus",
-  comma: "comma",
-  period: "period",
-  slash: "slash",
-  semicolon: "semicolon",
-  apostrophe: "apostrophe",
-  equal: "equal",
-  bracketleft: "bracketleft",
-  bracketright: "bracketright",
-  backslash: "backslash",
-  grave: "grave",
+const MODIFIER_KEYS: Record<string, number> = {
+  ctrl: 29,
+  control: 29,
+  shift: 42,
+  alt: 56,
+  option: 56,
+  super: 125,
+  meta: 125,
+  win: 125,
+  logo: 125,
 };
 
-const MODIFIERS: Record<string, string> = {
-  ctrl: "ctrl",
-  control: "ctrl",
-  shift: "shift",
-  alt: "alt",
-  option: "alt",
-  super: "logo",
-  meta: "logo",
-  win: "logo",
-  logo: "logo",
+const KEY_CODES: Record<string, number> = {
+  esc: 1, escape: 1,
+  "1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10, "0": 11,
+  minus: 12, equal: 13, backspace: 14, tab: 15,
+  q: 16, w: 17, e: 18, r: 19, t: 20, y: 21, u: 22, i: 23, o: 24, p: 25,
+  bracketleft: 26, bracketright: 27, enter: 28, return: 28,
+  a: 30, s: 31, d: 32, f: 33, g: 34, h: 35, j: 36, k: 37, l: 38,
+  semicolon: 39, apostrophe: 40, grave: 41, backslash: 43,
+  z: 44, x: 45, c: 46, v: 47, b: 48, n: 49, m: 50,
+  comma: 51, period: 52, slash: 53,
+  space: 57, capslock: 58,
+  f1: 59, f2: 60, f3: 61, f4: 62, f5: 63, f6: 64, f7: 65, f8: 66, f9: 67, f10: 68,
+  f11: 87, f12: 88,
+  home: 102, up: 103, pageup: 104, left: 105, right: 106, end: 107, down: 108, pagedown: 109,
+  insert: 110, delete: 111, del: 111,
+};
+
+const SHIFT_SYMBOLS: Record<string, number> = {
+  "!": 2, "@": 3, "#": 4, "$": 5, "%": 6, "^": 7, "&": 8, "*": 9, "(": 10, ")": 11,
+  _: 12, "+": 13, "{": 26, "}": 27, ":": 39, "\"": 40, "~": 41, "|": 43,
+  "<": 51, ">": 52, "?": 53,
 };
 
 function defaultSleep(ms: number): Promise<void> {
@@ -80,26 +71,54 @@ function defaultLaunch(command: string, args: string[]): Promise<void> {
   });
 }
 
-export function buildKeyArgs(combo: string): string[] {
+function dedupe(values: number[]): number[] {
+  const seen = new Set<number>();
+  const result: number[] = [];
+  for (const value of values) {
+    if (seen.has(value)) continue;
+    seen.add(value);
+    result.push(value);
+  }
+  return result;
+}
+
+export function buildKeySequence(combo: string): string[] {
   if (typeof combo !== "string" || !combo.trim()) throw new Error("key combo must be non-empty");
   const tokens = combo.split("+").map((s) => s.trim());
   if (tokens.some((t) => !t)) throw new Error("invalid key combo: " + combo);
   const keyToken = tokens.pop() as string;
-  const args: string[] = [];
+
+  const modifiers: number[] = [];
   for (const token of tokens) {
-    const mod = MODIFIERS[token.toLowerCase()];
-    if (!mod) throw new Error("unknown modifier: " + token);
-    args.push("-M", mod);
+    const code = MODIFIER_KEYS[token.toLowerCase()];
+    if (!code) throw new Error("unknown modifier: " + token);
+    modifiers.push(code);
   }
+
+  let keyCode: number | undefined;
+  let needsShift = false;
   const lower = keyToken.toLowerCase();
-  let key: string;
-  if (KEY_ALIASES[lower]) key = KEY_ALIASES[lower];
-  else if (/^f([1-9]|1[0-2])$/.test(lower)) key = "F" + lower.slice(1);
-  else if (/^[a-z0-9]$/.test(lower)) key = lower;
-  else if (/^[A-Za-z0-9_]+$/.test(keyToken)) key = keyToken;
-  else throw new Error("unsupported key: " + keyToken);
-  args.push("-k", key);
-  return args;
+  if (/^[A-Z]$/.test(keyToken)) {
+    keyCode = KEY_CODES[lower];
+    needsShift = true;
+  } else if (KEY_CODES[lower] !== undefined) {
+    keyCode = KEY_CODES[lower];
+  } else if (SHIFT_SYMBOLS[keyToken] !== undefined) {
+    keyCode = SHIFT_SYMBOLS[keyToken];
+    needsShift = true;
+  } else if (/^f([1-9]|1[0-2])$/i.test(keyToken)) {
+    keyCode = KEY_CODES["f" + keyToken.slice(1).toLowerCase()];
+  }
+  if (keyCode === undefined) throw new Error("unsupported key: " + keyToken);
+  if (needsShift) modifiers.push(42);
+
+  const mods = dedupe(modifiers);
+  const events: string[] = [];
+  for (const mod of mods) events.push(String(mod) + ":1");
+  events.push(String(keyCode) + ":1");
+  events.push(String(keyCode) + ":0");
+  for (let i = mods.length - 1; i >= 0; i--) events.push(String(mods[i]) + ":0");
+  return events;
 }
 
 function toInt(value: number, name: string): number {
@@ -150,8 +169,8 @@ export class Actuator {
   }
 
   async key(combo: string): Promise<void> {
-    const args = buildKeyArgs(combo);
-    await this.must("wtype", args, { timeoutMs: 5000 });
+    const events = buildKeySequence(combo);
+    await this.must("ydotool", ["key", ...events], { timeoutMs: 5000 });
   }
 
   async scroll(dx: number, dy: number): Promise<void> {
