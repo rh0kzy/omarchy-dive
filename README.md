@@ -7,7 +7,7 @@ Speak to your computer through **Hex dictation**, let **DeepSeek V4.1 Flash 1214
 ## How it works
 
 - **Daemon** (Bun/TypeScript, zero runtime deps): state machine `idle -> listening -> working -> idle/error`, owns the Unix control socket and atomic `state.json`, captures screenshots with `grim`, calls the model through the OpenCode Go OpenAI-compatible API, and executes tools with `hyprctl` + `ydotool`.
-- **Voice**: starts/stops Hex through its CLI (`hex dictation start` / `hex dictation stop --print`). Hex transcribes locally; nothing is pasted into the focused app.
+- **Voice**: starts/stops Hex through its CLI (`hex dictation start` / `hex dictation stop --print`). Hex transcribes locally; nothing is pasted into the focused app. While listening, a `parec` watcher measures microphone RMS: once speech is detected and then stays quiet for `voice.silenceMs` (default 1400 ms), OpenDive stops dictation and transcribes automatically. Pressing Super+Alt+Space again still stops immediately; Stop cancels/discards.
 - **Model**: configurable provider. Default is `deepseek-v4.1-flash` ("DeepSeek V4.1 Flash 1214") at `https://opencode.ai/inference/go/openai/v1/chat/completions`, using a stored OpenCode account (`opencode auth export`) or `OPENCODE_API_KEY` (requires the `x-opencode-session` header). Also supports `openai-compatible` endpoints (OpenAI, local servers) and `ollama` (see Configuration).
 - **Tools**: click, move_mouse, type_text, press_key, scroll, drag, open_app, annotate (circle/arrow/text), clear_annotations, wait, request_approval, finish. Max 30 steps per task; every action is followed by a fresh screenshot. `type_text` pastes through the Wayland clipboard (`wl-copy` + Ctrl+V, Ctrl+Shift+V in terminals) so characters like `@` work on any keyboard layout (e.g. Spanish es,ara); the previous text clipboard is restored afterwards.
 - **Safety & privacy**: risky tasks (send, email, delete, pay, password, credentials, etc.) pause in `confirming` until `opendive confirm` / `opendive deny` (or HUD Allow/Deny). The agent is instructed to call `request_approval` before sending, deleting, paying, submitting or entering credentials. Optional `capture.mode: "window"` sends only the focused window; `capture.monitor` pins a specific Hyprland monitor.
@@ -16,7 +16,7 @@ Speak to your computer through **Hex dictation**, let **DeepSeek V4.1 Flash 1214
 ## Requirements
 
 - Omarchy / Hyprland Wayland session (tested: Omarchy 4.6.0, Hyprland 0.57.2, single eDP-1 monitor 1920x1080 @ 1.25 scale)
-- `bun` (tested 1.4.4), `quickshell` 0.3.2 (`qs`), `grim`, `ydotool` 1.0.4, `wl-clipboard` (`wl-copy`/`wl-paste`), `hyprctl`, `opencode` CLI with an OpenCode Go account (or an API key)
+- `bun` (tested 1.4.4), `quickshell` 0.3.2 (`qs`), `grim`, `ydotool` 1.0.4, `wl-clipboard` (`wl-copy`/`wl-paste`), `parec` (PulseAudio/PipeWire tools, for voice silence auto-stop), `hyprctl`, `opencode` CLI with an OpenCode Go account (or an API key)
 - Hex 3.8.1 running and its permissions ready
 - User in the `input` group (for `/dev/uinput`); `ydotool.service` enabled
 
@@ -46,7 +46,7 @@ Then reload Hyprland (`hyprctl reload`) and check `hyprctl configerrors`.
 ## Usage
 
 1. Press **Super+Alt+Space** (or run `opendive listen`) -> HUD shows *Listening* via Hex.
-2. Speak your request, then press **Super+Alt+Space** again (or `opendive listen`) to stop; Hex returns the transcript without pasting.
+2. Speak your request. After at least ~150 ms of speech, OpenDive auto-stops once the mic stays quiet for ~1.4 s and transcribes without pasting. You can still press **Super+Alt+Space** again (or `opendive listen`) to stop immediately; **Super+Alt+X** / Stop cancels and discards the recording.
 3. If the request looks risky (send/email/delete/pay/password/credentials...), the HUD switches to `Allow?` and waits. Approve with the HUD **Allow** button or `opendive confirm [id]`; reject with **Deny** / `opendive deny [id]`. Mid-task approval requests from `request_approval` use the same prompt.
 4. Watch OpenDive work; the HUD shows the current action and annotations. Press **Super+Alt+X** / `opendive stop` (or the Stop button) to abort immediately.
 5. Typed fallback: `opendive ask "open the calculator"`; state: `opendive status --json`; health: `opendive doctor`.
@@ -63,7 +63,13 @@ Optional `~/.config/opendive/config.json` (defaults shown in `src/config.ts`):
   "apiKeyEnv": "OPENCODE_API_KEY",
   "maxSteps": 30,
   "capture": { "format": "jpeg", "quality": 80, "mode": "monitor" },
-  "safety": { "requireConfirmation": true }
+  "safety": { "requireConfirmation": true },
+  "voice": {
+    "autoStopOnSilence": true,
+    "silenceMs": 1400,
+    "speechRmsThreshold": 700,
+    "silenceRmsThreshold": 450
+  }
 }
 ```
 
@@ -84,7 +90,7 @@ Provider examples:
 { "provider": "ollama", "model": "qwen2.5vl:7b" }
 ```
 
-Set `apiKeyEnv` to `""` for an unauthenticated OpenAI-compatible local server. Pin a monitor with `"capture": { "monitor": "HDMI-A-1" }`; capture only the focused window with `"capture": { "mode": "window" }`. Custom confirmation keywords: `"safety": { "riskyKeywords": ["send", "delete"] }` (set `requireConfirmation`: false to disable the task gate).
+Set `apiKeyEnv` to `""` for an unauthenticated OpenAI-compatible local server. Pin a monitor with `"capture": { "monitor": "HDMI-A-1" }`; capture only the focused window with `"capture": { "mode": "window" }`. Custom confirmation keywords: `"safety": { "riskyKeywords": ["send", "delete"] }` (set `requireConfirmation`: false to disable the task gate). Voice auto-stop adapts its noise floor from ambient frames; raise `speechRmsThreshold` / `silenceRmsThreshold` for a noisier room, increase `silenceMs` if it cuts you off during pauses, or set `autoStopOnSilence`: false to require an explicit stop every time.
 
 ## Privacy & safety
 
@@ -99,7 +105,7 @@ Set `apiKeyEnv` to `""` for an unauthenticated OpenAI-compatible local server. P
 
 - Capture targets one monitor at a time (focused by default, or `capture.monitor`); mixed-DPI multi-monitor layouts are not comprehensively tested. Optional window-only capture covers the focused window.
 - Non-streaming chat-completions calls + one screenshot per step (not true video streaming like Skydive)
-- Voice success path depends on Hex CLI `stop --print` and needs a human speech smoke test
+- Voice auto-stop uses a `parec` RMS threshold tuned on the local USB mic; a human end-to-end speech smoke test and tuning on other microphones are still useful
 - HUD is a standalone Quickshell config, not an embedded Omarchy shell plugin
 - Action-level confirmation is model-mediated (`request_approval`) plus task-level keyword detection; it is not a hard permission sandbox
 - No CI release artifacts yet; CI runs unit tests only

@@ -3,6 +3,7 @@ import { Agent, AgentHooks, AgentResult } from "./agent";
 import { Actuator } from "./actuator";
 import { Config, getPaths, loadConfig, OpenDivePaths } from "./config";
 import { HexAdapter, HexStopResult } from "./hex";
+import { MicWatcher, ParecMicWatcher } from "./mic";
 import { resolveProviderToken } from "./provider";
 import { detectRiskKeywords } from "./safety";
 import { ConfirmationRequest, ControlRequest, ControlResponse, makeState, OpenDiveState, StatePatch, startControlServer, writeState } from "./state";
@@ -26,6 +27,7 @@ export interface DaemonOptions {
   paths?: OpenDivePaths;
   hex?: HexLike;
   createRunner?: (config: Config, env: NodeJS.ProcessEnv) => DaemonTaskRunner;
+  createMicWatcher?: (config: Config) => MicWatcher;
   sleep?: (ms: number) => Promise<void>;
   writeStateFn?: typeof writeState;
 }
@@ -49,6 +51,8 @@ export class OpenDiveDaemon {
   private env: NodeJS.ProcessEnv;
   private hex: HexLike;
   private createRunner: (config: Config, env: NodeJS.ProcessEnv) => DaemonTaskRunner;
+  private createMicWatcher: (config: Config) => MicWatcher;
+  private voiceWatcher: MicWatcher | null = null;
   private sleep: (ms: number) => Promise<void>;
   private writeStateFn: typeof writeState;
   private server: ControlServer | null = null;
@@ -65,6 +69,7 @@ export class OpenDiveDaemon {
     this.paths = options.paths ?? getPaths(this.env);
     this.hex = options.hex ?? new HexAdapter({ config: this.config });
     this.createRunner = options.createRunner ?? defaultCreateRunner;
+    this.createMicWatcher = options.createMicWatcher ?? ((cfg) => new ParecMicWatcher(cfg.voice));
     this.sleep = options.sleep ?? defaultSleep;
     this.writeStateFn = options.writeStateFn ?? writeState;
     this.state = makeState("idle");
@@ -88,6 +93,7 @@ export class OpenDiveDaemon {
   async close(): Promise<void> {
     this.seq += 1;
     this.listening = false;
+    this.stopVoiceWatcher();
     this.pendingTask = null;
     this.resolvePendingApproval(false);
     this.abortTask();
@@ -133,6 +139,54 @@ export class OpenDiveDaemon {
     }
   }
 
+  private stopVoiceWatcher(): void {
+    const watcher = this.voiceWatcher;
+    if (!watcher) return;
+    this.voiceWatcher = null;
+    try {
+      watcher.stop();
+    } catch {
+      // best effort
+    }
+  }
+
+  private startVoiceWatcher(): void {
+    this.stopVoiceWatcher();
+    if (!this.config.voice.autoStopOnSilence) return;
+    let watcher: MicWatcher;
+    try {
+      watcher = this.createMicWatcher(this.config);
+    } catch {
+      return;
+    }
+    this.voiceWatcher = watcher;
+    try {
+      watcher.start(() => {
+        if (this.voiceWatcher !== watcher) return;
+        this.voiceWatcher = null;
+        if (!this.listening) return;
+        this.transcribeListening();
+      });
+    } catch {
+      if (this.voiceWatcher === watcher) this.voiceWatcher = null;
+    }
+  }
+
+  private transcribeListening(): ControlResponse {
+    this.listening = false;
+    this.stopVoiceWatcher();
+    const mySeq = ++this.seq;
+    this.setState({
+      phase: "working",
+      action: "Transcribing...",
+      message: undefined,
+      error: undefined,
+      hideHud: false,
+    });
+    void this.finishTranscript(mySeq);
+    return { ok: true, message: "Transcribing..." };
+  }
+
   private async handleControl(request: ControlRequest): Promise<ControlResponse> {
     if (!request || typeof request.cmd !== "string") return { ok: false, error: "invalid request" };
     if (request.cmd === "status") {
@@ -147,24 +201,13 @@ export class OpenDiveDaemon {
   }
 
   private async beginListen(): Promise<ControlResponse> {
-    if (this.listening) {
-      this.listening = false;
-      const mySeq = ++this.seq;
-      this.setState({
-        phase: "working",
-        action: "Transcribing...",
-        message: undefined,
-        error: undefined,
-        hideHud: false,
-      });
-      void this.finishTranscript(mySeq);
-      return { ok: true, message: "Transcribing..." };
-    }
+    if (this.listening) return this.transcribeListening();
 
     this.seq += 1;
     this.pendingTask = null;
     this.resolvePendingApproval(false);
     this.abortTask();
+    this.stopVoiceWatcher();
     try {
       await this.hex.start();
     } catch (error) {
@@ -182,6 +225,7 @@ export class OpenDiveDaemon {
       annotations: [],
       hideHud: false,
     });
+    this.startVoiceWatcher();
     return { ok: true, message: "Listening..." };
   }
 
@@ -359,6 +403,7 @@ export class OpenDiveDaemon {
   private stopAll(): ControlResponse {
     const wasListening = this.listening;
     this.listening = false;
+    this.stopVoiceWatcher();
     this.seq += 1;
     this.pendingTask = null;
     this.resolvePendingApproval(false);
@@ -383,6 +428,7 @@ export class OpenDiveDaemon {
       this.listening = false;
       void this.hex.cancel();
     }
+    this.stopVoiceWatcher();
     this.seq += 1;
     this.pendingTask = null;
     this.resolvePendingApproval(false);

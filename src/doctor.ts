@@ -183,6 +183,13 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
   const wlCopy = which("wl-copy");
   const wlPaste = which("wl-paste");
   add("clipboard", Boolean(wlCopy && wlPaste), "wl-copy=" + (wlCopy ? "yes" : "no") + ", wl-paste=" + (wlPaste ? "yes" : "no") + " (needed for layout-independent text typing)");
+  const parec = which("parec");
+  add(
+    "audio",
+    Boolean(parec),
+    parec ? "parec found " + parec + " (voice silence auto-stop)" : "parec not found (voice silence auto-stop disabled; install pulseaudio-utils or pipewire-pulse tools)",
+    false,
+  );
 
   const qs = which("qs");
   const themePath = (env.HOME ?? "") + "/.local/state/omarchy/current/theme/colors.toml";
@@ -196,7 +203,7 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
   add(
     "config",
     config.model.length > 0,
-    "provider=" + config.provider + ", model=" + config.model + ", api=" + config.apiBaseUrl + ", maxSteps=" + String(config.maxSteps) + ", capture=" + config.capture.mode + (config.capture.monitor ? " (" + config.capture.monitor + ")" : "") + ", confirm=" + String(config.safety.requireConfirmation),
+    "provider=" + config.provider + ", model=" + config.model + ", api=" + config.apiBaseUrl + ", maxSteps=" + String(config.maxSteps) + ", capture=" + config.capture.mode + (config.capture.monitor ? " (" + config.capture.monitor + ")" : "") + ", confirm=" + String(config.safety.requireConfirmation) + ", autoStop=" + String(config.voice.autoStopOnSilence) + " (" + String(config.voice.silenceMs) + "ms)",
     false,
   );
 

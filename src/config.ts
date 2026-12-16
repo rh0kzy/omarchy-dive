@@ -18,6 +18,13 @@ export interface SafetyConfig {
   riskyKeywords: string[];
 }
 
+export interface VoiceConfig {
+  autoStopOnSilence: boolean;
+  silenceMs: number;
+  speechRmsThreshold: number;
+  silenceRmsThreshold: number;
+}
+
 export interface Config {
   provider: ProviderName;
   model: string;
@@ -30,6 +37,7 @@ export interface Config {
   hexStopTimeoutMs: number;
   capture: CaptureConfig;
   safety: SafetyConfig;
+  voice: VoiceConfig;
   maxScreenshotBytes: number;
 }
 
@@ -76,6 +84,7 @@ export function defaultConfig(): Config {
     hexStopTimeoutMs: 65000,
     capture: { format: "jpeg", quality: 80, mode: "monitor" },
     safety: { requireConfirmation: true, riskyKeywords: [...DEFAULT_RISKY_KEYWORDS] },
+    voice: { autoStopOnSilence: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 },
     maxScreenshotBytes: 8 * 1024 * 1024,
   };
 }
@@ -110,6 +119,7 @@ function applyConfigFile(base: Config, raw: unknown): Config {
     ...base,
     capture: { ...base.capture },
     safety: { ...base.safety, riskyKeywords: [...base.safety.riskyKeywords] },
+    voice: { ...base.voice },
   };
 
   if (raw.provider !== undefined) {
@@ -181,6 +191,21 @@ function applyConfigFile(base: Config, raw: unknown): Config {
         fail("config.safety.riskyKeywords must be an array of non-empty strings");
       }
       next.safety.riskyKeywords = raw.safety.riskyKeywords.map((k) => k.trim());
+    }
+  }
+  if (raw.voice !== undefined) {
+    if (!isRecord(raw.voice)) fail("config.voice must be an object");
+    if (raw.voice.autoStopOnSilence !== undefined) {
+      if (typeof raw.voice.autoStopOnSilence !== "boolean") fail("config.voice.autoStopOnSilence must be a boolean");
+      next.voice.autoStopOnSilence = raw.voice.autoStopOnSilence;
+    }
+    const voiceNumbers = ["silenceMs", "speechRmsThreshold", "silenceRmsThreshold"] as const;
+    for (const key of voiceNumbers) {
+      if (raw.voice[key] !== undefined) {
+        const value = raw.voice[key];
+        if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) fail("config.voice." + key + " must be a positive number");
+        next.voice[key] = Math.floor(value);
+      }
     }
   }
   return next;

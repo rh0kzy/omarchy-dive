@@ -73,3 +73,11 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
 - `scripts/install.sh` now installs `~/.local/share/applications/opendive.desktop`, `~/.local/share/icons/hicolor/scalable/apps/opendive.svg` (Skydive orb) and runs `omarchy-dock pin opendive`; `uninstall.sh` removes them and unpins.
 - Desktop entry validated with `desktop-file-validate`; `omarchy-dock pinned` lists `opendive` last; `~/.config/omarchy/shell.json` dock.pinned updated; dock hover screenshot shows the orb icon.
 - Desktop Exec is `~/.local/bin/opendive listen`; tested it transitions to listening and `opendive stop` returns idle.
+
+## Voice silence auto-stop
+
+- Root cause: `hex dictation start` locks recording until an explicit stop; speaking alone never ended it, and pressing `Super+Alt+X`/Stop called `hex dictation cancel` (discarded the recording).
+- Fix: while listening, daemon starts `parec --format=s16le --rate=16000 --channels=1 --latency-msec=50` and feeds samples to `SilenceDetector` (src/voice.ts). Adaptive noise floor (from ambient frames) -> speech starts after two consecutive frames above max(speechRmsThreshold, noiseFloor*2.4); once speech was detected, `silenceMs` (default 1400 ms) below max(silenceRmsThreshold, noiseFloor*1.5) triggers the same path as toggling `opendive listen` (stop dictation + transcribe). Manual toggle still stops immediately; Stop cancels; leading silence never auto-stops.
+- Config: `voice.autoStopOnSilence` (default true), `voice.silenceMs` (1400), `voice.speechRmsThreshold` (700), `voice.silenceRmsThreshold` (450). `opendive doctor` shows `audio parec found ...` and `autoStop=true (1400ms)`.
+- Verified: `bun test` -> **69 pass, 0 fail** (13 files, 321 expect calls) including SilenceDetector synthetic PCM tests, ParecMicWatcher spawn/trigger/kill tests and daemon fake-watcher auto-stop/manual-toggle tests.
+- Live: `opendive listen` spawned parec (PID confirmed); 3.6s of ambient silence did not false-trigger (phase stayed listening); `opendive stop` canceled and no parec process remained; Hex capture returned idle; HUD/daemon services active.

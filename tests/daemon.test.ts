@@ -58,6 +58,7 @@ describe("OpenDiveDaemon", () => {
     let runTranscript = "";
     let resolveRun: ((result: AgentResult) => void) | null = null;
     const daemon = new OpenDiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: defaultConfig(),
       paths,
       hex,
@@ -109,6 +110,7 @@ describe("OpenDiveDaemon", () => {
     const { hex } = makeHex();
     let seenSignal: AbortSignal | null = null;
     const daemon = new OpenDiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: defaultConfig(),
       paths,
       hex,
@@ -144,6 +146,7 @@ describe("OpenDiveDaemon", () => {
     const { hex, state: hexState } = makeHex();
     hexState.next = { status: "no-speech" };
     const daemon = new OpenDiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: defaultConfig(),
       paths,
       hex,
@@ -171,6 +174,7 @@ describe("OpenDiveDaemon", () => {
     const { hex } = makeHex();
     let seen = "";
     const daemon = new OpenDiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: defaultConfig(),
       paths,
       hex,
@@ -198,6 +202,7 @@ describe("OpenDiveDaemon", () => {
     const { hex, state: hexState } = makeHex();
     let signal1: AbortSignal | null = null;
     const daemon = new OpenDiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: defaultConfig(),
       paths,
       hex,
@@ -233,6 +238,7 @@ describe("OpenDiveDaemon", () => {
     const { hex } = makeHex();
     let seen = "";
     const daemon = new OpenDiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: defaultConfig(),
       paths,
       hex,
@@ -285,6 +291,7 @@ describe("OpenDiveDaemon", () => {
     const { hex } = makeHex();
     const approvals: boolean[] = [];
     const daemon = new OpenDiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: defaultConfig(),
       paths,
       hex,
@@ -325,6 +332,7 @@ describe("OpenDiveDaemon", () => {
     const { hex } = makeHex();
     let runs = 0;
     const daemon = new OpenDiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: defaultConfig(),
       paths,
       hex,
@@ -364,6 +372,7 @@ describe("OpenDiveDaemon", () => {
     const offHex = makeHex();
     let offRun = "";
     const offDaemon = new OpenDiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: { ...defaultConfig(), safety: { requireConfirmation: false, riskyKeywords: defaultConfig().safety.riskyKeywords } },
       paths: offPaths.paths,
       hex: offHex.hex,
@@ -381,6 +390,67 @@ describe("OpenDiveDaemon", () => {
     } finally {
       await offDaemon.close();
       rmSync(offPaths.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("voice silence auto-stop transcribes and starts task; manual toggle stops watcher", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    hexState.next = { status: "ok", transcript: "open the calculator" };
+    const watchers: Array<{ starts: number; stops: number; onSilence: (() => void) | null }> = [];
+    const createMicWatcher = () => {
+      const w = { starts: 0, stops: 0, onSilence: null as (() => void) | null };
+      watchers.push(w);
+      return {
+        start: (cb: () => void) => {
+          w.starts += 1;
+          w.onSilence = cb;
+        },
+        stop: () => {
+          w.stops += 1;
+        },
+      };
+    };
+    let seen = "";
+    const daemon = new OpenDiveDaemon({
+      config: defaultConfig(),
+      paths,
+      hex,
+      createMicWatcher,
+      sleep: async () => {},
+      createRunner: () => async (transcript: string) => {
+        seen = transcript;
+        return { finalMessage: "did " + transcript, steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      const listen = await sendControlCommand(paths.controlSocket, "listen");
+      expect(listen.ok).toBe(true);
+      expect(watchers.length).toBe(1);
+      expect(watchers[0].starts).toBe(1);
+      expect(daemon.getState().phase).toBe("listening");
+      expect(watchers[0].onSilence).toBeTruthy();
+
+      watchers[0].onSilence!();
+      await waitFor(
+        () => seen === "open the calculator" && daemon.getState().phase === "idle" && daemon.getState().message === "did open the calculator",
+      );
+      expect(hexState.stops).toBe(1);
+
+      hexState.stops = 0;
+      hexState.next = { status: "ok", transcript: "click the button" };
+      seen = "";
+      await sendControlCommand(paths.controlSocket, "listen");
+      expect(watchers.length).toBe(2);
+      expect(daemon.getState().phase).toBe("listening");
+      const toggle = await sendControlCommand(paths.controlSocket, "listen");
+      expect(toggle.message).toBe("Transcribing...");
+      expect(watchers[1].stops).toBe(1);
+      await waitFor(() => seen === "click the button" && daemon.getState().phase === "idle");
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

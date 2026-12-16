@@ -28,6 +28,7 @@ describe("config", () => {
     expect(cfg.safety.riskyKeywords).toContain("send");
     expect(cfg.safety.riskyKeywords).toContain("delete");
     expect(cfg.safety.riskyKeywords).toContain("password");
+    expect(cfg.voice).toEqual({ autoStopOnSilence: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 });
   });
 
   test("paths honor env overrides", () => {
@@ -37,15 +38,24 @@ describe("config", () => {
     expect(paths.controlSocket).toBe("/run/u/opendive/control.sock");
   });
 
-  test("loads file overrides and merges capture/safety", () => {
-    withConfigFile(JSON.stringify({ maxSteps: 7, capture: { quality: 60, mode: "window", monitor: "HDMI-A-1" }, safety: { riskyKeywords: ["send"] } }), (path) => {
-      const cfg = loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path });
-      expect(cfg.maxSteps).toBe(7);
-      expect(cfg.capture).toEqual({ format: "jpeg", quality: 60, mode: "window", monitor: "HDMI-A-1" });
-      expect(cfg.model).toBe("deepseek-v4.1-flash");
-      expect(cfg.safety.requireConfirmation).toBe(true);
-      expect(cfg.safety.riskyKeywords).toEqual(["send"]);
-    });
+  test("loads file overrides and merges capture/safety/voice", () => {
+    withConfigFile(
+      JSON.stringify({
+        maxSteps: 7,
+        capture: { quality: 60, mode: "window", monitor: "HDMI-A-1" },
+        safety: { riskyKeywords: ["send"] },
+        voice: { silenceMs: 900, autoStopOnSilence: false },
+      }),
+      (path) => {
+        const cfg = loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path });
+        expect(cfg.maxSteps).toBe(7);
+        expect(cfg.capture).toEqual({ format: "jpeg", quality: 60, mode: "window", monitor: "HDMI-A-1" });
+        expect(cfg.model).toBe("deepseek-v4.1-flash");
+        expect(cfg.safety.requireConfirmation).toBe(true);
+        expect(cfg.safety.riskyKeywords).toEqual(["send"]);
+        expect(cfg.voice).toEqual({ autoStopOnSilence: false, silenceMs: 900, speechRmsThreshold: 700, silenceRmsThreshold: 450 });
+      },
+    );
   });
 
   test("provider switch applies sensible defaults and allows overrides", () => {
@@ -85,6 +95,9 @@ describe("config", () => {
       { capture: { monitor: "" } },
       { safety: { requireConfirmation: "yes" } },
       { safety: { riskyKeywords: [""] } },
+      { voice: { autoStopOnSilence: "yes" } },
+      { voice: { silenceMs: 0 } },
+      { voice: { speechRmsThreshold: -1 } },
     ];
     for (const value of invalid) {
       withConfigFile(JSON.stringify(value), (path) => {
