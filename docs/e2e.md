@@ -39,7 +39,7 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
 ## Input devices / tools
 
 - Pointer: `hyprctl dispatch 'hl.dsp.cursor.move({x=..., y=...})'` places cursor at exact logical layout coordinates; `ydotool click 0xC0` clicks; verified clicking Tk button wrote clicked result.
-- Text: `printf 'hello from opendive' | ydotool type -f -` typed characters into focused Tk window (keysyms logged: h e l l o ... space ...).
+- Text: `ydotool type` broke on this machine because the keyboard layout is `es,ara` (Spanish): `@` came out as quote/curly quote (Shift+2 vs AltGr+2), and long `-f -` stdin text produced stray repeated s characters. Fixed in `Actuator.type`: text is pasted through `wl-copy` + Ctrl+V (Ctrl+Shift+V when the active window is a terminal) and the previous text clipboard is restored. Verified exact `user@example.com` in a focused Tk window.
 - Keys: `ydotool key 28:1 28:0` produced Return; Actuator key sequence for `a`, `Return`, `ctrl+l` logged keysyms `a`, `Return`, `Control_L`, `l`. wtype was observed sending Escape in the XWayland Tk test, so keys were switched to ydotool keycodes and wtype is no longer required.
 - Drag/scroll code paths unit-tested; scroll wheel and drag not separately exercised in a live scrollable app during this run.
 
@@ -48,3 +48,13 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
 - Private repo: `gh repo view rh0kzy/OpenDive --json visibility,url` -> PRIVATE, https://github.com/rh0kzy/OpenDive.
 - No secrets committed (gitignore excludes .env, .opencode ignored).
 - Hyprland bindings snippet added/validated separately (see repo `scripts/hypr-bindings.lua`).
+
+
+## Email send test (retest after @ fix)
+
+- Gmail was open in Google Chrome (logged in as user@example.com).
+- First attempt failed: ydotool type sent quote/curly quote instead of @ because the Hyprland layout is es,ara; the recipient field was wrong and the run hit the 20-step limit.
+- Fix: type_text now uses layout-independent Wayland clipboard paste (wl-copy + Ctrl+V via ydotool key; Ctrl+Shift+V in terminals; restores previous text clipboard); default maxSteps raised to 30; system prompt tells the model to commit each form field with Return/Tab.
+- Retest: opendive ask clicked Compose, typed user@example.com, pressed Return, Tab -> subject OpenDive test email, typed body Hello test account, this is a test email sent by OpenDive from your Omarchy desktop. Everything works!, clicked Send, and finished confirming the sent message and snackbar.
+- Verified in Gmail Sent folder screenshot: OpenDive test email at 18:43 with the exact body and Inbox label.
+- Tests after fix: 45 pass, 0 fail.

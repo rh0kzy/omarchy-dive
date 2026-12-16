@@ -30,7 +30,7 @@ Environment: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), eDP-1 1920x1080 @ scale 1
   - **Chosen path:** `hyprctl dispatch 'hl.dsp.cursor.move({x=X, y=Y})'` moves to exact layout coordinates (verified: target 100,100 -> cursorpos 100,100).
   - Conversion from screenshot pixels (1920x1080) to layout (1536x864): logical = round(pixel / scale) + monitor offset; e.g. pixel (960,540) -> layout (768,432).
 - **Click:** move with hyprctl, then `ydotool click 0xC0` (left; right 0xC1, middle 0xC2; down 0x40/0x41/0x42, up 0x80/0x81/0x82). Verified clicking a Tk test window button wrote `clicked`.
-- **Text/key:** verified in a focused Tk test window — `printf 'hello from opendive' | ydotool type -f -` produced the expected keysyms, and Actuator key sequences via `ydotool key` produced `a`, `Return`, `Control_L`, `l` for `a`, `Return`, `ctrl+l`. wtype sent Escape for every tested key in the XWayland test (unreliable), so keys switched to ydotool evdev keycodes and wtype became optional/unused.
+- **Text/key:** keyboard layout is `es,ara`, so `ydotool type` mapped `@` to quote/curly quote (Shift+2 is quote; @ is AltGr+2 on Spanish layout) and `-f -` produced stray s for long input. Final fix: `Actuator.type` sets the Wayland clipboard with `wl-copy`, sends Ctrl+V via `ydotool key` (Ctrl+Shift+V for terminals), waits, then restores the previous text clipboard. Verified exact `user@example.com` in a focused Tk window. Actuator key sequences via `ydotool key` verified; wtype proved unreliable (Escape) and is optional/unused.
 - **Scroll:** implemented as `ydotool mousemove --wheel -x DX -y DY`; syntax taken from `ydotool mousemove --help`, pending smoke verification.
 
 ## 4. Screenshot & HUD — PASS
@@ -40,3 +40,4 @@ Environment: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), eDP-1 1920x1080 @ scale 1
 - State file is polled every 120 ms + watched to survive atomic renames.
 - Hide-during-capture is wired through daemon hooks (hideHud true + 220 ms wait) and verified by screenshot diff.
 - HUD redesign (18:20): replaced Omarchy-theme card with OpenAI Skydive-style interface — glossy cyan-blue 8-lobe cloud orb (SVG `hud/skydive-orb.svg`, dark blue play cursor, radial glow/shine), centered top area above a translucent light-cyan glass pill with Inter DemiBold dark-navy status text and a black circular stop button (white rounded square), gentle breathing animation, fixed Skydive palette. Canvas was dropped for the orb because it rendered blank in Quickshell; SVG Image renders reliably. Annotations Canvas verified painting blue glass circle/arrow/text by fixture screenshot.
+
