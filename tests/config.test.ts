@@ -9,7 +9,7 @@ describe("config", () => {
     const cfg = defaultConfig();
     expect(cfg.model).toBe("deepseek-v4.1-flash");
     expect(cfg.apiBaseUrl).toBe("https://opencode.ai/inference/go/openai/v1");
-    expect(cfg.maxSteps).toBe(20);
+    expect(cfg.maxSteps).toBe(30);
     expect(cfg.capture).toEqual({ format: "jpeg", quality: 80 });
   });
 

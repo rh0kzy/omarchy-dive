@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { Actuator, buildKeySequence } from "../src/actuator";
 import type { ExecResult, RunCommand } from "../src/exec";
 
-function runRecorder(results?: Partial<ExecResult>[]): { run: RunCommand; calls: Array<{ cmd: string; args: string[]; options?: unknown }> } {
-  const calls: Array<{ cmd: string; args: string[]; options?: unknown }> = [];
+function runRecorder(results?: Partial<ExecResult>[]): { run: RunCommand; calls: Array<{ cmd: string; args: string[]; options?: any }> } {
+  const calls: Array<{ cmd: string; args: string[]; options?: any }> = [];
   const queue = results ?? [];
   const run: RunCommand = async (cmd, args, options) => {
     calls.push({ cmd, args, options });
@@ -56,11 +56,38 @@ describe("Actuator", () => {
     expect(clicks).toEqual(["0x40", "0x80"]);
   });
 
-  test("type uses ydotool type -f - with stdin input", async () => {
-    const { run, calls } = runRecorder();
-    const actuator = new Actuator({ run });
-    await actuator.type("hello world");
-    expect(calls[0]).toMatchObject({ cmd: "ydotool", args: ["type", "-f", "-"], options: { input: "hello world" } });
+  test("type pastes text through wl-copy and Ctrl+V, restoring previous clipboard", async () => {
+    const calls: Array<{ cmd: string; args: string[]; options?: any }> = [];
+    const run: RunCommand = async (cmd, args, options) => {
+      calls.push({ cmd, args, options });
+      if (cmd === "wl-paste" && args[0] === "--list-types") return { code: 0, stdout: "text/plain;charset=utf-8\n", stderr: "", timedOut: false };
+      if (cmd === "wl-paste" && args[0] === "--no-newline") return { code: 0, stdout: "old clipboard", stderr: "", timedOut: false };
+      if (cmd === "hyprctl") return { code: 0, stdout: JSON.stringify({ class: "google-chrome", initialClass: "google-chrome", title: "Gmail" }), stderr: "", timedOut: false };
+      return { code: 0, stdout: "", stderr: "", timedOut: false };
+    };
+    const actuator = new Actuator({ run, sleep: async () => {} });
+    await actuator.type("user@example.com");
+    const copyCall = calls.find((c) => c.cmd === "sh" && c.options?.input === "user@example.com");
+    expect(copyCall).toBeTruthy();
+    expect(copyCall?.args).toEqual(["-c", "exec wl-copy >/dev/null 2>&1"]);
+    const pasteKey = calls.find((c) => c.cmd === "ydotool" && c.args[0] === "key");
+    expect(pasteKey?.args).toEqual(["key", "29:1", "47:1", "47:0", "29:0"]);
+    const restoreCall = calls.find((c) => c.cmd === "sh" && c.options?.input === "old clipboard");
+    expect(restoreCall).toBeTruthy();
+  });
+
+  test("type uses Ctrl+Shift+V in terminals", async () => {
+    const calls: Array<{ cmd: string; args: string[]; options?: any }> = [];
+    const run: RunCommand = async (cmd, args, options) => {
+      calls.push({ cmd, args, options });
+      if (cmd === "wl-paste" && args[0] === "--list-types") return { code: 1, stdout: "", stderr: "", timedOut: false };
+      if (cmd === "hyprctl") return { code: 0, stdout: JSON.stringify({ class: "foot", initialClass: "foot", title: "foot" }), stderr: "", timedOut: false };
+      return { code: 0, stdout: "", stderr: "", timedOut: false };
+    };
+    const actuator = new Actuator({ run, sleep: async () => {} });
+    await actuator.type("echo hi");
+    const pasteKey = calls.find((c) => c.cmd === "ydotool" && c.args[0] === "key");
+    expect(pasteKey?.args).toEqual(["key", "29:1", "42:1", "47:1", "47:0", "42:0", "29:0"]);
   });
 
   test("key uses ydotool key with keycodes and scroll uses ydotool wheel", async () => {

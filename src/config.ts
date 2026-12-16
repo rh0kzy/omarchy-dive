@@ -41,7 +41,7 @@ export function defaultConfig(): Config {
     model: "deepseek-v4.1-flash",
     apiBaseUrl: "https://opencode.ai/inference/go/openai/v1",
     reasoningEffort: "low",
-    maxSteps: 20,
+    maxSteps: 30,
     modelTimeoutMs: 60000,
     hexStartTimeoutMs: 10000,
     hexStopTimeoutMs: 65000,

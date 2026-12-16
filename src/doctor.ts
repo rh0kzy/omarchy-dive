@@ -173,6 +173,9 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
 
   const wtype = which("wtype");
   add("wtype", Boolean(wtype), wtype ? "found " + wtype + " (optional; keys use ydotool)" : "not installed (optional; keys use ydotool)", false);
+  const wlCopy = which("wl-copy");
+  const wlPaste = which("wl-paste");
+  add("clipboard", Boolean(wlCopy && wlPaste), "wl-copy=" + (wlCopy ? "yes" : "no") + ", wl-paste=" + (wlPaste ? "yes" : "no") + " (needed for layout-independent text typing)");
 
   const qs = which("qs");
   const themePath = (env.HOME ?? "") + "/.local/state/omarchy/current/theme/colors.toml";

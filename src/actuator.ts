@@ -162,10 +162,48 @@ export class Actuator {
     if (typeof text !== "string") throw new Error("text must be a string");
     if (text.length === 0) return;
     if (text.length > 5000) throw new Error("text too long (max 5000 characters)");
-    await this.must("ydotool", ["type", "-f", "-"], {
-      input: text,
-      timeoutMs: Math.min(30000, 3000 + text.length * 8),
-    });
+
+    // Type by pasting through the Wayland clipboard: ydotool type maps
+    // characters using a US keymap, which breaks on layouts like Spanish
+    // (es,ara) where Shift+2 is '"' and '@' is AltGr+2. Clipboard paste is
+    // layout-independent and handles punctuation, '@' and Unicode exactly.
+    let previous: string | null = null;
+    try {
+      const types = await this.run("wl-paste", ["--list-types"], { timeoutMs: 1500 });
+      if (types.code === 0 && !types.timedOut && /text\/plain|UTF8_STRING|STRING/i.test(types.stdout)) {
+        const prev = await this.run("wl-paste", ["--no-newline"], { timeoutMs: 1500 });
+        if (prev.code === 0 && !prev.timedOut && prev.stdout.length <= 100000) previous = prev.stdout;
+      }
+    } catch {
+      // no previous text clipboard
+    }
+
+    await this.must("sh", ["-c", "exec wl-copy >/dev/null 2>&1"], { input: text, timeoutMs: 3000 });
+    await this.sleep(80);
+
+    let keyArgs = ["key", "29:1", "47:1", "47:0", "29:0"];
+    try {
+      const win = await this.run("hyprctl", ["activewindow", "-j"], { timeoutMs: 1500 });
+      if (win.code === 0 && !win.timedOut && win.stdout.trim()) {
+        const parsed = JSON.parse(win.stdout) as { class?: string; initialClass?: string; title?: string };
+        const identity = String(parsed.class ?? "") + " " + String(parsed.initialClass ?? "") + " " + String(parsed.title ?? "");
+        if (/foot|alacritty|kitty|ghostty|wezterm|konsole|xterm|org\.gnome\.console/i.test(identity)) {
+          keyArgs = ["key", "29:1", "42:1", "47:1", "47:0", "42:0", "29:0"];
+        }
+      }
+    } catch {
+      // default Ctrl+V
+    }
+    await this.must("ydotool", keyArgs, { timeoutMs: 5000 });
+    await this.sleep(350);
+
+    if (previous !== null) {
+      try {
+        await this.run("sh", ["-c", "exec wl-copy >/dev/null 2>&1"], { input: previous, timeoutMs: 3000 });
+      } catch {
+        // restore is best effort
+      }
+    }
   }
 
   async key(combo: string): Promise<void> {
