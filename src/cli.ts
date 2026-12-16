@@ -9,6 +9,7 @@ const HELP = [
   "Commands:",
   "  daemon            Run the OpenDive daemon in the foreground",
   "  listen            Toggle Hex dictation to give OpenDive an instruction",
+  "  ask <text>        Give OpenDive a typed instruction (same as voice transcript)",
   "  stop              Stop the current task / cancel listening",
   "  status [--json]   Show daemon state",
   "  doctor [--json]   Check required tools and configuration",
@@ -48,6 +49,26 @@ async function main(argv: string[]): Promise<number> {
         const result = await sendControlCommand(paths.controlSocket, command);
         if (flags.has("--json")) console.log(JSON.stringify(result));
         else console.log((result as { message?: string }).message ?? command + ": ok");
+        return 0;
+      } catch (error) {
+        console.error("Could not reach OpenDive daemon: " + (error instanceof Error ? error.message : String(error)));
+        return 1;
+      }
+    }
+    if (command === "ask") {
+      const text = args.filter((a) => !a.startsWith("--")).join(" ").trim();
+      if (!text) {
+        console.error("Usage: opendive ask <text>");
+        return 2;
+      }
+      const paths = getPaths();
+      try {
+        const result = await sendControlCommand(paths.controlSocket, { cmd: "ask", text });
+        if (!result.ok) {
+          console.error(result.error ?? "ask failed");
+          return 1;
+        }
+        console.log(result.message ?? "Thinking...");
         return 0;
       } catch (error) {
         console.error("Could not reach OpenDive daemon: " + (error instanceof Error ? error.message : String(error)));
