@@ -18,12 +18,16 @@ ShellRoot {
   property string message: ""
   property string action: ""
   property string error: ""
+  property string confirmationId: ""
+  property string confirmationTitle: ""
+  property string confirmationDetail: ""
   property var annotations: []
   property bool hideHud: false
   property bool showIdleMessage: false
   property real orbScale: 1.0
 
-  readonly property bool active: root.phase === "listening" || root.phase === "working" || root.phase === "error"
+  readonly property bool hasConfirmation: root.confirmationId !== ""
+  readonly property bool active: root.phase === "listening" || root.phase === "working" || root.phase === "confirming" || root.phase === "error"
   readonly property bool hudVisible: !root.hideHud && (root.active || (root.phase === "idle" && root.showIdleMessage && (root.message !== "" || root.transcript !== "")))
   readonly property bool annotationsVisible: !root.hideHud && root.annotations.length > 0
 
@@ -40,6 +44,10 @@ ShellRoot {
 
   function computeStatus() {
     if (root.phase === "listening") return "Listening"
+    if (root.phase === "confirming") {
+      var detail = root.confirmationDetail !== "" ? root.confirmationDetail : root.confirmationTitle
+      return "Allow? " + shortLabel(detail)
+    }
     if (root.phase === "working") {
       var a = String(root.action || "")
       if (a.indexOf("Running ") === 0) {
@@ -52,6 +60,7 @@ ShellRoot {
           scroll: "Scrolling",
           drag: "Dragging",
           open_app: "Opening app",
+          request_approval: "Asking approval",
           annotate: "Annotating",
           clear_annotations: "Clearing annotations",
           wait: "Waiting",
@@ -83,6 +92,9 @@ ShellRoot {
         root.transcript = ""
         root.action = ""
         root.error = ""
+        root.confirmationId = ""
+        root.confirmationTitle = ""
+        root.confirmationDetail = ""
         root.annotations = []
         root.hideHud = false
         root.showIdleMessage = false
@@ -99,12 +111,20 @@ ShellRoot {
 
     var previousPhase = root.phase
     var previousMessage = root.message
-    var nextPhase = (parsed.phase === "listening" || parsed.phase === "working" || parsed.phase === "error" || parsed.phase === "idle") ? parsed.phase : "idle"
+    var nextPhase = (parsed.phase === "listening" || parsed.phase === "working" || parsed.phase === "confirming" || parsed.phase === "error" || parsed.phase === "idle") ? parsed.phase : "idle"
     var nextMessage = root.safeText(parsed.message, 800)
     var nextTranscript = root.safeText(parsed.transcript, 4000)
     var nextAction = root.safeText(parsed.action, 400)
     var nextError = root.safeText(parsed.error, 800)
     var nextHide = parsed.hideHud === true
+    var nextConfId = ""
+    var nextConfTitle = ""
+    var nextConfDetail = ""
+    if (parsed.confirmation && typeof parsed.confirmation === "object") {
+      nextConfId = root.safeText(parsed.confirmation.id, 120)
+      nextConfTitle = root.safeText(parsed.confirmation.title, 200)
+      nextConfDetail = root.safeText(parsed.confirmation.detail, 600)
+    }
 
     var clean = []
     var rawAnnotations = Array.isArray(parsed.annotations) ? parsed.annotations : []
@@ -141,6 +161,9 @@ ShellRoot {
     root.transcript = nextTranscript
     root.action = nextAction
     root.error = nextError
+    root.confirmationId = nextConfId
+    root.confirmationTitle = nextConfTitle
+    root.confirmationDetail = nextConfDetail
     root.hideHud = nextHide
     root.annotations = clean
 
@@ -236,7 +259,7 @@ ShellRoot {
           id: pill
           y: root.pillTop
           x: Math.round((hudRoot.width - width) / 2)
-          width: Math.min(label.implicitWidth, 260) + 18 + 12 + 28 + 8
+          width: Math.min(label.implicitWidth, root.hasConfirmation ? 150 : 260) + 18 + 12 + 28 + 8 + (root.hasConfirmation ? 118 : 0)
           height: root.pillHeight
           radius: root.pillHeight / 2
           border.width: 1
@@ -264,7 +287,7 @@ ShellRoot {
             id: label
             x: 18
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, 260)
+            width: Math.min(implicitWidth, root.hasConfirmation ? 150 : 260)
             elide: Text.ElideRight
             text: root.statusLabel
             textFormat: Text.PlainText
@@ -273,6 +296,68 @@ ShellRoot {
             font.pixelSize: 19
             font.weight: Font.DemiBold
             renderType: Text.NativeRendering
+          }
+
+          Row {
+            id: confirmButtons
+            visible: root.hasConfirmation
+            spacing: 6
+            width: 112
+            height: 28
+            anchors.verticalCenter: parent.verticalCenter
+            x: stopButton.x - 118
+
+            Rectangle {
+              width: 53
+              height: 28
+              radius: 14
+              color: "#06152e"
+              border.width: 1
+              border.color: Qt.rgba(1, 1, 1, 0.35)
+
+              Text {
+                anchors.centerIn: parent
+                text: "Allow"
+                textFormat: Text.PlainText
+                color: "#ffffff"
+                font.family: root.uiFont
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                renderType: Text.NativeRendering
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: Quickshell.execDetached(["opendive", "confirm", root.confirmationId])
+              }
+            }
+
+            Rectangle {
+              width: 53
+              height: 28
+              radius: 14
+              color: Qt.rgba(0.02, 0.08, 0.18, 0.10)
+              border.width: 1
+              border.color: Qt.rgba(0.02, 0.08, 0.18, 0.45)
+
+              Text {
+                anchors.centerIn: parent
+                text: "Deny"
+                textFormat: Text.PlainText
+                color: "#06152e"
+                font.family: root.uiFont
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                renderType: Text.NativeRendering
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: Quickshell.execDetached(["opendive", "deny", root.confirmationId])
+              }
+            }
           }
 
           Rectangle {

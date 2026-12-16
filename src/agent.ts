@@ -7,7 +7,7 @@ import { executeToolCall, TOOL_SCHEMAS, ToolContext } from "./tools";
 
 export interface AgentDeps {
   config: Config;
-  token: string;
+  token: string | null;
   actuator: Actuator;
   sessionId?: string;
   capture?: (config: Config) => Promise<Screenshot>;
@@ -20,6 +20,7 @@ export interface AgentHooks {
   onAnnotations?: (annotations: Annotation[]) => void;
   onBeforeCapture?: () => Promise<void> | void;
   onAfterCapture?: () => Promise<void> | void;
+  onRequestApproval?: (request: { action: string; detail: string }) => Promise<boolean>;
 }
 
 export interface AgentResult {
@@ -34,6 +35,7 @@ const SYSTEM_PROMPT = [
   "The screenshot may show annotations or a small HUD; never click your own HUD or annotations.",
   "Work step by step: call one or a few tools, inspect the new screenshot after they run, then continue.",
   "In forms, commit each field before moving on: type the value, press Return or Tab to confirm the chip/field, then move to the next field (for Gmail recipients press Return after the address, then Tab to Subject). Never type two fields into one input.",
+  "Before sending a message or email, deleting, paying, submitting an order/form, entering credentials, or doing anything irreversible, you MUST call request_approval with a short description of the action. If the user denies, do not perform the action and call finish explaining that the user declined. Never bypass this.",
   "If the user must do something manually or you need clarification, call finish with a clear message.",
   "When the task succeeds, call finish with a concise description of what you did. Do not claim success without seeing the result.",
   "Never modify the OpenDive settings, API credentials, or files unless the user explicitly asked.",
@@ -72,7 +74,7 @@ function userPrompt(transcript: string, shot: Screenshot): string {
 export class Agent {
   private config: Config;
   private actuator: Actuator;
-  private token: string;
+  private token: string | null;
   private sessionId: string;
   private captureFn: (config: Config) => Promise<Screenshot>;
   private chatFn: typeof chatCompletion;
@@ -142,6 +144,9 @@ export class Agent {
           annotations,
           sleep: this.sleepFn,
           onAnnotations: hooks.onAnnotations,
+          requestApproval: hooks.onRequestApproval
+            ? (action, detail) => hooks.onRequestApproval!({ action, detail })
+            : async () => !this.config.safety.requireConfirmation,
         };
         const execution = await executeToolCall(call, ctx);
         messages.push({ role: "tool", tool_call_id: call.id, content: execution.output });

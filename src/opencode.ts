@@ -44,7 +44,7 @@ export function createAbortError(): Error {
 
 export interface ChatCallOptions {
   config: Config;
-  token: string;
+  token: string | null;
   messages: ChatMessage[];
   tools: ToolSchema[];
   sessionId: string;
@@ -97,23 +97,23 @@ export async function chatCompletion(options: ChatCallOptions): Promise<ChatResu
 
   try {
     if (signal?.aborted) throw createAbortError();
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = "Bearer " + token;
+    if (config.provider === "opencode") headers["x-opencode-session"] = sessionId;
+    const body: Record<string, unknown> = {
+      model: config.model,
+      messages,
+      tools,
+      tool_choice: "auto",
+      max_tokens: 1024,
+    };
+    if (config.provider === "opencode") body.reasoning_effort = config.reasoningEffort;
     let response: Response;
     try {
       response = await fetchImpl(config.apiBaseUrl + "/chat/completions", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: "Bearer " + token,
-          "x-opencode-session": sessionId,
-        },
-        body: JSON.stringify({
-          model: config.model,
-          messages,
-          tools,
-          tool_choice: "auto",
-          reasoning_effort: config.reasoningEffort,
-          max_tokens: 1024,
-        }),
+        headers,
+        body: JSON.stringify(body),
         signal: controller.signal,
       });
     } catch (error) {

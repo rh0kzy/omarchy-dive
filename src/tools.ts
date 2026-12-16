@@ -11,6 +11,7 @@ export interface ToolContext {
   annotations: Annotation[];
   sleep: (ms: number) => Promise<void>;
   onAnnotations?: (annotations: Annotation[]) => void;
+  requestApproval?: (action: string, detail: string) => Promise<boolean>;
 }
 
 export interface ToolExecution {
@@ -143,6 +144,22 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
       name: "wait",
       description: "Wait a short time for the UI to settle (100 to 5000 ms).",
       parameters: { type: "object", properties: { ms: { type: "integer", minimum: 100, maximum: 5000 } }, required: ["ms"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "request_approval",
+      description:
+        "Ask the user for explicit permission before a risky or irreversible action (send an email/message, delete, pay, submit an order/form, enter credentials). Call this before performing the risky action and wait for the tool result.",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", description: "Short description of the action needing approval" },
+          detail: { type: "string", description: "Optional details about what will happen" },
+        },
+        required: ["action"],
+      },
     },
   },
   {
@@ -297,6 +314,26 @@ export async function executeToolCall(call: ToolCall, ctx: ToolContext): Promise
         const ms = intArg(args, "ms", 100, 5000);
         await ctx.sleep(ms);
         return { name, output: "Waited " + String(ms) + " ms", finished: false };
+      }
+      case "request_approval": {
+        const action = optionalString(args, "action", 300);
+        if (!action || !action.trim()) throw new Error("action is required");
+        const detail = optionalString(args, "detail", 1000) ?? "";
+        if (!ctx.requestApproval) {
+          return {
+            name,
+            output: "DENIED: approval is unavailable; do not perform this action. Call finish explaining that approval is required.",
+            finished: false,
+          };
+        }
+        const approved = await ctx.requestApproval(action.trim(), detail);
+        return {
+          name,
+          output: approved
+            ? "APPROVED: the user approved \"" + action.trim() + "\". You may proceed with the approved action."
+            : "DENIED: the user denied \"" + action.trim() + "\". Do not perform this action; call finish explaining that the user declined.",
+          finished: false,
+        };
       }
       case "finish": {
         const message = optionalString(args, "message", 2000);

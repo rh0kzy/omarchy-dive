@@ -4,13 +4,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, defaultConfig, getPaths, loadConfig } from "../src/config";
 
+function withConfigFile(raw: string, fn: (path: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "opendive-test-"));
+  try {
+    const path = join(dir, "config.json");
+    writeFileSync(path, raw);
+    fn(path);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 describe("config", () => {
   test("defaults are sensible", () => {
     const cfg = defaultConfig();
+    expect(cfg.provider).toBe("opencode");
     expect(cfg.model).toBe("deepseek-v4.1-flash");
     expect(cfg.apiBaseUrl).toBe("https://opencode.ai/inference/go/openai/v1");
+    expect(cfg.apiKeyEnv).toBe("OPENCODE_API_KEY");
     expect(cfg.maxSteps).toBe(30);
-    expect(cfg.capture).toEqual({ format: "jpeg", quality: 80 });
+    expect(cfg.capture).toEqual({ format: "jpeg", quality: 80, mode: "monitor" });
+    expect(cfg.safety.requireConfirmation).toBe(true);
+    expect(cfg.safety.riskyKeywords).toContain("send");
+    expect(cfg.safety.riskyKeywords).toContain("delete");
+    expect(cfg.safety.riskyKeywords).toContain("password");
   });
 
   test("paths honor env overrides", () => {
@@ -20,30 +37,59 @@ describe("config", () => {
     expect(paths.controlSocket).toBe("/run/u/opendive/control.sock");
   });
 
-  test("loads file overrides and merges capture", () => {
-    const dir = mkdtempSync(join(tmpdir(), "opendive-test-"));
-    try {
-      const path = join(dir, "config.json");
-      writeFileSync(path, JSON.stringify({ maxSteps: 7, capture: { quality: 60 } }));
+  test("loads file overrides and merges capture/safety", () => {
+    withConfigFile(JSON.stringify({ maxSteps: 7, capture: { quality: 60, mode: "window", monitor: "HDMI-A-1" }, safety: { riskyKeywords: ["send"] } }), (path) => {
       const cfg = loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path });
       expect(cfg.maxSteps).toBe(7);
-      expect(cfg.capture).toEqual({ format: "jpeg", quality: 60 });
+      expect(cfg.capture).toEqual({ format: "jpeg", quality: 60, mode: "window", monitor: "HDMI-A-1" });
       expect(cfg.model).toBe("deepseek-v4.1-flash");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+      expect(cfg.safety.requireConfirmation).toBe(true);
+      expect(cfg.safety.riskyKeywords).toEqual(["send"]);
+    });
+  });
+
+  test("provider switch applies sensible defaults and allows overrides", () => {
+    withConfigFile(JSON.stringify({ provider: "ollama", model: "qwen2.5vl:7b" }), (path) => {
+      const cfg = loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path });
+      expect(cfg.provider).toBe("ollama");
+      expect(cfg.apiBaseUrl).toBe("http://127.0.0.1:11434/v1");
+      expect(cfg.apiKeyEnv).toBe("");
+      expect(cfg.model).toBe("qwen2.5vl:7b");
+    });
+    withConfigFile(
+      JSON.stringify({ provider: "openai-compatible", apiBaseUrl: "http://127.0.0.1:1234/v1/", model: "local-vlm", apiKeyEnv: "LOCAL_KEY" }),
+      (path) => {
+        const cfg = loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path });
+        expect(cfg.provider).toBe("openai-compatible");
+        expect(cfg.apiBaseUrl).toBe("http://127.0.0.1:1234/v1");
+        expect(cfg.apiKeyEnv).toBe("LOCAL_KEY");
+      },
+    );
+    withConfigFile(JSON.stringify({ provider: "openai-compatible" }), (path) => {
+      const cfg = loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path });
+      expect(cfg.apiBaseUrl).toBe("https://api.openai.com/v1");
+      expect(cfg.apiKeyEnv).toBe("OPENAI_API_KEY");
+    });
   });
 
   test("rejects malformed config", () => {
-    const dir = mkdtempSync(join(tmpdir(), "opendive-test-"));
-    try {
-      const path = join(dir, "config.json");
-      writeFileSync(path, "{not json");
+    withConfigFile("{not json", (path) => {
       expect(() => loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path })).toThrow(ConfigError);
-      writeFileSync(path, JSON.stringify({ maxSteps: -1 }));
-      expect(() => loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path })).toThrow(ConfigError);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+    });
+    const invalid = [
+      { maxSteps: -1 },
+      { provider: "unknown" },
+      { apiBaseUrl: "ftp://x" },
+      { apiKeyEnv: 5 },
+      { capture: { mode: "all" } },
+      { capture: { monitor: "" } },
+      { safety: { requireConfirmation: "yes" } },
+      { safety: { riskyKeywords: [""] } },
+    ];
+    for (const value of invalid) {
+      withConfigFile(JSON.stringify(value), (path) => {
+        expect(() => loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path })).toThrow(ConfigError);
+      });
     }
   });
 });

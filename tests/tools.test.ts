@@ -36,7 +36,7 @@ function makeCtx() {
 describe("tools", () => {
   test("schemas include core tools and finish", () => {
     const names = TOOL_SCHEMAS.map((t) => t.function.name);
-    for (const expected of ["click", "type_text", "press_key", "scroll", "drag", "open_app", "annotate", "clear_annotations", "wait", "finish"]) {
+    for (const expected of ["click", "type_text", "press_key", "scroll", "drag", "open_app", "annotate", "clear_annotations", "wait", "request_approval", "finish"]) {
       expect(names).toContain(expected);
     }
   });
@@ -71,6 +71,26 @@ describe("tools", () => {
     expect(bad.finished).toBe(false);
     const outOfRange = await executeToolCall(call("click", { x: 5000, y: 10 }), ctx);
     expect(outOfRange.output).toContain("Error:");
+  });
+
+  test("request_approval pauses and returns approved or denied", async () => {
+    const { ctx } = makeCtx();
+    const missing = await executeToolCall(call("request_approval", { action: "Send email" }), ctx);
+    expect(missing.output).toContain("DENIED");
+    expect(missing.finished).toBe(false);
+    const seen: string[][] = [];
+    ctx.requestApproval = async (action, detail) => {
+      seen.push([action, detail]);
+      return true;
+    };
+    const ok = await executeToolCall(call("request_approval", { action: "Send email", detail: "to Aymen" }), ctx);
+    expect(seen).toEqual([["Send email", "to Aymen"]]);
+    expect(ok.output).toContain("APPROVED");
+    ctx.requestApproval = async () => false;
+    const denied = await executeToolCall(call("request_approval", { action: "Delete draft" }), ctx);
+    expect(denied.output).toContain("DENIED");
+    const invalid = await executeToolCall(call("request_approval", {}), ctx);
+    expect(invalid.output).toContain("Error:");
   });
 
   test("type, key, scroll, drag, open_app, wait dispatch safely", async () => {

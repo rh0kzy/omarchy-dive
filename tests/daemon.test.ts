@@ -227,4 +227,160 @@ describe("OpenDiveDaemon", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("risky ask waits for confirmation, confirm starts it and deny cancels it", async () => {
+    const { dir, paths } = makePaths();
+    const { hex } = makeHex();
+    let seen = "";
+    const daemon = new OpenDiveDaemon({
+      config: defaultConfig(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () => async (transcript: string) => {
+        seen = transcript;
+        return { finalMessage: "done", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      const asked = await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "send an email to bob" });
+      expect(asked.ok).toBe(true);
+      expect(asked.message).toBe("Waiting for confirmation...");
+      expect(daemon.getState().phase).toBe("confirming");
+      expect(daemon.getState().confirmation?.kind).toBe("task");
+      expect(daemon.getState().confirmation?.detail).toBe("send an email to bob");
+      expect(seen).toBe("");
+
+      const wrong = await sendControlCommand(paths.controlSocket, { cmd: "confirm", id: "wrong-id" });
+      expect(wrong.ok).toBe(false);
+      expect(daemon.getState().phase).toBe("confirming");
+
+      const id = daemon.getState().confirmation!.id;
+      const confirmed = await sendControlCommand(paths.controlSocket, { cmd: "confirm", id });
+      expect(confirmed.ok).toBe(true);
+      await waitFor(() => seen === "send an email to bob" && daemon.getState().phase === "idle" && daemon.getState().message === "done");
+      expect(daemon.getState().confirmation).toBeUndefined();
+
+      seen = "";
+      const riskyAgain = await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "delete the draft" });
+      expect(riskyAgain.ok).toBe(true);
+      expect(daemon.getState().phase).toBe("confirming");
+      const denied = await sendControlCommand(paths.controlSocket, "deny");
+      expect(denied.ok).toBe(true);
+      expect(daemon.getState().phase).toBe("idle");
+      expect(daemon.getState().message).toContain("Cancelled");
+      expect(daemon.getState().confirmation).toBeUndefined();
+      expect(seen).toBe("");
+      const noPending = await sendControlCommand(paths.controlSocket, "confirm");
+      expect(noPending.ok).toBe(false);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("mid-task approval pauses, confirm approves and deny rejects", async () => {
+    const { dir, paths } = makePaths();
+    const { hex } = makeHex();
+    const approvals: boolean[] = [];
+    const daemon = new OpenDiveDaemon({
+      config: defaultConfig(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () => async (_transcript: string, _signal: AbortSignal, hooks: AgentHooks) => {
+        expect(hooks.onRequestApproval).toBeTruthy();
+        const approved = await hooks.onRequestApproval!({ action: "Send email", detail: "To bob@example.com" });
+        approvals.push(approved);
+        return { finalMessage: approved ? "approved" : "denied", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "click the button" });
+      await waitFor(() => daemon.getState().phase === "confirming" && daemon.getState().confirmation?.kind === "action");
+      expect(daemon.getState().confirmation?.title).toBe("Send email");
+      expect(daemon.getState().confirmation?.detail).toBe("To bob@example.com");
+      const confirmed = await sendControlCommand(paths.controlSocket, "confirm");
+      expect(confirmed.ok).toBe(true);
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "approved");
+      expect(approvals).toEqual([true]);
+
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "click the button" });
+      await waitFor(() => daemon.getState().phase === "confirming" && daemon.getState().confirmation?.kind === "action");
+      const denied = await sendControlCommand(paths.controlSocket, "deny");
+      expect(denied.ok).toBe(true);
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "denied");
+      expect(approvals).toEqual([true, false]);
+      expect(daemon.getState().confirmation).toBeUndefined();
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("stop cancels a pending task or action confirmation; safety off skips the task gate", async () => {
+    const { dir, paths } = makePaths();
+    const { hex } = makeHex();
+    let runs = 0;
+    const daemon = new OpenDiveDaemon({
+      config: defaultConfig(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () => async (_transcript: string, _signal: AbortSignal, hooks: AgentHooks) => {
+        runs += 1;
+        if (runs === 2) {
+          const approved = await hooks.onRequestApproval!({ action: "Pay invoice", detail: "" });
+          return { finalMessage: approved ? "approved" : "denied", steps: 1 };
+        }
+        return { finalMessage: "done", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "send an email" });
+      expect(daemon.getState().phase).toBe("confirming");
+      await sendControlCommand(paths.controlSocket, "stop");
+      expect(daemon.getState().phase).toBe("idle");
+      expect(daemon.getState().message).toBe("Stopped.");
+      expect(daemon.getState().confirmation).toBeUndefined();
+      expect(runs).toBe(0);
+
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "click the button" });
+      await waitFor(() => runs === 1 && daemon.getState().phase === "idle");
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "click the button" });
+      await waitFor(() => daemon.getState().phase === "confirming" && daemon.getState().confirmation?.kind === "action");
+      await sendControlCommand(paths.controlSocket, "stop");
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Stopped.");
+      expect(daemon.getState().confirmation).toBeUndefined();
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    const offPaths = makePaths();
+    const offHex = makeHex();
+    let offRun = "";
+    const offDaemon = new OpenDiveDaemon({
+      config: { ...defaultConfig(), safety: { requireConfirmation: false, riskyKeywords: defaultConfig().safety.riskyKeywords } },
+      paths: offPaths.paths,
+      hex: offHex.hex,
+      sleep: async () => {},
+      createRunner: () => async (transcript: string) => {
+        offRun = transcript;
+        return { finalMessage: "started", steps: 1 };
+      },
+    });
+    await offDaemon.start();
+    try {
+      await sendControlCommand(offPaths.paths.controlSocket, { cmd: "ask", text: "send an email" });
+      await waitFor(() => offRun === "send an email" && offDaemon.getState().phase === "idle");
+      expect(offDaemon.getState().message).toBe("started");
+    } finally {
+      await offDaemon.close();
+      rmSync(offPaths.dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -2,7 +2,15 @@ import { mkdirSync, renameSync, writeFileSync, readFileSync, unlinkSync } from "
 import { dirname } from "node:path";
 import { createConnection, createServer, Socket } from "node:net";
 
-export type Phase = "idle" | "listening" | "working" | "error";
+export type Phase = "idle" | "listening" | "working" | "confirming" | "error";
+
+export interface ConfirmationRequest {
+  id: string;
+  kind: "task" | "action";
+  title: string;
+  detail: string;
+  createdAt: string;
+}
 
 export interface Annotation {
   type: "circle" | "arrow" | "text";
@@ -24,14 +32,16 @@ export interface OpenDiveState {
   error?: string;
   annotations?: Annotation[];
   hideHud?: boolean;
+  confirmation?: ConfirmationRequest;
   updatedAt: string;
 }
 
 export type StatePatch = Partial<Omit<OpenDiveState, "version" | "updatedAt">>;
 
 export interface ControlRequest {
-  cmd: "listen" | "stop" | "status" | "ask";
+  cmd: "listen" | "stop" | "status" | "ask" | "confirm" | "deny";
   text?: string;
+  id?: string;
 }
 
 export interface ControlResponse {
@@ -103,7 +113,15 @@ export async function startControlServer(
         let response: ControlResponse;
         try {
           const request = JSON.parse(line) as ControlRequest;
-          if (!request || (request.cmd !== "listen" && request.cmd !== "stop" && request.cmd !== "status" && request.cmd !== "ask")) {
+          if (
+            !request ||
+            (request.cmd !== "listen" &&
+              request.cmd !== "stop" &&
+              request.cmd !== "status" &&
+              request.cmd !== "ask" &&
+              request.cmd !== "confirm" &&
+              request.cmd !== "deny")
+          ) {
             response = { ok: false, error: "invalid command" };
           } else {
             response = await handler(request);

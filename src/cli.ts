@@ -10,6 +10,8 @@ const HELP = [
   "  daemon            Run the OpenDive daemon in the foreground",
   "  listen            Toggle Hex dictation to give OpenDive an instruction",
   "  ask <text>        Give OpenDive a typed instruction (same as voice transcript)",
+  "  confirm [id]      Approve a pending risky task/action",
+  "  deny [id]         Deny a pending risky task/action",
   "  stop              Stop the current task / cancel listening",
   "  status [--json]   Show daemon state",
   "  doctor [--json]   Check required tools and configuration",
@@ -49,6 +51,23 @@ async function main(argv: string[]): Promise<number> {
         const result = await sendControlCommand(paths.controlSocket, command);
         if (flags.has("--json")) console.log(JSON.stringify(result));
         else console.log((result as { message?: string }).message ?? command + ": ok");
+        return 0;
+      } catch (error) {
+        console.error("Could not reach OpenDive daemon: " + (error instanceof Error ? error.message : String(error)));
+        return 1;
+      }
+    }
+    if (command === "confirm" || command === "deny") {
+      const id = args.find((a) => !a.startsWith("--"));
+      const paths = getPaths();
+      try {
+        const result = await sendControlCommand(paths.controlSocket, id ? { cmd: command, id } : command);
+        if (flags.has("--json")) console.log(JSON.stringify(result));
+        if (!result.ok) {
+          console.error(result.error ?? command + " failed");
+          return 1;
+        }
+        if (!flags.has("--json")) console.log(result.message ?? command + ": ok");
         return 0;
       } catch (error) {
         console.error("Could not reach OpenDive daemon: " + (error instanceof Error ? error.message : String(error)));

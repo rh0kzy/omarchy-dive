@@ -3,8 +3,9 @@ import { Agent, AgentHooks, AgentResult } from "./agent";
 import { Actuator } from "./actuator";
 import { Config, getPaths, loadConfig, OpenDivePaths } from "./config";
 import { HexAdapter, HexStopResult } from "./hex";
-import { resolveOpenCodeToken } from "./opencode-auth";
-import { ControlRequest, ControlResponse, makeState, OpenDiveState, StatePatch, startControlServer, writeState } from "./state";
+import { resolveProviderToken } from "./provider";
+import { detectRiskKeywords } from "./safety";
+import { ConfirmationRequest, ControlRequest, ControlResponse, makeState, OpenDiveState, StatePatch, startControlServer, writeState } from "./state";
 import type { ControlServer } from "./state";
 
 export interface HexLike {
@@ -35,7 +36,7 @@ function defaultSleep(ms: number): Promise<void> {
 
 function defaultCreateRunner(config: Config, env: NodeJS.ProcessEnv): DaemonTaskRunner {
   return async (transcript, signal, hooks) => {
-    const token = await resolveOpenCodeToken({ env });
+    const token = await resolveProviderToken(config, { env });
     const actuator = new Actuator();
     const agent = new Agent({ config, token, actuator });
     return agent.run(transcript, signal, hooks);
@@ -55,6 +56,8 @@ export class OpenDiveDaemon {
   private listening = false;
   private seq = 0;
   private taskAbort: AbortController | null = null;
+  private pendingTask: { transcript: string; request: ConfirmationRequest } | null = null;
+  private pendingApproval: { request: ConfirmationRequest; resolve: (approved: boolean) => void } | null = null;
 
   constructor(options: DaemonOptions) {
     this.config = options.config;
@@ -85,6 +88,8 @@ export class OpenDiveDaemon {
   async close(): Promise<void> {
     this.seq += 1;
     this.listening = false;
+    this.pendingTask = null;
+    this.resolvePendingApproval(false);
     this.abortTask();
     if (this.server) {
       const server = this.server;
@@ -109,7 +114,15 @@ export class OpenDiveDaemon {
       phase: patch.phase ?? this.state.phase,
       updatedAt: new Date().toISOString(),
     };
+    if (this.state.phase !== "confirming") this.state.confirmation = undefined;
     this.writeState();
+  }
+
+  private resolvePendingApproval(approved: boolean): void {
+    if (!this.pendingApproval) return;
+    const pending = this.pendingApproval;
+    this.pendingApproval = null;
+    pending.resolve(approved);
   }
 
   private abortTask(): void {
@@ -128,6 +141,8 @@ export class OpenDiveDaemon {
     if (request.cmd === "listen") return this.beginListen();
     if (request.cmd === "stop") return this.stopAll();
     if (request.cmd === "ask") return this.ask(request.text);
+    if (request.cmd === "confirm") return this.confirm(request.id);
+    if (request.cmd === "deny") return this.deny(request.id);
     return { ok: false, error: "unknown command" };
   }
 
@@ -147,6 +162,8 @@ export class OpenDiveDaemon {
     }
 
     this.seq += 1;
+    this.pendingTask = null;
+    this.resolvePendingApproval(false);
     this.abortTask();
     try {
       await this.hex.start();
@@ -172,14 +189,7 @@ export class OpenDiveDaemon {
     const result = await this.hex.stopAndTranscribe();
     if (mySeq !== this.seq) return;
     if (result.status === "ok") {
-      this.setState({
-        phase: "working",
-        transcript: result.transcript,
-        action: "Thinking...",
-        message: undefined,
-        error: undefined,
-      });
-      this.startTask(result.transcript);
+      this.requestTask(result.transcript);
       return;
     }
     if (result.status === "no-speech") {
@@ -201,10 +211,44 @@ export class OpenDiveDaemon {
     });
   }
 
+  private requestTask(transcript: string): "started" | "confirming" {
+    this.pendingTask = null;
+    if (this.config.safety.requireConfirmation) {
+      const risks = detectRiskKeywords(transcript, this.config.safety.riskyKeywords);
+      if (risks.length > 0) {
+        this.seq += 1;
+        this.abortTask();
+        this.resolvePendingApproval(false);
+        const request: ConfirmationRequest = {
+          id: "conf-" + crypto.randomUUID(),
+          kind: "task",
+          title: "Confirm risky task",
+          detail: transcript,
+          createdAt: new Date().toISOString(),
+        };
+        this.pendingTask = { transcript, request };
+        this.setState({
+          phase: "confirming",
+          transcript,
+          action: "Waiting for confirmation...",
+          message: undefined,
+          error: undefined,
+          annotations: [],
+          hideHud: false,
+          confirmation: request,
+        });
+        return "confirming";
+      }
+    }
+    this.startTask(transcript);
+    return "started";
+  }
+
   private startTask(transcript: string): void {
     const mySeq = ++this.seq;
     const controller = new AbortController();
     this.taskAbort = controller;
+    this.pendingTask = null;
     this.setState({
       phase: "working",
       transcript,
@@ -213,8 +257,48 @@ export class OpenDiveDaemon {
       error: undefined,
       annotations: [],
       hideHud: false,
+      confirmation: undefined,
     });
     void this.executeTask(transcript, mySeq, controller);
+  }
+
+  private waitForApproval(
+    request: { action: string; detail: string },
+    mySeq: number,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (!this.config.safety.requireConfirmation) return Promise.resolve(true);
+    if (mySeq !== this.seq || signal.aborted) return Promise.resolve(false);
+    this.resolvePendingApproval(false);
+    return new Promise<boolean>((resolve) => {
+      const confirmation: ConfirmationRequest = {
+        id: "conf-" + crypto.randomUUID(),
+        kind: "action",
+        title: request.action.trim() || "Approve action",
+        detail: request.detail ?? "",
+        createdAt: new Date().toISOString(),
+      };
+      const onAbort = () => {
+        if (this.pendingApproval?.request.id === confirmation.id) this.pendingApproval = null;
+        signal.removeEventListener("abort", onAbort);
+        resolve(false);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.pendingApproval = {
+        request: confirmation,
+        resolve: (approved) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(approved);
+        },
+      };
+      if (mySeq === this.seq) {
+        this.setState({
+          phase: "confirming",
+          action: "Waiting for approval...",
+          confirmation,
+        });
+      }
+    });
   }
 
   private async executeTask(transcript: string, mySeq: number, controller: AbortController): Promise<void> {
@@ -234,6 +318,7 @@ export class OpenDiveDaemon {
         onAfterCapture: async () => {
           if (mySeq === this.seq) this.setState({ hideHud: false });
         },
+        onRequestApproval: (request) => this.waitForApproval(request, mySeq, controller.signal),
       };
       const result = await runner(transcript, controller.signal, hooks);
       if (mySeq !== this.seq) return;
@@ -275,6 +360,8 @@ export class OpenDiveDaemon {
     const wasListening = this.listening;
     this.listening = false;
     this.seq += 1;
+    this.pendingTask = null;
+    this.resolvePendingApproval(false);
     this.abortTask();
     if (wasListening) void this.hex.cancel();
     this.setState({
@@ -284,6 +371,7 @@ export class OpenDiveDaemon {
       error: undefined,
       annotations: [],
       hideHud: false,
+      confirmation: undefined,
     });
     return { ok: true, message: "Stopped." };
   }
@@ -296,9 +384,65 @@ export class OpenDiveDaemon {
       void this.hex.cancel();
     }
     this.seq += 1;
+    this.pendingTask = null;
+    this.resolvePendingApproval(false);
     this.abortTask();
-    this.startTask(text.trim());
-    return { ok: true, message: "Thinking..." };
+    const result = this.requestTask(text.trim());
+    return { ok: true, message: result === "confirming" ? "Waiting for confirmation..." : "Thinking..." };
+  }
+
+  private confirm(id?: string): ControlResponse {
+    if (this.pendingTask) {
+      if (typeof id === "string" && id && id !== this.pendingTask.request.id) {
+        return { ok: false, error: "confirmation id mismatch" };
+      }
+      const transcript = this.pendingTask.transcript;
+      this.pendingTask = null;
+      this.startTask(transcript);
+      return { ok: true, message: "Confirmed — starting task." };
+    }
+    if (this.pendingApproval) {
+      if (typeof id === "string" && id && id !== this.pendingApproval.request.id) {
+        return { ok: false, error: "confirmation id mismatch" };
+      }
+      const pending = this.pendingApproval;
+      this.pendingApproval = null;
+      this.setState({ phase: "working", action: "Approved — continuing...", confirmation: undefined });
+      pending.resolve(true);
+      return { ok: true, message: "Approved." };
+    }
+    return { ok: false, error: "No pending confirmation." };
+  }
+
+  private deny(id?: string): ControlResponse {
+    if (this.pendingTask) {
+      if (typeof id === "string" && id && id !== this.pendingTask.request.id) {
+        return { ok: false, error: "confirmation id mismatch" };
+      }
+      this.pendingTask = null;
+      this.seq += 1;
+      this.setState({
+        phase: "idle",
+        message: "Cancelled — risky task was not started.",
+        action: undefined,
+        error: undefined,
+        annotations: [],
+        hideHud: false,
+        confirmation: undefined,
+      });
+      return { ok: true, message: "Denied — task cancelled." };
+    }
+    if (this.pendingApproval) {
+      if (typeof id === "string" && id && id !== this.pendingApproval.request.id) {
+        return { ok: false, error: "confirmation id mismatch" };
+      }
+      const pending = this.pendingApproval;
+      this.pendingApproval = null;
+      this.setState({ phase: "working", action: "Continuing after denial...", confirmation: undefined });
+      pending.resolve(false);
+      return { ok: true, message: "Denied." };
+    }
+    return { ok: false, error: "No pending confirmation." };
   }
 }
 

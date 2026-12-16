@@ -23,6 +23,11 @@ export interface Screenshot {
   monitor: Monitor;
 }
 
+export interface ActiveWindowGeometry {
+  at: [number, number];
+  size: [number, number];
+}
+
 export interface CaptureOptions {
   config: CaptureConfig;
   maxBytes: number;
@@ -78,6 +83,70 @@ export function pickMonitor(monitors: Monitor[], preferredName?: string): Monito
   return monitors.find((m) => m.focused) ?? monitors[0];
 }
 
+export async function getActiveWindow(run: RunCommand = runCommand): Promise<ActiveWindowGeometry> {
+  const result = await run("hyprctl", ["activewindow", "-j"], { timeoutMs: 5000 });
+  if (result.timedOut) throw new Error("hyprctl activewindow timed out");
+  if (result.code !== 0) throw new Error("hyprctl activewindow failed: " + (result.stderr.trim() || result.error || String(result.code)));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    throw new Error("Could not parse hyprctl activewindow JSON");
+  }
+  if (!parsed || typeof parsed !== "object") throw new Error("No focused window for private capture");
+  const raw = parsed as { at?: unknown; size?: unknown };
+  if (
+    !Array.isArray(raw.at) ||
+    !Array.isArray(raw.size) ||
+    raw.at.length < 2 ||
+    raw.size.length < 2 ||
+    !Number.isFinite(Number(raw.at[0])) ||
+    !Number.isFinite(Number(raw.at[1])) ||
+    !Number.isFinite(Number(raw.size[0])) ||
+    !Number.isFinite(Number(raw.size[1])) ||
+    Number(raw.size[0]) <= 0 ||
+    Number(raw.size[1]) <= 0
+  ) {
+    throw new Error("No focused window for private capture");
+  }
+  return {
+    at: [Math.round(Number(raw.at[0])), Math.round(Number(raw.at[1]))],
+    size: [Math.round(Number(raw.size[0])), Math.round(Number(raw.size[1]))],
+  };
+}
+
+export function jpegDimensions(bytes: Buffer): { width: number; height: number } | null {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let i = 2;
+  while (i + 1 < bytes.length) {
+    if (bytes[i] !== 0xff) {
+      i += 1;
+      continue;
+    }
+    const marker = bytes[i + 1];
+    i += 2;
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (marker === 0xda) break;
+    if (i + 2 > bytes.length) break;
+    const length = (bytes[i] << 8) | bytes[i + 1];
+    if (length < 2) break;
+    const isSof =
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf);
+    if (isSof) {
+      if (i + 6 >= bytes.length) break;
+      const height = (bytes[i + 3] << 8) | bytes[i + 4];
+      const width = (bytes[i + 5] << 8) | bytes[i + 6];
+      if (width > 0 && height > 0) return { width, height };
+      break;
+    }
+    i += length;
+  }
+  return null;
+}
+
 export function pixelToLayout(monitor: Monitor, pixelX: number, pixelY: number): { x: number; y: number } {
   if (!Number.isFinite(pixelX) || !Number.isFinite(pixelY)) throw new Error("Coordinates must be finite numbers");
   const logicalWidth = Math.max(1, Math.round(monitor.width / monitor.scale));
@@ -91,16 +160,32 @@ export async function captureScreen(options: CaptureOptions): Promise<Screenshot
   const run = options.run ?? runCommand;
   const readFile = options.readFile ?? ((path: string) => readFileSync(path));
   const unlink = options.unlink ?? ((path: string) => unlinkSync(path));
-  const monitor = options.monitor ?? pickMonitor(await getMonitors(run));
+  const baseMonitor = options.monitor ?? pickMonitor(await getMonitors(run), options.config.monitor);
+  const privateWindow = options.config.mode === "window";
+  let targetMonitor: Monitor = baseMonitor;
+  let grimArgs: string[] = ["-t", "jpeg", "-q", String(options.config.quality)];
+  if (privateWindow) {
+    const geometry = await getActiveWindow(run);
+    grimArgs.push("-g", String(geometry.at[0]) + "," + String(geometry.at[1]) + " " + String(geometry.size[0]) + "x" + String(geometry.size[1]));
+    targetMonitor = {
+      ...baseMonitor,
+      name: "window",
+      x: geometry.at[0],
+      y: geometry.at[1],
+      width: Math.max(1, Math.floor(geometry.size[0] * baseMonitor.scale)),
+      height: Math.max(1, Math.floor(geometry.size[1] * baseMonitor.scale)),
+      focused: true,
+    };
+  } else if (baseMonitor.name) {
+    grimArgs.push("-o", baseMonitor.name);
+  }
   const dir = options.tmpDir ?? tmpdir();
   mkdirSync(dir, { recursive: true });
   shotCounter += 1;
   const path = join(dir, (options.filePrefix ?? "opendive-shot-") + String(process.pid) + "-" + String(Date.now()) + "-" + String(shotCounter) + ".jpg");
-  const args = ["-t", "jpeg", "-q", String(options.config.quality)];
-  if (monitor.name) args.push("-o", monitor.name);
-  args.push(path);
+  grimArgs.push(path);
   try {
-    const result = await run("grim", args, { timeoutMs: options.timeoutMs ?? 5000 });
+    const result = await run("grim", grimArgs, { timeoutMs: options.timeoutMs ?? 5000 });
     if (result.timedOut) throw new Error("grim screenshot timed out");
     if (result.code !== 0) throw new Error("grim screenshot failed: " + (result.stderr.trim() || result.error || String(result.code)));
     let bytes: Buffer;
@@ -111,13 +196,19 @@ export async function captureScreen(options: CaptureOptions): Promise<Screenshot
     }
     if (bytes.length === 0) throw new Error("grim produced an empty screenshot");
     if (bytes.length > options.maxBytes) throw new Error("Screenshot too large: " + String(bytes.length) + " bytes");
+    if (privateWindow) {
+      const dims = jpegDimensions(bytes);
+      if (dims) {
+        targetMonitor = { ...targetMonitor, width: dims.width, height: dims.height };
+      }
+    }
     return {
       dataUrl: "data:image/jpeg;base64," + bytes.toString("base64"),
       mime: "image/jpeg",
-      width: monitor.width,
-      height: monitor.height,
+      width: privateWindow ? targetMonitor.width : baseMonitor.width,
+      height: privateWindow ? targetMonitor.height : baseMonitor.height,
       bytes: bytes.length,
-      monitor,
+      monitor: targetMonitor,
     };
   } finally {
     try {

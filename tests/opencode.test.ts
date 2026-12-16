@@ -105,4 +105,52 @@ describe("chatCompletion", () => {
     expect(caught instanceof OpenCodeApiError).toBe(false);
     expect(called).toBe(false);
   });
+
+  test("openai-compatible sends bearer token without OpenCode session header or reasoning_effort", async () => {
+    let seenUrl = "";
+    let seenInit: RequestInit | undefined;
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      seenUrl = String(url);
+      seenInit = init;
+      return jsonResponse({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "ok" } }] });
+    }) as typeof fetch;
+    const config = { ...defaultConfig(), provider: "openai-compatible" as const, apiBaseUrl: "http://127.0.0.1:1234/v1", model: "local-vlm", apiKeyEnv: "LOCAL_KEY" };
+    const result = await chatCompletion({
+      config,
+      token: "local-key",
+      sessionId: "session-1",
+      messages: [{ role: "user", content: "hi" }],
+      tools: [],
+      fetchImpl,
+    });
+    expect(seenUrl).toBe("http://127.0.0.1:1234/v1/chat/completions");
+    const headers = seenInit?.headers as Record<string, string>;
+    expect(headers.Authorization).toBe("Bearer local-key");
+    expect(headers["x-opencode-session"]).toBeUndefined();
+    const body = JSON.parse(String(seenInit?.body));
+    expect(body.model).toBe("local-vlm");
+    expect(body.reasoning_effort).toBeUndefined();
+    expect(result.content).toBe("ok");
+  });
+
+  test("ollama works without token and omits Authorization header", async () => {
+    let seenInit: RequestInit | undefined;
+    const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
+      seenInit = init;
+      return jsonResponse({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "ok" } }] });
+    }) as typeof fetch;
+    const config = { ...defaultConfig(), provider: "ollama" as const, apiBaseUrl: "http://127.0.0.1:11434/v1", model: "qwen", apiKeyEnv: "" };
+    await chatCompletion({
+      config,
+      token: null,
+      sessionId: "session-1",
+      messages: [{ role: "user", content: "hi" }],
+      tools: [],
+      fetchImpl,
+    });
+    const headers = seenInit?.headers as Record<string, string>;
+    expect(headers.Authorization).toBeUndefined();
+    expect(headers["x-opencode-session"]).toBeUndefined();
+    expect(headers["Content-Type"]).toBe("application/json");
+  });
 });

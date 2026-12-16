@@ -1,7 +1,8 @@
 import { accessSync, constants, existsSync } from "node:fs";
 import { loadConfig, getPaths, Config, OpenDivePaths } from "./config";
 import { runCommand, RunCommand } from "./exec";
-import { resolveOpenCodeToken, OpenCodeAuthError } from "./opencode-auth";
+import { OpenCodeAuthError } from "./opencode-auth";
+import { ProviderAuthError, resolveProviderToken } from "./provider";
 
 export interface DoctorCheck {
   name: string;
@@ -87,25 +88,31 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
   let ocOk = false;
   let ocDetail = "";
   try {
-    const token = await resolveOpenCodeToken({ env, run });
+    const token = await resolveProviderToken(config, { env, run });
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = "Bearer " + token;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     try {
       const response = await fetchImpl(config.apiBaseUrl + "/models", {
-        headers: { Authorization: "Bearer " + token },
+        headers,
         signal: controller.signal,
       });
       const text = await response.text();
       if (!response.ok) {
         ocOk = false;
-        ocDetail = "OpenCode models request failed: HTTP " + response.status;
+        ocDetail = config.provider + " models request failed: HTTP " + response.status;
       } else {
-        const parsed = JSON.parse(text) as { data?: Array<{ id?: string; name?: string }> };
-        const model = parsed.data?.find((m) => m.id === config.model);
+        const parsed = JSON.parse(text) as {
+          data?: Array<{ id?: string; name?: string }>;
+          models?: Array<{ id?: string; name?: string; model?: string }>;
+        };
+        const list = parsed.data ?? parsed.models?.map((m) => ({ id: m.id ?? m.name ?? m.model, name: m.name ?? m.id ?? m.model })) ?? [];
+        const model = list.find((m) => m.id === config.model);
         ocOk = Boolean(model);
         ocDetail = model
-          ? "model " + model.id + " (" + (model.name ?? "unknown name") + ")"
-          : "model " + config.model + " not listed";
+          ? "provider=" + config.provider + ", model=" + model.id + " (" + (model.name ?? "unknown name") + ")"
+          : "provider=" + config.provider + ", model=" + config.model + " not listed";
       }
     } finally {
       clearTimeout(timer);
@@ -113,11 +120,11 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
   } catch (error) {
     ocOk = false;
     ocDetail =
-      error instanceof OpenCodeAuthError
+      error instanceof OpenCodeAuthError || error instanceof ProviderAuthError
         ? error.message
-        : "OpenCode check failed: " + (error instanceof Error ? error.message : String(error));
+        : "Provider check failed: " + (error instanceof Error ? error.message : String(error));
   }
-  add("opencode", ocOk, ocDetail);
+  add("provider", ocOk, ocDetail);
 
   const grim = which("grim");
   add("grim", Boolean(grim), grim ? "found " + grim : "grim not found (install grim)");
@@ -189,7 +196,7 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
   add(
     "config",
     config.model.length > 0,
-    "model=" + config.model + ", api=" + config.apiBaseUrl + ", maxSteps=" + String(config.maxSteps),
+    "provider=" + config.provider + ", model=" + config.model + ", api=" + config.apiBaseUrl + ", maxSteps=" + String(config.maxSteps) + ", capture=" + config.capture.mode + (config.capture.monitor ? " (" + config.capture.monitor + ")" : "") + ", confirm=" + String(config.safety.requireConfirmation),
     false,
   );
 

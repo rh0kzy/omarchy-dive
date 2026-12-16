@@ -1,23 +1,35 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_RISKY_KEYWORDS } from "./safety";
 
 export type ReasoningEffort = "low" | "high" | "max";
+export type ProviderName = "opencode" | "openai-compatible" | "ollama";
 
 export interface CaptureConfig {
   format: "jpeg";
   quality: number;
+  mode: "monitor" | "window";
+  monitor?: string;
+}
+
+export interface SafetyConfig {
+  requireConfirmation: boolean;
+  riskyKeywords: string[];
 }
 
 export interface Config {
+  provider: ProviderName;
   model: string;
   apiBaseUrl: string;
+  apiKeyEnv: string;
   reasoningEffort: ReasoningEffort;
   maxSteps: number;
   modelTimeoutMs: number;
   hexStartTimeoutMs: number;
   hexStopTimeoutMs: number;
   capture: CaptureConfig;
+  safety: SafetyConfig;
   maxScreenshotBytes: number;
 }
 
@@ -36,16 +48,34 @@ export class ConfigError extends Error {
   }
 }
 
+export const PROVIDER_DEFAULTS: Record<ProviderName, { apiBaseUrl: string; apiKeyEnv: string }> = {
+  opencode: {
+    apiBaseUrl: "https://opencode.ai/inference/go/openai/v1",
+    apiKeyEnv: "OPENCODE_API_KEY",
+  },
+  "openai-compatible": {
+    apiBaseUrl: "https://api.openai.com/v1",
+    apiKeyEnv: "OPENAI_API_KEY",
+  },
+  ollama: {
+    apiBaseUrl: "http://127.0.0.1:11434/v1",
+    apiKeyEnv: "",
+  },
+};
+
 export function defaultConfig(): Config {
   return {
+    provider: "opencode",
     model: "deepseek-v4.1-flash",
-    apiBaseUrl: "https://opencode.ai/inference/go/openai/v1",
+    apiBaseUrl: PROVIDER_DEFAULTS.opencode.apiBaseUrl,
+    apiKeyEnv: PROVIDER_DEFAULTS.opencode.apiKeyEnv,
     reasoningEffort: "low",
     maxSteps: 30,
     modelTimeoutMs: 60000,
     hexStartTimeoutMs: 10000,
     hexStopTimeoutMs: 65000,
-    capture: { format: "jpeg", quality: 80 },
+    capture: { format: "jpeg", quality: 80, mode: "monitor" },
+    safety: { requireConfirmation: true, riskyKeywords: [...DEFAULT_RISKY_KEYWORDS] },
     maxScreenshotBytes: 8 * 1024 * 1024,
   };
 }
@@ -76,8 +106,20 @@ function fail(message: string): never {
 
 function applyConfigFile(base: Config, raw: unknown): Config {
   if (!isRecord(raw)) fail("config must be a JSON object");
-  const next: Config = { ...base, capture: { ...base.capture } };
+  const next: Config = {
+    ...base,
+    capture: { ...base.capture },
+    safety: { ...base.safety, riskyKeywords: [...base.safety.riskyKeywords] },
+  };
 
+  if (raw.provider !== undefined) {
+    if (raw.provider !== "opencode" && raw.provider !== "openai-compatible" && raw.provider !== "ollama") {
+      fail("config.provider must be opencode, openai-compatible or ollama");
+    }
+    next.provider = raw.provider;
+    if (raw.apiBaseUrl === undefined) next.apiBaseUrl = PROVIDER_DEFAULTS[raw.provider].apiBaseUrl;
+    if (raw.apiKeyEnv === undefined) next.apiKeyEnv = PROVIDER_DEFAULTS[raw.provider].apiKeyEnv;
+  }
   if (raw.model !== undefined) {
     if (typeof raw.model !== "string" || !raw.model.trim()) fail("config.model must be a non-empty string");
     next.model = raw.model.trim();
@@ -85,6 +127,10 @@ function applyConfigFile(base: Config, raw: unknown): Config {
   if (raw.apiBaseUrl !== undefined) {
     if (typeof raw.apiBaseUrl !== "string" || !/^https?:\/\//.test(raw.apiBaseUrl)) fail("config.apiBaseUrl must be an http(s) URL");
     next.apiBaseUrl = raw.apiBaseUrl.replace(/\/+$/, "");
+  }
+  if (raw.apiKeyEnv !== undefined) {
+    if (typeof raw.apiKeyEnv !== "string") fail("config.apiKeyEnv must be a string");
+    next.apiKeyEnv = raw.apiKeyEnv.trim();
   }
   if (raw.reasoningEffort !== undefined) {
     if (raw.reasoningEffort !== "low" && raw.reasoningEffort !== "high" && raw.reasoningEffort !== "max") {
@@ -109,6 +155,32 @@ function applyConfigFile(base: Config, raw: unknown): Config {
         fail("config.capture.quality must be between 1 and 100");
       }
       next.capture.quality = Math.round(quality);
+    }
+    if (raw.capture.mode !== undefined) {
+      if (raw.capture.mode !== "monitor" && raw.capture.mode !== "window") fail("config.capture.mode must be monitor or window");
+      next.capture.mode = raw.capture.mode;
+    }
+    if (raw.capture.monitor !== undefined) {
+      if (raw.capture.monitor === null) {
+        delete next.capture.monitor;
+      } else if (typeof raw.capture.monitor !== "string" || !raw.capture.monitor.trim()) {
+        fail("config.capture.monitor must be a monitor name or null");
+      } else {
+        next.capture.monitor = raw.capture.monitor.trim();
+      }
+    }
+  }
+  if (raw.safety !== undefined) {
+    if (!isRecord(raw.safety)) fail("config.safety must be an object");
+    if (raw.safety.requireConfirmation !== undefined) {
+      if (typeof raw.safety.requireConfirmation !== "boolean") fail("config.safety.requireConfirmation must be a boolean");
+      next.safety.requireConfirmation = raw.safety.requireConfirmation;
+    }
+    if (raw.safety.riskyKeywords !== undefined) {
+      if (!Array.isArray(raw.safety.riskyKeywords) || raw.safety.riskyKeywords.some((k) => typeof k !== "string" || !k.trim())) {
+        fail("config.safety.riskyKeywords must be an array of non-empty strings");
+      }
+      next.safety.riskyKeywords = raw.safety.riskyKeywords.map((k) => k.trim());
     }
   }
   return next;
