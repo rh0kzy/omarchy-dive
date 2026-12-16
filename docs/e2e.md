@@ -20,12 +20,15 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
 - `opendive listen` again with silence -> Hex exit 4 -> state `idle` / "No speech detected."; nothing pasted.
 - Human spoken success path depends on Hex `stop --print`; covered by unit tests parsing mocked transcript, not by a recorded human utterance in this run.
 
-## HUD behavior
+## HUD behavior (OpenAI Skydive-style design)
 
-- HUD launched via `qs -p hud` and via systemd; rendered state card on top center using Omarchy theme colors (background #142620, accent #8bcbb1, foreground #dfede5); Canvas annotation layer compiles.
-- Hide during capture: fixture state `hideHud:false` vs `hideHud:true` screenshot comparison over the HUD card region (physical x 585..1335, y 22..112) gave mean RGB diff 106.52 / 96.34 / 94.50 -> HUD disappears when `hideHud` is true.
-- Live Stop button: with HUD visible during `opendive listen`, clicked Stop button at logical (1023, 54) via hyprctl cursor.move + ydotool click 0xC0 -> state `idle` / "Stopped.".
-- Annotation overlay uses an empty Region mask (click-through) and does not request keyboard focus.
+- Standalone Quickshell HUD recreated from OpenAI's public Skydive interface: glossy cyan-blue 8-lobe cloud orb with dark blue play cursor (`hud/skydive-orb.svg`, radial glow + shine) above a translucent light-cyan glass status pill with Inter DemiBold 19px dark-navy text and a black circular stop button (white rounded square) inside; top-center placement with slight orb/pill overlap and subtle 0.975↔1.025 breathing animation while active.
+- Status pill labels: "Listening" while dictating; mapped action verbs while working ("Looking at screen", "Deciding", "Clicking", "Typing", "Pressing keys", "Scrolling", "Dragging", "Opening app", "Annotating", "Waiting", "Finishing", etc.); error text or short final message when idle (hidden after 6.5 s).
+- Verified visually by screenshot after `systemctl --user restart opendive-hud.service` + `opendive listen`: orb and glass pill render at top center; HUD service journal clean (only harmless xdg portal WARN); `bun test` still 44 pass, 0 fail.
+- Note: previous HUD version used Omarchy theme colors; redesign intentionally switches to the fixed Skydive palette (blue orb, pale cyan translucent pill, dark text/stop disc) to match OpenAI's design.
+- Hide during capture wired through `visible: root.hudVisible` (state `hideHud`); previously verified via screenshot diff and unchanged by the redesign.
+- Live Stop button: with HUD visible during `opendive listen`, detected pill/stop geometry (physical pill rows y 92..159, right edge x≈1051; stop center physical ≈1023,125 = logical 818,100) and clicked via hyprctl cursor.move + ydotool click 0xC0 -> state `idle` / "Stopped.".
+- Annotation overlay: fixture state with circle, arrow and text rendered in blue (`#4ecbff`) with dark shadow over the desktop (verified by screenshot); Canvas compiles and paints; empty Region mask keeps it click-through and it requests no keyboard focus.
 
 ## Model / action loop
 

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="48%" r="50%">
+      <stop offset="0" stop-color="#6ad8ff" stop-opacity="0.38"/>
+      <stop offset="0.55" stop-color="#3faeff" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#3faeff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="body" gradientUnits="userSpaceOnUse" cx="76" cy="68" r="116">
+      <stop offset="0" stop-color="#f4feff"/>
+      <stop offset="0.18" stop-color="#c5f5ff"/>
+      <stop offset="0.46" stop-color="#65d1ff"/>
+      <stop offset="0.73" stop-color="#1f9fff"/>
+      <stop offset="1" stop-color="#0a76ec"/>
+    </radialGradient>
+    <radialGradient id="shine" gradientUnits="userSpaceOnUse" cx="70" cy="62" r="54">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.72"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="arrow" gradientUnits="userSpaceOnUse" x1="78" y1="68" x2="128" y2="124">
+      <stop offset="0" stop-color="#0a245c" stop-opacity="0.86"/>
+      <stop offset="1" stop-color="#215db3" stop-opacity="0.72"/>
+    </linearGradient>
+  </defs>
+  <circle cx="100" cy="96" r="94" fill="url(#glow)"/>
+  <g fill="#ecfcff" fill-opacity="0.97">
+    <circle cx="100" cy="59" r="43"/>
+    <circle cx="126.2" cy="69.8" r="43"/>
+    <circle cx="137" cy="96" r="43"/>
+    <circle cx="126.2" cy="122.2" r="43"/>
+    <circle cx="100" cy="133" r="43"/>
+    <circle cx="73.8" cy="122.2" r="43"/>
+    <circle cx="63" cy="96" r="43"/>
+    <circle cx="73.8" cy="69.8" r="43"/>
+    <circle cx="100" cy="96" r="44"/>
+  </g>
+  <g fill="url(#body)">
+    <circle cx="100" cy="59" r="36.5"/>
+    <circle cx="126.2" cy="69.8" r="36.5"/>
+    <circle cx="137" cy="96" r="36.5"/>
+    <circle cx="126.2" cy="122.2" r="36.5"/>
+    <circle cx="100" cy="133" r="36.5"/>
+    <circle cx="73.8" cy="122.2" r="36.5"/>
+    <circle cx="63" cy="96" r="36.5"/>
+    <circle cx="73.8" cy="69.8" r="36.5"/>
+    <circle cx="100" cy="96" r="40.5"/>
+  </g>
+  <ellipse cx="77" cy="58" rx="31" ry="22" fill="url(#shine)" transform="rotate(-24 77 58)"/>
+  <path d="M 78 68 L 128 96 L 78 124 Z" fill="url(#arrow)" stroke="url(#arrow)" stroke-width="17" stroke-linejoin="round"/>
+</svg>

@@ -30,12 +30,13 @@ Environment: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), eDP-1 1920x1080 @ scale 1
   - **Chosen path:** `hyprctl dispatch 'hl.dsp.cursor.move({x=X, y=Y})'` moves to exact layout coordinates (verified: target 100,100 -> cursorpos 100,100).
   - Conversion from screenshot pixels (1920x1080) to layout (1536x864): logical = round(pixel / scale) + monitor offset; e.g. pixel (960,540) -> layout (768,432).
 - **Click:** move with hyprctl, then `ydotool click 0xC0` (left; right 0xC1, middle 0xC2; down 0x40/0x41/0x42, up 0x80/0x81/0x82). Verified clicking a Tk test window button wrote `clicked`.
-- **Text/key:** implementation uses `ydotool type -f -` (stdin) for text and `wtype` for key combos (ctrl+l, Return, super+space...). wtype into a Tk XWayland entry did not produce the expected result in an early test (focus uncertain); the real end-to-end smoke test must verify typing in a native app. ydotool type has not yet been separately verified in a controlled input field; track this in Task 8 acceptance.
+- **Text/key:** verified in a focused Tk test window — `printf 'hello from opendive' | ydotool type -f -` produced the expected keysyms, and Actuator key sequences via `ydotool key` produced `a`, `Return`, `Control_L`, `l` for `a`, `Return`, `ctrl+l`. wtype sent Escape for every tested key in the XWayland test (unreliable), so keys switched to ydotool evdev keycodes and wtype became optional/unused.
 - **Scroll:** implemented as `ydotool mousemove --wheel -x DX -y DY`; syntax taken from `ydotool mousemove --help`, pending smoke verification.
 
 ## 4. Screenshot & HUD — PASS
 
 - `grim -t jpeg -q 80 -o eDP-1 /tmp/file.jpg` -> 1920x1080 JPEG, ~306 KB, works with output selector.
 - HUD standalone Quickshell config `hud/shell.qml` launched with `qs -p hud`; after fixing a scope error (moved Canvas paint connections inside the Canvas), no QML warnings except harmless xdg portal WARN; screenshot captured with HUD/annotation layer visible (file ~1.9 MB).
-- HUD reads `$XDG_RUNTIME_DIR/opendive/state.json` and `~/.local/state/omarchy/current/theme/colors.toml`; state file is polled every 250 ms + watched to survive atomic renames.
-- Hide-during-capture is wired through daemon hooks (hideHud true + 60 ms wait) and needs confirmation in the E2E smoke test that screenshots do not show the HUD.
+- State file is polled every 120 ms + watched to survive atomic renames.
+- Hide-during-capture is wired through daemon hooks (hideHud true + 220 ms wait) and verified by screenshot diff.
+- HUD redesign (18:20): replaced Omarchy-theme card with OpenAI Skydive-style interface — glossy cyan-blue 8-lobe cloud orb (SVG `hud/skydive-orb.svg`, dark blue play cursor, radial glow/shine), centered top area above a translucent light-cyan glass pill with Inter DemiBold dark-navy status text and a black circular stop button (white rounded square), gentle breathing animation, fixed Skydive palette. Canvas was dropped for the orb because it rendered blank in Quickshell; SVG Image renders reliably. Annotations Canvas verified painting blue glass circle/arrow/text by fixture screenshot.

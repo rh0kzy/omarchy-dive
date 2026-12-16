@@ -7,17 +7,12 @@ ShellRoot {
   id: root
 
   readonly property string statePath: Quickshell.env("OPENDIVE_STATE_PATH") || ((Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/opendive/state.json")
-  readonly property string themePath: Quickshell.env("OPENDIVE_THEME_PATH") || ((Quickshell.env("HOME") || "") + "/.local/state/omarchy/current/theme/colors.toml")
+  readonly property string uiFont: "Inter"
+  readonly property int orbSize: 96
+  readonly property int pillTop: 80
+  readonly property int pillHeight: 38
+  readonly property int contentHeight: 118
 
-  property var theme: ({
-    accent: "#8bcbb1",
-    background: "#142620",
-    foreground: "#dfede5",
-    muted: "#64887b",
-    red: "#d88d91",
-    dark_background: "#0f1e19",
-    lighter_background: "#203b31"
-  })
   property string phase: "idle"
   property string transcript: ""
   property string message: ""
@@ -26,35 +21,58 @@ ShellRoot {
   property var annotations: []
   property bool hideHud: false
   property bool showIdleMessage: false
+  property real orbScale: 1.0
 
   readonly property bool active: root.phase === "listening" || root.phase === "working" || root.phase === "error"
-  readonly property bool hudVisible: !root.hideHud && (root.active || (root.phase === "idle" && root.showIdleMessage && root.message !== ""))
+  readonly property bool hudVisible: !root.hideHud && (root.active || (root.phase === "idle" && root.showIdleMessage && (root.message !== "" || root.transcript !== "")))
   readonly property bool annotationsVisible: !root.hideHud && root.annotations.length > 0
-  readonly property color accentColor: root.phase === "error" ? String(root.theme.red || "#d88d91") : String(root.theme.accent || "#8bcbb1")
 
   function safeText(value, maxLength) {
     if (value === undefined || value === null) return ""
     return String(value).slice(0, maxLength)
   }
 
-  function applyTheme(text) {
-    var next = {
-      accent: root.theme.accent,
-      background: root.theme.background,
-      foreground: root.theme.foreground,
-      muted: root.theme.muted,
-      red: root.theme.red,
-      dark_background: root.theme.dark_background,
-      lighter_background: root.theme.lighter_background
-    }
-    var lines = String(text || "").split("\n")
-    var allowed = ["accent", "background", "foreground", "muted", "red", "dark_background", "lighter_background"]
-    for (var i = 0; i < lines.length; i++) {
-      var match = lines[i].match(/^\s*([A-Za-z_]+)\s*=\s*"?(#[0-9a-fA-F]{6})"?\s*$/)
-      if (match && allowed.indexOf(match[1]) >= 0) next[match[1]] = match[2]
-    }
-    root.theme = next
+  function shortLabel(value) {
+    var text = String(value || "").replace(/\s+/g, " ").trim()
+    if (text.length > 32) return text.slice(0, 31) + "\u2026"
+    return text
   }
+
+  function computeStatus() {
+    if (root.phase === "listening") return "Listening"
+    if (root.phase === "working") {
+      var a = String(root.action || "")
+      if (a.indexOf("Running ") === 0) {
+        var tool = a.slice(8).replace(/\.+$/, "")
+        var names = {
+          click: "Clicking",
+          move_mouse: "Moving pointer",
+          type_text: "Typing",
+          press_key: "Pressing keys",
+          scroll: "Scrolling",
+          drag: "Dragging",
+          open_app: "Opening app",
+          annotate: "Annotating",
+          clear_annotations: "Clearing annotations",
+          wait: "Waiting",
+          finish: "Finishing"
+        }
+        return names[tool] || tool
+      }
+      if (a.indexOf("Looking at the screen") === 0) return "Looking at screen"
+      if (a.indexOf("Deciding") === 0) return "Deciding"
+      if (a.indexOf("Transcribing") === 0) return "Transcribing"
+      if (a.indexOf("Thinking") === 0) return "Thinking"
+      if (a.length > 0) return shortLabel(a.replace(/\.+$/, ""))
+      return "Working"
+    }
+    if (root.phase === "error") return root.error !== "" ? shortLabel(root.error) : "Error"
+    if (root.message !== "") return shortLabel(root.message)
+    if (root.transcript !== "") return shortLabel(root.transcript)
+    return "OpenDive"
+  }
+
+  readonly property string statusLabel: computeStatus()
 
   function applyState(raw) {
     var text = String(raw || "").trim()
@@ -126,7 +144,7 @@ ShellRoot {
     root.hideHud = nextHide
     root.annotations = clean
 
-    if (nextPhase === "idle" && nextMessage !== "") {
+    if (nextPhase === "idle" && (nextMessage !== "" || nextTranscript !== "")) {
       if (previousPhase !== "idle" || previousMessage !== nextMessage) {
         root.showIdleMessage = true
         hideTimer.restart()
@@ -147,16 +165,6 @@ ShellRoot {
     onLoadFailed: root.applyState("")
   }
 
-  FileView {
-    id: themeFile
-    path: root.themePath
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.applyTheme(text())
-    onLoadFailed: root.applyTheme("")
-  }
-
   Timer {
     interval: 120
     repeat: true
@@ -165,17 +173,18 @@ ShellRoot {
   }
 
   Timer {
-    interval: 2000
-    repeat: true
-    running: true
-    onTriggered: themeFile.reload()
-  }
-
-  Timer {
     id: hideTimer
-    interval: 8000
+    interval: 6500
     repeat: false
     onTriggered: root.showIdleMessage = false
+  }
+
+  SequentialAnimation on orbScale {
+    running: root.active
+    loops: Animation.Infinite
+    onRunningChanged: if (!running) root.orbScale = 1.0
+    NumberAnimation { from: 0.975; to: 1.025; duration: root.phase === "listening" ? 780 : 1500; easing.type: Easing.InOutSine }
+    NumberAnimation { from: 1.025; to: 0.975; duration: root.phase === "listening" ? 780 : 1500; easing.type: Easing.InOutSine }
   }
 
   Variants {
@@ -187,107 +196,110 @@ ShellRoot {
       screen: modelData
       visible: root.hudVisible
       anchors { top: true; left: true; right: true }
-      margins { top: 18 }
-      implicitHeight: 92
+      margins { top: 10 }
+      implicitHeight: 140
       color: "transparent"
       exclusionMode: ExclusionMode.Ignore
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.namespace: "opendive-hud"
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-      mask: Region { item: card }
+      mask: Region { item: pill }
 
-      Rectangle {
-        id: card
+      Item {
+        id: hudRoot
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
-        width: Math.min(600, parent.width - 32)
-        height: 72
-        radius: 16
-        color: String(root.theme.background || "#142620")
-        border.width: 1
-        border.color: root.accentColor
-        opacity: 0.97
+        width: Math.max(root.orbSize, pill.width)
+        height: root.contentHeight
 
-        Rectangle {
-          id: statusDot
-          x: 18
-          y: 30
-          width: 12
-          height: 12
-          radius: 6
-          color: root.accentColor
-          SequentialAnimation on opacity {
-            running: root.phase === "listening" || root.phase === "working"
-            loops: Animation.Infinite
-            NumberAnimation { from: 1.0; to: 0.35; duration: 650 }
-            NumberAnimation { from: 0.35; to: 1.0; duration: 650 }
-          }
-        }
+        Item {
+          id: orbRoot
+          width: root.orbSize
+          height: root.orbSize
+          x: Math.round((hudRoot.width - width) / 2)
+          y: 0
+          scale: root.orbScale
+          transformOrigin: Item.Center
 
-        Column {
-          anchors.left: statusDot.right
-          anchors.leftMargin: 14
-          anchors.right: stopButton.left
-          anchors.rightMargin: 12
-          anchors.verticalCenter: parent.verticalCenter
-          spacing: 4
-
-          Text {
-            width: parent.width
-            elide: Text.ElideRight
-            textFormat: Text.PlainText
-            color: String(root.theme.foreground || "#dfede5")
-            font.family: "monospace"
-            font.pixelSize: 15
-            font.bold: true
-            text: root.phase === "listening" ? "OpenDive - listening"
-              : root.phase === "working" ? "OpenDive - working"
-              : root.phase === "error" ? "OpenDive - error"
-              : root.message !== "" ? root.message
-              : "OpenDive"
-          }
-
-          Text {
-            width: parent.width
-            elide: Text.ElideRight
-            textFormat: Text.PlainText
-            color: root.phase === "error" ? String(root.theme.red || "#d88d91") : String(root.theme.muted || "#64887b")
-            font.family: "monospace"
-            font.pixelSize: 12
-            text: root.phase === "error" ? root.error
-              : root.phase === "listening" ? (root.message !== "" ? root.message : "Speak, then press the shortcut again")
-              : root.phase === "working" ? (root.transcript !== "" ? "\"" + root.transcript + "\"" : (root.action !== "" ? root.action : "Thinking..."))
-              : root.transcript !== "" ? root.transcript
-              : ""
-          }
-        }
-
-        Rectangle {
-          id: stopButton
-          visible: root.phase !== "idle"
-          anchors.right: parent.right
-          anchors.rightMargin: 14
-          anchors.verticalCenter: parent.verticalCenter
-          width: 62
-          height: 32
-          radius: 9
-          color: String(root.theme.lighter_background || "#203b31")
-          border.width: 1
-          border.color: String(root.theme.accent || "#8bcbb1")
-
-          Text {
-            anchors.centerIn: parent
-            text: "Stop"
-            textFormat: Text.PlainText
-            color: String(root.theme.foreground || "#dfede5")
-            font.family: "monospace"
-            font.pixelSize: 12
-            font.bold: true
-          }
-
-          MouseArea {
+          Image {
+            id: orbImage
             anchors.fill: parent
-            onClicked: Quickshell.execDetached(["opendive", "stop"])
+            source: "skydive-orb.svg"
+            sourceSize: Qt.size(200, 200)
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            mipmap: true
+          }
+        }
+
+        Rectangle {
+          id: pill
+          y: root.pillTop
+          x: Math.round((hudRoot.width - width) / 2)
+          width: Math.min(label.implicitWidth, 260) + 18 + 12 + 28 + 8
+          height: root.pillHeight
+          radius: root.pillHeight / 2
+          border.width: 1
+          border.color: Qt.rgba(1, 1, 1, 0.68)
+          gradient: Gradient {
+            GradientStop { position: 0.0; color: Qt.rgba(0.95, 0.99, 1.0, 0.84) }
+            GradientStop { position: 0.55; color: Qt.rgba(0.83, 0.95, 1.0, 0.76) }
+            GradientStop { position: 1.0; color: Qt.rgba(0.62, 0.89, 1.0, 0.66) }
+          }
+
+          Rectangle {
+            anchors.fill: parent
+            anchors.topMargin: -1
+            anchors.bottomMargin: -1
+            anchors.leftMargin: -1
+            anchors.rightMargin: -1
+            radius: parent.radius + 1
+            color: "transparent"
+            border.width: 1
+            border.color: Qt.rgba(1, 1, 1, 0.28)
+            z: -1
+          }
+
+          Text {
+            id: label
+            x: 18
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(implicitWidth, 260)
+            elide: Text.ElideRight
+            text: root.statusLabel
+            textFormat: Text.PlainText
+            color: "#06152e"
+            font.family: root.uiFont
+            font.pixelSize: 19
+            font.weight: Font.DemiBold
+            renderType: Text.NativeRendering
+          }
+
+          Rectangle {
+            id: stopButton
+            width: 28
+            height: 28
+            radius: 14
+            color: "#05070d"
+            anchors.verticalCenter: parent.verticalCenter
+            x: parent.width - 8 - width
+            scale: stopArea.pressed ? 0.92 : 1.0
+            Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
+
+            Rectangle {
+              anchors.centerIn: parent
+              width: 10
+              height: 10
+              radius: 2.5
+              color: "#ffffff"
+            }
+
+            MouseArea {
+              id: stopArea
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: Quickshell.execDetached(["opendive", "stop"])
+            }
           }
         }
       }
@@ -319,7 +331,6 @@ ShellRoot {
         Connections {
           target: root
           function onAnnotationsChanged() { canvas.requestPaint() }
-          function onThemeChanged() { canvas.requestPaint() }
         }
 
         function drawArrow(ctx, a, color) {
@@ -327,13 +338,13 @@ ShellRoot {
           var endY = Number(a.y2 || a.y)
           ctx.strokeStyle = color
           ctx.fillStyle = color
-          ctx.lineWidth = 4
+          ctx.lineWidth = 5
           ctx.beginPath()
           ctx.moveTo(a.x, a.y)
           ctx.lineTo(endX, endY)
           ctx.stroke()
           var angle = Math.atan2(endY - a.y, endX - a.x)
-          var head = 16
+          var head = 18
           ctx.beginPath()
           ctx.moveTo(endX, endY)
           ctx.lineTo(endX - head * Math.cos(angle - Math.PI / 7), endY - head * Math.sin(angle - Math.PI / 7))
@@ -344,33 +355,36 @@ ShellRoot {
 
         onPaint: {
           var ctx = getContext("2d")
-          ctx.reset()
           ctx.clearRect(0, 0, width, height)
           for (var i = 0; i < root.annotations.length; i++) {
             var a = root.annotations[i]
-            var color = a.color || String(root.theme.accent || "#8bcbb1")
+            var color = a.color || "#4ecbff"
+            ctx.save()
+            ctx.shadowColor = "rgba(0, 10, 34, 0.45)"
+            ctx.shadowBlur = 10
+            ctx.shadowOffsetY = 2
             if (a.type === "circle") {
               var radius = Number(a.radius || 20)
               ctx.strokeStyle = color
-              ctx.lineWidth = 4
+              ctx.lineWidth = 5
               ctx.beginPath()
               ctx.arc(a.x, a.y, radius, 0, Math.PI * 2)
               ctx.stroke()
               ctx.fillStyle = color
-              ctx.globalAlpha = 0.12
+              ctx.globalAlpha = 0.14
               ctx.fill()
               ctx.globalAlpha = 1.0
             } else if (a.type === "arrow") {
               drawArrow(ctx, a, color)
             } else if (a.type === "text") {
               ctx.fillStyle = color
-              ctx.font = "bold 16px monospace"
+              ctx.font = "600 18px Inter, sans-serif"
               ctx.fillText(String(a.text || ""), a.x, a.y - 8)
             }
+            ctx.restore()
           }
         }
       }
     }
   }
-
 }

@@ -10,7 +10,7 @@ Speak to your computer through **Hex dictation**, let **DeepSeek V4.1 Flash 1214
 - **Voice**: starts/stops Hex through its CLI (`hex dictation start` / `hex dictation stop --print`). Hex transcribes locally; nothing is pasted into the focused app.
 - **Model**: `deepseek-v4.1-flash` ("DeepSeek V4.1 Flash 1214") at `https://opencode.ai/inference/go/openai/v1/chat/completions`, using a stored OpenCode account (`opencode auth export`) or `OPENCODE_API_KEY`. Requires the `x-opencode-session` header.
 - **Tools**: click, move_mouse, type_text, press_key, scroll, drag, open_app, annotate (circle/arrow/text), clear_annotations, wait, finish. Max 20 steps per task; every action is followed by a fresh screenshot.
-- **HUD** (standalone Quickshell config in `hud/`): reads `$XDG_RUNTIME_DIR/opendive/state.json` and Omarchy's current `colors.toml`; shows listening/working/error state, action/transcript, a Stop button, and an invisible click-through annotation layer.
+- **HUD** (standalone Quickshell config in `hud/`): recreates OpenAI Skydive's public interface design — a glossy cyan-blue scalloped cloud orb with a dark play cursor floating top-center above a translucent light-cyan glass status pill (`Listening`, tool/action labels, errors, final messages) with a black circular stop button. Inter DemiBold text, subtle breathing motion while active, fixed Skydive palette (independent of the desktop theme), and a click-through blue-glass annotation layer.
 
 ## Requirements
 
