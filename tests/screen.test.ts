@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { captureScreen, getActiveWindow, getMonitors, jpegDimensions, pickMonitor, pixelToLayout } from "../src/screen";
+import { captureScreen, findBlockedApp, getActiveWindow, getActiveWindowInfo, getMonitors, jpegDimensions, pickMonitor, pixelToLayout } from "../src/screen";
 import type { RunCommand } from "../src/exec";
 
 const monitor = { name: "eDP-1", width: 1920, height: 1080, scale: 1.25, x: 0, y: 0, focused: true };
@@ -132,6 +132,56 @@ describe("screen", () => {
     await expect(getActiveWindow(run)).rejects.toThrow("No focused window");
     expect(jpegDimensions(Buffer.from("notjpeg"))).toBeNull();
     expect(jpegDimensions(fakeJpeg(123, 456))).toEqual({ width: 123, height: 456 });
+  });
+
+  test("findBlockedApp matches class/initialClass only, never title", () => {
+    expect(
+      findBlockedApp(
+        { class: "org.keepassxc.KeePassXC", initialClass: "keepassxc", title: "Vault" },
+        ["keepassxc"],
+      ),
+    ).toBe("keepassxc");
+    expect(findBlockedApp({ class: "firefox", initialClass: "firefox", title: "1password blog" }, ["1password"])).toBeNull();
+  });
+
+  test("getActiveWindowInfo reads class fields from hyprctl activewindow", async () => {
+    const run: RunCommand = async () => ({
+      code: 0,
+      stdout: JSON.stringify({ class: "Bitwarden", initialClass: "bitwarden", title: "Vault" }),
+      stderr: "",
+      timedOut: false,
+    });
+    expect(await getActiveWindowInfo(run)).toEqual({ class: "Bitwarden", initialClass: "bitwarden", title: "Vault" });
+    const bad: RunCommand = async () => ({ code: 1, stdout: "", stderr: "no wayland", timedOut: false });
+    await expect(getActiveWindowInfo(bad)).rejects.toThrow("hyprctl activewindow");
+  });
+
+  test("captureScreen refuses when active app is blocked", async () => {
+    const calls: string[] = [];
+    const run: RunCommand = async (cmd, args) => {
+      calls.push([cmd, ...args].join(" "));
+      if (cmd === "hyprctl" && args[0] === "activewindow") {
+        return {
+          code: 0,
+          stdout: JSON.stringify({ class: "Bitwarden", initialClass: "bitwarden", title: "Vault" }),
+          stderr: "",
+          timedOut: false,
+        };
+      }
+      return { code: 0, stdout: "", stderr: "", timedOut: false };
+    };
+    await expect(
+      captureScreen({
+        config: monitorCfg,
+        maxBytes: 1000,
+        run,
+        monitor,
+        blockedApps: ["bitwarden"],
+        readFile: () => Buffer.from("x"),
+        unlink: () => {},
+      }),
+    ).rejects.toThrow("Capture blocked: active app is a blocked app (bitwarden)");
+    expect(calls.some((c) => c.startsWith("grim "))).toBe(false);
   });
 
   test("captureScreen rejects when grim fails or screenshot is too large", async () => {

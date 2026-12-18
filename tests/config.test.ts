@@ -66,6 +66,19 @@ describe("config", () => {
     });
   });
 
+  test("blockedApps defaults include keepassxc and parse overrides", () => {
+    expect(defaultConfig().safety.blockedApps).toContain("keepassxc");
+    withConfigFile(JSON.stringify({ safety: { blockedApps: ["myvault"] } }), (path) => {
+      const cfg = loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path });
+      expect(cfg.safety.blockedApps).toEqual(["myvault"]);
+    });
+    withConfigFile(JSON.stringify({ safety: { blockedApps: ["ok", ""] } }), (path) => {
+      expect(() => loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path })).toThrow(
+        "config.safety.blockedApps must be an array of non-empty strings",
+      );
+    });
+  });
+
   test("loadConfig rejects non-boolean quick.cleanup", () => {
     withConfigFile(JSON.stringify({ quick: { cleanup: "yes" } }), (path) => {
       expect(() => loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path })).toThrow("config.quick.cleanup must be a boolean");

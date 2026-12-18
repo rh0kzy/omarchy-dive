@@ -69,6 +69,7 @@ export async function callMcpTool(name: string, args: Record<string, unknown>, d
         maxBytes: deps.config.maxScreenshotBytes,
         run: deps.run,
         monitor,
+        blockedApps: deps.config.safety.blockedApps,
       });
       session.monitor = result.monitor;
       session.screenshotWidth = result.width;

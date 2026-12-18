@@ -31,6 +31,7 @@ export interface CaptureConfig {
 export interface SafetyConfig {
   requireConfirmation: boolean;
   riskyKeywords: string[];
+  blockedApps: string[];
 }
 
 export interface VoiceConfig {
@@ -152,7 +153,14 @@ export function defaultConfig(): Config {
     hexStartTimeoutMs: 10000,
     hexStopTimeoutMs: 65000,
     capture: { format: "jpeg", quality: 80, mode: "monitor" },
-    safety: { requireConfirmation: true, riskyKeywords: [...DEFAULT_RISKY_KEYWORDS] },
+    safety: {
+      requireConfirmation: true,
+      riskyKeywords: [...DEFAULT_RISKY_KEYWORDS],
+      blockedApps: [
+        "keepassxc", "bitwarden", "1password", "lastpass", "protonpass",
+        "seahorse", "kwallet", "enpass", "dashlane",
+      ],
+    },
     voice: { autoStopOnSilence: true, bargeIn: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 },
     quick: { cleanup: true },
     maxScreenshotBytes: 8 * 1024 * 1024,
@@ -188,7 +196,7 @@ function applyConfigFile(base: Config, raw: unknown): Config {
   const next: Config = {
     ...base,
     capture: { ...base.capture },
-    safety: { ...base.safety, riskyKeywords: [...base.safety.riskyKeywords] },
+    safety: { ...base.safety, riskyKeywords: [...base.safety.riskyKeywords], blockedApps: [...base.safety.blockedApps] },
     voice: { ...base.voice },
     quick: { ...base.quick },
   };
@@ -265,6 +273,12 @@ function applyConfigFile(base: Config, raw: unknown): Config {
         fail("config.safety.riskyKeywords must be an array of non-empty strings");
       }
       next.safety.riskyKeywords = raw.safety.riskyKeywords.map((k) => k.trim());
+    }
+    if (raw.safety.blockedApps !== undefined) {
+      if (!Array.isArray(raw.safety.blockedApps) || raw.safety.blockedApps.some((k) => typeof k !== "string" || !k.trim())) {
+        fail("config.safety.blockedApps must be an array of non-empty strings");
+      }
+      next.safety.blockedApps = raw.safety.blockedApps.map((k) => k.trim());
     }
   }
   if (raw.voice !== undefined) {

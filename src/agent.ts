@@ -90,7 +90,14 @@ export class Agent {
     this.actuator = deps.actuator;
     this.token = deps.token;
     this.sessionId = deps.sessionId ?? ("omarchy-dive-" + crypto.randomUUID());
-    this.captureFn = deps.capture ?? ((config) => captureScreen({ config: config.capture, maxBytes: config.maxScreenshotBytes }));
+    this.captureFn =
+      deps.capture ??
+      ((config) =>
+        captureScreen({
+          config: config.capture,
+          maxBytes: config.maxScreenshotBytes,
+          blockedApps: config.safety.blockedApps,
+        }));
     this.chatFn = deps.chat ?? chatCompletion;
     this.sleepFn = deps.sleep ?? defaultSleep;
   }

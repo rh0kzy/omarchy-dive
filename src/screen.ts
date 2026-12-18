@@ -28,6 +28,12 @@ export interface ActiveWindowGeometry {
   size: [number, number];
 }
 
+export interface ActiveWindowInfo {
+  class: string;
+  initialClass: string;
+  title: string;
+}
+
 export interface CaptureOptions {
   config: CaptureConfig;
   maxBytes: number;
@@ -38,6 +44,7 @@ export interface CaptureOptions {
   monitor?: Monitor;
   timeoutMs?: number;
   filePrefix?: string;
+  blockedApps?: string[];
 }
 
 let shotCounter = 0;
@@ -115,6 +122,35 @@ export async function getActiveWindow(run: RunCommand = runCommand): Promise<Act
   };
 }
 
+export async function getActiveWindowInfo(run: RunCommand = runCommand): Promise<ActiveWindowInfo> {
+  const result = await run("hyprctl", ["activewindow", "-j"], { timeoutMs: 5000 });
+  if (result.timedOut) throw new Error("hyprctl activewindow timed out");
+  if (result.code !== 0) throw new Error("hyprctl activewindow failed: " + (result.stderr.trim() || result.error || String(result.code)));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    throw new Error("Could not parse hyprctl activewindow JSON");
+  }
+  if (!parsed || typeof parsed !== "object") throw new Error("No active window");
+  const raw = parsed as { class?: unknown; initialClass?: unknown; title?: unknown };
+  return {
+    class: typeof raw.class === "string" ? raw.class : "",
+    initialClass: typeof raw.initialClass === "string" ? raw.initialClass : "",
+    title: typeof raw.title === "string" ? raw.title : "",
+  };
+}
+
+export function findBlockedApp(info: ActiveWindowInfo, blockedApps: string[]): string | null {
+  const haystacks = [info.class.toLowerCase(), info.initialClass.toLowerCase()];
+  for (const pattern of blockedApps) {
+    const needle = pattern.trim().toLowerCase();
+    if (!needle) continue;
+    if (haystacks.some((value) => value.includes(needle))) return pattern;
+  }
+  return null;
+}
+
 export function jpegDimensions(bytes: Buffer): { width: number; height: number } | null {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
   let i = 2;
@@ -158,6 +194,11 @@ export function pixelToLayout(monitor: Monitor, pixelX: number, pixelY: number):
 
 export async function captureScreen(options: CaptureOptions): Promise<Screenshot> {
   const run = options.run ?? runCommand;
+  if (options.blockedApps && options.blockedApps.length > 0) {
+    const info = await getActiveWindowInfo(run);
+    const hit = findBlockedApp(info, options.blockedApps);
+    if (hit) throw new Error("Capture blocked: active app is a blocked app (" + hit + ")");
+  }
   const readFile = options.readFile ?? ((path: string) => readFileSync(path));
   const unlink = options.unlink ?? ((path: string) => unlinkSync(path));
   const baseMonitor = options.monitor ?? pickMonitor(await getMonitors(run), options.config.monitor);

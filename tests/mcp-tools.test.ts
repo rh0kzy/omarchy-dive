@@ -4,7 +4,7 @@ import type { McpToolDeps, McpToolSession } from "../src/mcp-tools";
 import type { Actuator } from "../src/actuator";
 import { defaultConfig } from "../src/config";
 import type { RunCommand } from "../src/exec";
-import type { Monitor, Screenshot } from "../src/screen";
+import type { CaptureOptions, Monitor, Screenshot } from "../src/screen";
 
 const monitor: Monitor = { name: "eDP-1", width: 1920, height: 1080, scale: 1.25, x: 0, y: 0, focused: true };
 
@@ -87,11 +87,19 @@ describe("mcp-tools", () => {
 
   test("screenshot returns image content and updates the session", async () => {
     const session: McpToolSession = {};
-    const result = await callMcpTool("screenshot", {}, deps({ session, capture: async () => shot }));
+    let seenOptions: CaptureOptions | null = null;
+    const result = await callMcpTool("screenshot", {}, deps({
+      session,
+      capture: async (options) => {
+        seenOptions = options;
+        return shot;
+      },
+    }));
     expect(result.isError).toBeUndefined();
     expect(result.content[0]).toEqual({ type: "image", data: "AAAA", mimeType: "image/jpeg" });
     expect(result.content[1]).toEqual({ type: "text", text: "Monitor eDP-1 1920x1080 scale 1.25" });
     expect(session).toEqual({ monitor, screenshotWidth: 1920, screenshotHeight: 1080 });
+    expect(seenOptions?.blockedApps).toContain("keepassxc");
   });
 
   test("capture failure becomes an isError result, not a throw", async () => {
