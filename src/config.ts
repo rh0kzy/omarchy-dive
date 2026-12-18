@@ -40,6 +40,8 @@ export interface VoiceConfig {
   silenceMs: number;
   speechRmsThreshold: number;
   silenceRmsThreshold: number;
+  startTimeoutMs: number;
+  stopTimeoutMs: number;
 }
 
 export interface QuickConfig {
@@ -54,8 +56,6 @@ export interface Config {
   reasoningEffort: ReasoningEffort;
   maxSteps: number;
   modelTimeoutMs: number;
-  hexStartTimeoutMs: number;
-  hexStopTimeoutMs: number;
   capture: CaptureConfig;
   safety: SafetyConfig;
   voice: VoiceConfig;
@@ -66,11 +66,18 @@ export interface Config {
 export interface DivePaths {
   configDir: string;
   configPath: string;
+  voiceConfigPath: string;
   runtimeDir: string;
   statePath: string;
   controlSocket: string;
+  voiceDiscovery: string;
+  rewriteDiscovery: string;
   stateDir: string;
   auditPath: string;
+  dataDir: string;
+  modelsDir: string;
+  historyPath: string;
+  transformsDir: string;
 }
 
 export class ConfigError extends Error {
@@ -152,8 +159,6 @@ export function defaultConfig(): Config {
     reasoningEffort: "low",
     maxSteps: 30,
     modelTimeoutMs: 60000,
-    hexStartTimeoutMs: 10000,
-    hexStopTimeoutMs: 65000,
     capture: { format: "jpeg", quality: 80, mode: "monitor" },
     safety: {
       requireConfirmation: true,
@@ -163,7 +168,15 @@ export function defaultConfig(): Config {
         "seahorse", "kwallet", "enpass", "dashlane",
       ],
     },
-    voice: { autoStopOnSilence: true, bargeIn: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 },
+    voice: {
+      autoStopOnSilence: true,
+      bargeIn: true,
+      silenceMs: 1400,
+      speechRmsThreshold: 700,
+      silenceRmsThreshold: 450,
+      startTimeoutMs: 10000,
+      stopTimeoutMs: 65000,
+    },
     quick: { cleanup: true },
     maxScreenshotBytes: 8 * 1024 * 1024,
   };
@@ -178,14 +191,22 @@ export function getPaths(env: NodeJS.ProcessEnv = process.env): DivePaths {
     join(env.XDG_RUNTIME_DIR || join(tmpdir(), "omarchy-dive-" + String(process.getuid?.() ?? 0)), "omarchy-dive");
   const stateRoot = env.XDG_STATE_HOME || join(home, ".local", "state");
   const stateDir = join(stateRoot, "omarchy-dive");
+  const dataDir = env.OMARCHY_DIVE_DATA_DIR || join(env.XDG_DATA_HOME || join(home, ".local", "share"), "omarchy-dive");
   return {
     configDir,
     configPath: env.OMARCHY_DIVE_CONFIG || join(configDir, "dive.json"),
+    voiceConfigPath: env.OMARCHY_DIVE_VOICE_CONFIG || join(configDir, "dive-voice.json"),
     runtimeDir: runtimeRoot,
     statePath: join(runtimeRoot, "state.json"),
     controlSocket: join(runtimeRoot, "control.sock"),
+    voiceDiscovery: env.OMARCHY_DIVE_VOICE_DISCOVERY || join(runtimeRoot, "voice.json"),
+    rewriteDiscovery: join(runtimeRoot, "rewrite.json"),
     stateDir,
     auditPath: env.OMARCHY_DIVE_AUDIT_PATH || join(stateDir, "audit.jsonl"),
+    dataDir,
+    modelsDir: join(dataDir, "models"),
+    historyPath: join(dataDir, "history.json"),
+    transformsDir: join(configDir, "dive"),
   };
 }
 
@@ -236,13 +257,27 @@ function applyConfigFile(base: Config, raw: unknown): Config {
     }
     next.reasoningEffort = raw.reasoningEffort;
   }
-  const numericKeys = ["maxSteps", "modelTimeoutMs", "hexStartTimeoutMs", "hexStopTimeoutMs", "maxScreenshotBytes"] as const;
+  const numericKeys = ["maxSteps", "modelTimeoutMs", "maxScreenshotBytes"] as const;
   for (const key of numericKeys) {
     if (raw[key] !== undefined) {
       const value = raw[key];
       if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) fail("config." + key + " must be a positive number");
       next[key] = Math.floor(value);
     }
+  }
+  if (raw.hexStartTimeoutMs !== undefined) {
+    const value = raw.hexStartTimeoutMs;
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+      fail("config.hexStartTimeoutMs must be a positive number");
+    }
+    next.voice.startTimeoutMs = Math.floor(value);
+  }
+  if (raw.hexStopTimeoutMs !== undefined) {
+    const value = raw.hexStopTimeoutMs;
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+      fail("config.hexStopTimeoutMs must be a positive number");
+    }
+    next.voice.stopTimeoutMs = Math.floor(value);
   }
   if (raw.capture !== undefined) {
     if (!isRecord(raw.capture)) fail("config.capture must be an object");
@@ -297,7 +332,13 @@ function applyConfigFile(base: Config, raw: unknown): Config {
       if (typeof raw.voice.bargeIn !== "boolean") fail("config.voice.bargeIn must be a boolean");
       next.voice.bargeIn = raw.voice.bargeIn;
     }
-    const voiceNumbers = ["silenceMs", "speechRmsThreshold", "silenceRmsThreshold"] as const;
+    const voiceNumbers = [
+      "silenceMs",
+      "speechRmsThreshold",
+      "silenceRmsThreshold",
+      "startTimeoutMs",
+      "stopTimeoutMs",
+    ] as const;
     for (const key of voiceNumbers) {
       if (raw.voice[key] !== undefined) {
         const value = raw.voice[key];

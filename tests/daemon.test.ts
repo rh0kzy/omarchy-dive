@@ -1,38 +1,86 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig, type Config } from "../src/config";
-import { DiveDaemon, type QuickRequest } from "../src/daemon";
+import { DiveDaemon, type DaemonOptions, type QuickRequest } from "../src/daemon";
 import type { AgentHooks, AgentResult } from "../src/agent";
-import type { HexStopResult } from "../src/hex";
+import { VoiceUnavailableError } from "../src/voice-engine";
+import type { VoiceEvent, VoiceLike, VoiceStopResult } from "../src/voice-engine";
+import type { RewriteCallback, StartRewriteCallbackOptions } from "../src/voice-rewrite";
 import { readState, sendControlCommand } from "../src/state";
 
 function makePaths() {
   const dir = mkdtempSync(join(tmpdir(), "opendive-daemon-"));
+  const runtimeDir = join(dir, "run");
+  const dataDir = join(dir, "data");
   return {
     dir,
     paths: {
       configDir: dir,
       configPath: join(dir, "config.json"),
-      runtimeDir: join(dir, "run"),
-      statePath: join(dir, "run", "state.json"),
-      controlSocket: join(dir, "run", "control.sock"),
+      voiceConfigPath: join(dir, "dive-voice.json"),
+      runtimeDir,
+      statePath: join(runtimeDir, "state.json"),
+      controlSocket: join(runtimeDir, "control.sock"),
+      voiceDiscovery: join(runtimeDir, "voice.json"),
+      rewriteDiscovery: join(runtimeDir, "rewrite.json"),
       stateDir: join(dir, "state"),
       auditPath: join(dir, "state", "audit.jsonl"),
+      dataDir,
+      modelsDir: join(dataDir, "models"),
+      historyPath: join(dataDir, "history.json"),
+      transformsDir: join(dir, "transforms"),
     },
   };
 }
 
-function makeHex() {
-  const state = { starts: 0, stops: 0, cancels: 0, ops: [] as string[], next: { status: "ok", transcript: "hello" } as HexStopResult, failStart: false };
+function createDaemon(options: DaemonOptions): DiveDaemon {
+  return new DiveDaemon({
+    getContext: async () => ({}),
+    createRewriteCallback: async () => null,
+    ...options,
+  });
+}
+
+function offlineQuickConfig(): Config {
+  const cfg = noBarge();
+  return {
+    ...cfg,
+    provider: "ollama",
+    model: "local",
+    apiBaseUrl: "http://127.0.0.1:1/v1",
+    apiKeyEnv: "",
+    modelTimeoutMs: 100,
+  };
+}
+
+function makeVoice() {
+  let handler: ((event: VoiceEvent) => void) | null = null;
+  let subscribeCalls = 0;
+  let unsubscribeCalls = 0;
+  const state = {
+    starts: 0,
+    stops: 0,
+    cancels: 0,
+    ops: [] as string[],
+    startsWith: [] as unknown[],
+    next: { status: "ok", transcript: "hello" } as VoiceStopResult,
+    failStart: false,
+  };
   return {
     state,
-    hex: {
-      start: async () => {
+    emit: (event: VoiceEvent) => {
+      handler?.(event);
+    },
+    subscribeCount: () => subscribeCalls,
+    unsubscribeCount: () => unsubscribeCalls,
+    voice: {
+      start: async (options?: unknown) => {
         state.starts += 1;
+        state.startsWith.push(options ?? {});
         state.ops.push("start");
-        if (state.failStart) throw new Error("hex broke");
+        if (state.failStart) throw new Error("voice broke");
       },
       stopAndTranscribe: async () => {
         state.stops += 1;
@@ -43,7 +91,15 @@ function makeHex() {
         state.cancels += 1;
         state.ops.push("cancel");
       },
-    },
+      subscribe: (fn: (event: VoiceEvent) => void) => {
+        subscribeCalls += 1;
+        handler = fn;
+        return () => {
+          unsubscribeCalls += 1;
+          if (handler === fn) handler = null;
+        };
+      },
+    } as VoiceLike,
   };
 }
 
@@ -61,7 +117,8 @@ function noBarge(): Config {
   return { ...cfg, voice: { ...cfg.voice, bargeIn: false } };
 }
 
-function makeDeferredHex() {
+function makeDeferredVoice() {
+  let handler: ((event: VoiceEvent) => void) | null = null;
   const state = { starts: 0, stops: 0, cancels: 0, ops: [] as string[] };
   const gates: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
   return {
@@ -77,7 +134,10 @@ function makeDeferredHex() {
       if (!gate) throw new Error("no pending start");
       gate.reject(new Error(message));
     },
-    hex: {
+    emit: (event: VoiceEvent) => {
+      handler?.(event);
+    },
+    voice: {
       start: () => {
         state.starts += 1;
         state.ops.push("start");
@@ -94,7 +154,13 @@ function makeDeferredHex() {
         state.cancels += 1;
         state.ops.push("cancel");
       },
-    },
+      subscribe: (fn: (event: VoiceEvent) => void) => {
+        handler = fn;
+        return () => {
+          if (handler === fn) handler = null;
+        };
+      },
+    } as VoiceLike,
   };
 }
 
@@ -114,50 +180,20 @@ function makeQuickDeps() {
   };
 }
 
-function makeControlledWatcher() {
-  let silence: (() => void) | null = null;
-  let speech: (() => void) | null = null;
-  let stops = 0;
-  let created = 0;
-  return {
-    create: () => {
-      created += 1;
-      return {
-        start: (onSilence: () => void, onSpeechStart?: () => void) => {
-          silence = onSilence;
-          speech = onSpeechStart ?? null;
-        },
-        stop: () => {
-          stops += 1;
-          silence = null;
-          speech = null;
-        },
-      };
-    },
-    speech: () => speech?.(),
-    silence: () => silence?.(),
-    hasSpeech: () => speech !== null,
-    stops: () => stops,
-    created: () => created,
-  };
-}
-
-
 describe("DiveDaemon", () => {
   test("listen -> transcript -> runner -> finish updates state and state file", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    let runTranscript = "";
+    const { voice, state: voiceState } = makeVoice();
+    const typed: string[] = [];
     let resolveRun: ((result: AgentResult) => void) | null = null;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () => {
         return async (transcript: string, signal: AbortSignal, hooks: AgentHooks) => {
-          runTranscript = transcript;
+          void transcript;
           hooks.onAction?.("Step 1");
           return new Promise<AgentResult>((resolve, reject) => {
             resolveRun = resolve;
@@ -174,16 +210,17 @@ describe("DiveDaemon", () => {
     try {
       let status = await sendControlCommand(paths.controlSocket, "status");
       expect(status).toMatchObject({ ok: true, phase: "idle" });
+      void typed;
 
       const listen = await sendControlCommand(paths.controlSocket, "listen");
       expect(listen.ok).toBe(true);
-      expect(hexState.starts).toBe(1);
+      expect(voiceState.starts).toBe(1);
       expect(daemon.getState().phase).toBe("listening");
 
       const stopListen = await sendControlCommand(paths.controlSocket, "listen");
       expect(stopListen.ok).toBe(true);
-      await waitFor(() => runTranscript === "hello" && daemon.getState().phase === "working");
-      expect(hexState.stops).toBe(1);
+      await waitFor(() => daemon.getState().phase === "working" && daemon.getState().transcript === "hello");
+      expect(voiceState.stops).toBe(1);
       expect(daemon.getState().transcript).toBe("hello");
       expect(daemon.getState().action).toBe("Step 1");
 
@@ -199,13 +236,12 @@ describe("DiveDaemon", () => {
 
   test("stop aborts a running task and resets state", async () => {
     const { dir, paths } = makePaths();
-    const { hex } = makeHex();
+    const { voice } = makeVoice();
     let seenSignal: AbortSignal | null = null;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () => async (_transcript: string, signal: AbortSignal) => {
         seenSignal = signal;
@@ -235,13 +271,12 @@ describe("DiveDaemon", () => {
 
   test("no-speech returns to idle; start failure and errors surface", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    hexState.next = { status: "no-speech" };
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const { voice, state: voiceState } = makeVoice();
+    voiceState.next = { status: "no-speech" };
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () => async () => ({ finalMessage: "unexpected", steps: 1 }),
     });
@@ -250,11 +285,11 @@ describe("DiveDaemon", () => {
       await sendControlCommand(paths.controlSocket, "listen");
       await sendControlCommand(paths.controlSocket, "listen");
       await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "No speech detected.");
-      hexState.failStart = true;
+      voiceState.failStart = true;
       const failed = await sendControlCommand(paths.controlSocket, "listen");
       expect(failed.ok).toBe(false);
       expect(daemon.getState().phase).toBe("error");
-      expect(daemon.getState().error).toContain("hex broke");
+      expect(daemon.getState().error).toContain("voice broke");
     } finally {
       await daemon.close();
       rmSync(dir, { recursive: true, force: true });
@@ -263,13 +298,12 @@ describe("DiveDaemon", () => {
 
   test("ask validates and starts a task", async () => {
     const { dir, paths } = makePaths();
-    const { hex } = makeHex();
+    const { voice } = makeVoice();
     let seen = "";
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () => async (transcript: string) => {
         seen = transcript;
@@ -291,13 +325,12 @@ describe("DiveDaemon", () => {
 
   test("listen while working interrupts the task and starts dictation", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
+    const { voice, state: voiceState } = makeVoice();
     let signal1: AbortSignal | null = null;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () => async (_transcript: string, signal: AbortSignal) => {
         signal1 = signal;
@@ -317,7 +350,7 @@ describe("DiveDaemon", () => {
       await waitFor(() => signal1 !== null);
       const listenAgain = await sendControlCommand(paths.controlSocket, "listen");
       expect(listenAgain.ok).toBe(true);
-      await waitFor(() => hexState.starts === 2 && daemon.getState().phase === "listening");
+      await waitFor(() => voiceState.starts === 2 && daemon.getState().phase === "listening");
       expect(signal1!.aborted).toBe(true);
     } finally {
       await daemon.close();
@@ -327,13 +360,12 @@ describe("DiveDaemon", () => {
 
   test("risky ask waits for confirmation, confirm starts it and deny cancels it", async () => {
     const { dir, paths } = makePaths();
-    const { hex } = makeHex();
+    const { voice } = makeVoice();
     let seen = "";
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const daemon = createDaemon({
       config: { ...noBarge(), safety: { ...noBarge().safety, requireConfirmation: true } },
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () => async (transcript: string) => {
         seen = transcript;
@@ -380,13 +412,12 @@ describe("DiveDaemon", () => {
 
   test("mid-task approval pauses, confirm approves and deny rejects", async () => {
     const { dir, paths } = makePaths();
-    const { hex } = makeHex();
+    const { voice } = makeVoice();
     const approvals: boolean[] = [];
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const daemon = createDaemon({
       config: { ...noBarge(), safety: { ...noBarge().safety, requireConfirmation: true } },
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () => async (_transcript: string, _signal: AbortSignal, hooks: AgentHooks) => {
         expect(hooks.onRequestApproval).toBeTruthy();
@@ -421,13 +452,12 @@ describe("DiveDaemon", () => {
 
   test("stop cancels a pending task or action confirmation; safety off skips the task gate", async () => {
     const { dir, paths } = makePaths();
-    const { hex } = makeHex();
+    const { voice } = makeVoice();
     let runs = 0;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const daemon = createDaemon({
       config: { ...noBarge(), safety: { ...noBarge().safety, requireConfirmation: true } },
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () => async (_transcript: string, _signal: AbortSignal, hooks: AgentHooks) => {
         runs += 1;
@@ -461,13 +491,12 @@ describe("DiveDaemon", () => {
     }
 
     const offPaths = makePaths();
-    const offHex = makeHex();
+    const offVoice = makeVoice();
     let offRun = "";
-    const offDaemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const offDaemon = createDaemon({
       config: { ...noBarge(), safety: { requireConfirmation: false, riskyKeywords: noBarge().safety.riskyKeywords } },
       paths: offPaths.paths,
-      hex: offHex.hex,
+      voice: offVoice.voice,
       sleep: async () => {},
       createRunner: () => async (transcript: string) => {
         offRun = transcript;
@@ -487,13 +516,12 @@ describe("DiveDaemon", () => {
 
   test("explicit full access config skips task or action confirmation", async () => {
     const { dir, paths } = makePaths();
-    const { hex } = makeHex();
+    const { voice } = makeVoice();
     let seen = "";
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const daemon = createDaemon({
       config: { ...noBarge(), safety: { ...noBarge().safety, requireConfirmation: false } },
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () => async (transcript: string, _signal: AbortSignal, hooks: AgentHooks) => {
         seen = transcript;
@@ -514,30 +542,15 @@ describe("DiveDaemon", () => {
     }
   });
 
-  test("voice silence auto-stop transcribes and starts task; manual toggle stops watcher", async () => {
+  test("voice silence event transcribes and starts task; manual toggle stops listening", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    hexState.next = { status: "ok", transcript: "open the calculator" };
-    const watchers: Array<{ starts: number; stops: number; onSilence: (() => void) | null }> = [];
-    const createMicWatcher = () => {
-      const w = { starts: 0, stops: 0, onSilence: null as (() => void) | null };
-      watchers.push(w);
-      return {
-        start: (cb: () => void) => {
-          w.starts += 1;
-          w.onSilence = cb;
-        },
-        stop: () => {
-          w.stops += 1;
-        },
-      };
-    };
+    const { voice, state: voiceState, emit } = makeVoice();
+    voiceState.next = { status: "ok", transcript: "open the calculator" };
     let seen = "";
-    const daemon = new DiveDaemon({
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
-      createMicWatcher,
+      voice,
       sleep: async () => {},
       createRunner: () => async (transcript: string) => {
         seen = transcript;
@@ -548,26 +561,23 @@ describe("DiveDaemon", () => {
     try {
       const listen = await sendControlCommand(paths.controlSocket, "listen");
       expect(listen.ok).toBe(true);
-      expect(watchers.length).toBe(1);
-      expect(watchers[0].starts).toBe(1);
       expect(daemon.getState().phase).toBe("listening");
-      expect(watchers[0].onSilence).toBeTruthy();
+      expect(voiceState.starts).toBe(1);
 
-      watchers[0].onSilence!();
+      emit({ type: "silence" });
       await waitFor(
         () => seen === "open the calculator" && daemon.getState().phase === "idle" && daemon.getState().message === "did open the calculator",
       );
-      expect(hexState.stops).toBe(1);
+      expect(voiceState.stops).toBe(1);
 
-      hexState.stops = 0;
-      hexState.next = { status: "ok", transcript: "click the button" };
+      voiceState.stops = 0;
+      voiceState.next = { status: "ok", transcript: "click the button" };
       seen = "";
       await sendControlCommand(paths.controlSocket, "listen");
-      expect(watchers.length).toBe(2);
+      expect(voiceState.starts).toBe(2);
       expect(daemon.getState().phase).toBe("listening");
       const toggle = await sendControlCommand(paths.controlSocket, "listen");
       expect(toggle.message).toBe("Transcribing...");
-      expect(watchers[1].stops).toBe(1);
       await waitFor(() => seen === "click the button" && daemon.getState().phase === "idle");
     } finally {
       await daemon.close();
@@ -575,16 +585,41 @@ describe("DiveDaemon", () => {
     }
   });
 
-  test("barge-in arms Hex and mic while a task runs and cancels on completion", async () => {
+  test("listen starts voice with print, autoStop config and active window context", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    const mic = makeControlledWatcher();
-    let resolveRun: ((result: AgentResult) => void) | null = null;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    const { voice, state: voiceState } = makeVoice();
+    const daemon = createDaemon({
       config: defaultConfig(),
       paths,
-      hex,
+      voice,
+      sleep: async () => {},
+      getContext: async () => ({ application: "kitty", windowTitle: "zsh" }),
+      createRunner: () => async () => ({ finalMessage: "done", steps: 1 }),
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, "listen");
+      expect(voiceState.starts).toBe(1);
+      expect(voiceState.startsWith[0]).toEqual({
+        raw: false,
+        print: true,
+        autoStop: { enabled: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 },
+        context: { application: "kitty", windowTitle: "zsh" },
+      });
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("barge-in starts voice while a task runs and cancels on completion", async () => {
+    const { dir, paths } = makePaths();
+    const { voice, state: voiceState } = makeVoice();
+    let resolveRun: ((result: AgentResult) => void) | null = null;
+    const daemon = createDaemon({
+      config: defaultConfig(),
+      paths,
+      voice,
       sleep: async () => {},
       createRunner: () =>
         async () =>
@@ -596,12 +631,11 @@ describe("DiveDaemon", () => {
     try {
       await sendControlCommand(paths.controlSocket, "listen");
       await sendControlCommand(paths.controlSocket, "listen");
-      await waitFor(() => daemon.getState().phase === "working" && hexState.starts === 2 && mic.created() >= 2);
+      await waitFor(() => daemon.getState().phase === "working" && voiceState.starts === 2);
       resolveRun!({ finalMessage: "All done", steps: 1 });
       await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "All done");
-      await waitFor(() => hexState.cancels === 1);
-      expect(hexState.cancels).toBe(1);
-      expect(mic.stops()).toBeGreaterThanOrEqual(2);
+      await waitFor(() => voiceState.cancels === 1);
+      expect(voiceState.cancels).toBe(1);
     } finally {
       await daemon.close();
       rmSync(dir, { recursive: true, force: true });
@@ -615,13 +649,12 @@ describe("DiveDaemon", () => {
     ];
     for (const config of configs) {
       const { dir, paths } = makePaths();
-      const { hex, state: hexState } = makeHex();
+      const { voice, state: voiceState } = makeVoice();
       let resolveRun: ((result: AgentResult) => void) | null = null;
-      const daemon = new DiveDaemon({
-        createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      const daemon = createDaemon({
         config,
         paths,
-        hex,
+        voice,
         sleep: async () => {},
         createRunner: () =>
           async () =>
@@ -635,7 +668,7 @@ describe("DiveDaemon", () => {
         await sendControlCommand(paths.controlSocket, "listen");
         await waitFor(() => daemon.getState().phase === "working");
         await new Promise((resolve) => setTimeout(resolve, 20));
-        expect(hexState.starts).toBe(1);
+        expect(voiceState.starts).toBe(1);
         resolveRun!({ finalMessage: "done", steps: 1 });
         await waitFor(() => daemon.getState().phase === "idle");
       } finally {
@@ -644,19 +677,18 @@ describe("DiveDaemon", () => {
       }
     }
   });
+
   test("speaking during a task aborts it immediately and starts the next task from silence", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    hexState.next = { status: "ok", transcript: "first task" };
-    const mic = makeControlledWatcher();
+    const { voice, state: voiceState, emit } = makeVoice();
+    voiceState.next = { status: "ok", transcript: "first task" };
     const transcripts: string[] = [];
     let signal1: AbortSignal | null = null;
     let resolveSecond: ((result: AgentResult) => void) | null = null;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    const daemon = createDaemon({
       config: defaultConfig(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () =>
         async (transcript: string, signal: AbortSignal) => {
@@ -680,14 +712,14 @@ describe("DiveDaemon", () => {
     try {
       await sendControlCommand(paths.controlSocket, "listen");
       await sendControlCommand(paths.controlSocket, "listen");
-      await waitFor(() => daemon.getState().phase === "working" && hexState.starts === 2 && mic.hasSpeech());
-      mic.speech();
+      await waitFor(() => daemon.getState().phase === "working" && voiceState.starts === 2);
+      emit({ type: "speech-start" });
       expect(signal1!.aborted).toBe(true);
       expect(daemon.getState().phase).toBe("listening");
       expect(daemon.getState().message).toBe("Listening...");
-      expect(hexState.stops).toBe(1);
-      hexState.next = { status: "ok", transcript: "second task" };
-      mic.silence();
+      expect(voiceState.stops).toBe(1);
+      voiceState.next = { status: "ok", transcript: "second task" };
+      emit({ type: "silence" });
       await waitFor(() => transcripts.includes("second task") && resolveSecond !== null);
       resolveSecond!({ finalMessage: "second done", steps: 1 });
       await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "second done");
@@ -699,15 +731,13 @@ describe("DiveDaemon", () => {
 
   test("late result from an interrupted task does not overwrite newer state", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    hexState.next = { status: "ok", transcript: "first task" };
-    const mic = makeControlledWatcher();
+    const { voice, state: voiceState, emit } = makeVoice();
+    voiceState.next = { status: "ok", transcript: "first task" };
     let resolveFirst: ((result: AgentResult) => void) | null = null;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    const daemon = createDaemon({
       config: defaultConfig(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () =>
         async () =>
@@ -719,8 +749,8 @@ describe("DiveDaemon", () => {
     try {
       await sendControlCommand(paths.controlSocket, "listen");
       await sendControlCommand(paths.controlSocket, "listen");
-      await waitFor(() => daemon.getState().phase === "working" && hexState.starts === 2 && mic.hasSpeech());
-      mic.speech();
+      await waitFor(() => daemon.getState().phase === "working" && voiceState.starts === 2);
+      emit({ type: "speech-start" });
       expect(daemon.getState().phase).toBe("listening");
       resolveFirst!({ finalMessage: "stale", steps: 1 });
       await new Promise((resolve) => setTimeout(resolve, 30));
@@ -731,18 +761,17 @@ describe("DiveDaemon", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
   test("spoken stop phrase after barge-in stops without running a new task", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    hexState.next = { status: "ok", transcript: "first task" };
-    const mic = makeControlledWatcher();
+    const { voice, state: voiceState, emit } = makeVoice();
+    voiceState.next = { status: "ok", transcript: "first task" };
     let runs = 0;
     let signal1: AbortSignal | null = null;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    const daemon = createDaemon({
       config: defaultConfig(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () =>
         async (_transcript: string, signal: AbortSignal) => {
@@ -761,10 +790,10 @@ describe("DiveDaemon", () => {
     try {
       await sendControlCommand(paths.controlSocket, "listen");
       await sendControlCommand(paths.controlSocket, "listen");
-      await waitFor(() => daemon.getState().phase === "working" && hexState.starts === 2 && mic.hasSpeech());
-      mic.speech();
-      hexState.next = { status: "ok", transcript: "Stop it." };
-      mic.silence();
+      await waitFor(() => daemon.getState().phase === "working" && voiceState.starts === 2);
+      emit({ type: "speech-start" });
+      voiceState.next = { status: "ok", transcript: "Stop it." };
+      emit({ type: "silence" });
       await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Stopped.");
       expect(runs).toBe(1);
       expect(signal1!.aborted).toBe(true);
@@ -776,14 +805,13 @@ describe("DiveDaemon", () => {
 
   test("spoken stop phrase in normal listening does not start the runner", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    hexState.next = { status: "ok", transcript: "cancel that" };
+    const { voice, state: voiceState } = makeVoice();
+    voiceState.next = { status: "ok", transcript: "cancel that" };
     let runs = 0;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () =>
         async () => {
@@ -802,17 +830,16 @@ describe("DiveDaemon", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  test("stop while a task is armed cancels Hex and stops the watcher", async () => {
+
+  test("stop while a task is armed cancels voice", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    hexState.next = { status: "ok", transcript: "first task" };
-    const mic = makeControlledWatcher();
+    const { voice, state: voiceState } = makeVoice();
+    voiceState.next = { status: "ok", transcript: "first task" };
     let signal1: AbortSignal | null = null;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    const daemon = createDaemon({
       config: defaultConfig(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () =>
         async (_transcript: string, signal: AbortSignal) => {
@@ -830,30 +857,27 @@ describe("DiveDaemon", () => {
     try {
       await sendControlCommand(paths.controlSocket, "listen");
       await sendControlCommand(paths.controlSocket, "listen");
-      await waitFor(() => daemon.getState().phase === "working" && hexState.starts === 2 && mic.hasSpeech());
+      await waitFor(() => daemon.getState().phase === "working" && voiceState.starts === 2);
       await sendControlCommand(paths.controlSocket, "stop");
       await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Stopped.");
-      await waitFor(() => hexState.ops.includes("cancel"));
+      await waitFor(() => voiceState.ops.includes("cancel"));
       expect(signal1!.aborted).toBe(true);
-      expect(hexState.ops.lastIndexOf("start")).toBeLessThan(hexState.ops.lastIndexOf("cancel"));
-      expect(mic.stops()).toBeGreaterThanOrEqual(1);
+      expect(voiceState.ops.lastIndexOf("start")).toBeLessThan(voiceState.ops.lastIndexOf("cancel"));
     } finally {
       await daemon.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test("listen while working and armed cancels armed Hex before starting fresh dictation", async () => {
+  test("listen while working and armed cancels armed voice before starting fresh dictation", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    hexState.next = { status: "ok", transcript: "first task" };
-    const mic = makeControlledWatcher();
+    const { voice, state: voiceState } = makeVoice();
+    voiceState.next = { status: "ok", transcript: "first task" };
     let signal1: AbortSignal | null = null;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    const daemon = createDaemon({
       config: defaultConfig(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () =>
         async (_transcript: string, signal: AbortSignal) => {
@@ -871,11 +895,11 @@ describe("DiveDaemon", () => {
     try {
       await sendControlCommand(paths.controlSocket, "listen");
       await sendControlCommand(paths.controlSocket, "listen");
-      await waitFor(() => daemon.getState().phase === "working" && hexState.starts === 2 && mic.hasSpeech());
+      await waitFor(() => daemon.getState().phase === "working" && voiceState.starts === 2);
       const listen = await sendControlCommand(paths.controlSocket, "listen");
       expect(listen.ok).toBe(true);
-      await waitFor(() => daemon.getState().phase === "listening" && hexState.starts === 3);
-      expect(hexState.ops.slice(-2)).toEqual(["cancel", "start"]);
+      await waitFor(() => daemon.getState().phase === "listening" && voiceState.starts === 3);
+      expect(voiceState.ops.slice(-2)).toEqual(["cancel", "start"]);
       expect(signal1!.aborted).toBe(true);
     } finally {
       await daemon.close();
@@ -885,16 +909,14 @@ describe("DiveDaemon", () => {
 
   test("ask while armed cancels the armed recording before starting the new task", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    hexState.next = { status: "ok", transcript: "first task" };
-    const mic = makeControlledWatcher();
+    const { voice, state: voiceState } = makeVoice();
+    voiceState.next = { status: "ok", transcript: "first task" };
     let seen = "";
     let signal1: AbortSignal | null = null;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    const daemon = createDaemon({
       config: defaultConfig(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () =>
         async (transcript: string, signal: AbortSignal) => {
@@ -916,30 +938,29 @@ describe("DiveDaemon", () => {
     try {
       await sendControlCommand(paths.controlSocket, "listen");
       await sendControlCommand(paths.controlSocket, "listen");
-      await waitFor(() => daemon.getState().phase === "working" && hexState.starts === 2 && mic.hasSpeech());
+      await waitFor(() => daemon.getState().phase === "working" && voiceState.starts === 2);
       await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "click it" });
       await waitFor(() => seen === "click it");
-      await waitFor(() => hexState.cancels >= 1);
+      await waitFor(() => voiceState.cancels >= 1);
       expect(signal1!.aborted).toBe(true);
-      const armedStart = hexState.ops.indexOf("start", hexState.ops.indexOf("start") + 1);
-      expect(hexState.ops.indexOf("cancel")).toBeGreaterThan(armedStart);
+      const armedStart = voiceState.ops.indexOf("start", voiceState.ops.indexOf("start") + 1);
+      expect(voiceState.ops.indexOf("cancel")).toBeGreaterThan(armedStart);
     } finally {
       await daemon.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
   test("quick dictate cleans up and types text without running the agent", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    const mic = makeControlledWatcher();
+    const { voice, state: voiceState, emit } = makeVoice();
     const quick = makeQuickDeps();
     let agentRuns = 0;
-    hexState.next = { status: "ok", transcript: "hello world" };
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    voiceState.next = { status: "ok", transcript: "hello world" };
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       typeText: quick.typeText,
       createQuickRunner: quick.createQuickRunner,
@@ -954,15 +975,21 @@ describe("DiveDaemon", () => {
       expect(res.ok).toBe(true);
       expect(daemon.getState().phase).toBe("listening");
       expect(daemon.getState().message).toBe("Dictating...");
-      expect(hexState.starts).toBe(1);
-      mic.silence();
+      expect(voiceState.starts).toBe(1);
+      expect(voiceState.startsWith[0]).toEqual({
+        raw: false,
+        print: false,
+        autoStop: { enabled: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 },
+        context: {},
+      });
+      emit({ type: "silence" });
       await waitFor(() => quick.typed.length === 1 && daemon.getState().phase === "idle");
       expect(quick.typed).toEqual(["Hello world."]);
       expect(quick.requests.length).toBe(1);
       expect(quick.requests[0]).toMatchObject({ mode: "dictate", transcript: "hello world", cleanup: true, sourceText: "" });
       expect(daemon.getState().message).toBe("Typed.");
       expect(agentRuns).toBe(0);
-      expect(hexState.ops).toEqual(["start", "stop"]);
+      expect(voiceState.ops).toEqual(["start", "stop"]);
     } finally {
       await daemon.close();
       rmSync(dir, { recursive: true, force: true });
@@ -971,15 +998,13 @@ describe("DiveDaemon", () => {
 
   test("quick raw skips cleanup", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    const mic = makeControlledWatcher();
+    const { voice, state: voiceState, emit } = makeVoice();
     const quick = makeQuickDeps();
-    hexState.next = { status: "ok", transcript: "hello world" };
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    voiceState.next = { status: "ok", transcript: "hello world" };
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       typeText: quick.typeText,
       createQuickRunner: quick.createQuickRunner,
@@ -988,7 +1013,8 @@ describe("DiveDaemon", () => {
     try {
       const res = await sendControlCommand(paths.controlSocket, { cmd: "quick", raw: true });
       expect(res.ok).toBe(true);
-      mic.silence();
+      expect(voiceState.startsWith[0]).toMatchObject({ raw: true, print: false });
+      emit({ type: "silence" });
       await waitFor(() => quick.typed.length === 1 && daemon.getState().phase === "idle");
       expect(quick.requests[0]).toMatchObject({ mode: "dictate", cleanup: false, transcript: "hello world" });
     } finally {
@@ -999,15 +1025,13 @@ describe("DiveDaemon", () => {
 
   test("quick rewrite reads selection, records instruction and types rewritten text", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    const mic = makeControlledWatcher();
+    const { voice, state: voiceState, emit } = makeVoice();
     const quick = makeQuickDeps();
-    hexState.next = { status: "ok", transcript: "make it shorter" };
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    voiceState.next = { status: "ok", transcript: "make it shorter" };
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       readSelection: async () => "original text",
       typeText: quick.typeText,
@@ -1019,7 +1043,8 @@ describe("DiveDaemon", () => {
       expect(res.ok).toBe(true);
       expect(daemon.getState().phase).toBe("listening");
       expect(daemon.getState().message).toBe("Say how to rewrite it...");
-      mic.silence();
+      expect(voiceState.startsWith[0]).toMatchObject({ raw: false, print: true });
+      emit({ type: "silence" });
       await waitFor(() => quick.typed.length === 1 && daemon.getState().phase === "idle");
       expect(quick.typed).toEqual(["Rewritten."]);
       expect(quick.requests[0]).toMatchObject({
@@ -1029,7 +1054,7 @@ describe("DiveDaemon", () => {
         cleanup: true,
       });
       expect(daemon.getState().message).toBe("Replaced.");
-      expect(hexState.ops).toEqual(["start", "stop"]);
+      expect(voiceState.ops).toEqual(["start", "stop"]);
     } finally {
       await daemon.close();
       rmSync(dir, { recursive: true, force: true });
@@ -1038,13 +1063,12 @@ describe("DiveDaemon", () => {
 
   test("quick rewrite without selected text fails before opening the mic", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
+    const { voice, state: voiceState } = makeVoice();
     const quick = makeQuickDeps();
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       readSelection: async () => "   ",
       typeText: quick.typeText,
@@ -1056,7 +1080,7 @@ describe("DiveDaemon", () => {
       expect(res.ok).toBe(false);
       expect(res.error).toBe("No selected or copied text to rewrite.");
       expect(daemon.getState().phase).toBe("error");
-      expect(hexState.starts).toBe(0);
+      expect(voiceState.starts).toBe(0);
     } finally {
       await daemon.close();
       rmSync(dir, { recursive: true, force: true });
@@ -1065,16 +1089,14 @@ describe("DiveDaemon", () => {
 
   test("stop cancels quick write before typing", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    const mic = makeControlledWatcher();
+    const { voice, state: voiceState, emit } = makeVoice();
     const quick = makeQuickDeps();
     let quickSignal: AbortSignal | null = null;
-    hexState.next = { status: "ok", transcript: "hello" };
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    voiceState.next = { status: "ok", transcript: "hello" };
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       typeText: quick.typeText,
       createQuickRunner: () => async (request: QuickRequest) => {
@@ -1091,7 +1113,7 @@ describe("DiveDaemon", () => {
     await daemon.start();
     try {
       await sendControlCommand(paths.controlSocket, { cmd: "quick" });
-      mic.silence();
+      emit({ type: "silence" });
       await waitFor(() => daemon.getState().phase === "working" && quickSignal !== null);
       await sendControlCommand(paths.controlSocket, "stop");
       await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Stopped.");
@@ -1105,15 +1127,13 @@ describe("DiveDaemon", () => {
 
   test("quick stops without typing on a stop phrase", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    const mic = makeControlledWatcher();
+    const { voice, state: voiceState, emit } = makeVoice();
     const quick = makeQuickDeps();
-    hexState.next = { status: "ok", transcript: "cancel" };
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    voiceState.next = { status: "ok", transcript: "cancel" };
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       typeText: quick.typeText,
       createQuickRunner: quick.createQuickRunner,
@@ -1121,7 +1141,7 @@ describe("DiveDaemon", () => {
     await daemon.start();
     try {
       await sendControlCommand(paths.controlSocket, { cmd: "quick" });
-      mic.silence();
+      emit({ type: "silence" });
       await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Stopped.");
       expect(quick.requests).toEqual([]);
       expect(quick.typed).toEqual([]);
@@ -1133,15 +1153,13 @@ describe("DiveDaemon", () => {
 
   test("quick surfaces model errors without typing", async () => {
     const { dir, paths } = makePaths();
-    const { hex, state: hexState } = makeHex();
-    const mic = makeControlledWatcher();
+    const { voice, state: voiceState, emit } = makeVoice();
     const quick = makeQuickDeps();
-    hexState.next = { status: "ok", transcript: "hello" };
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    voiceState.next = { status: "ok", transcript: "hello" };
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       typeText: quick.typeText,
       createQuickRunner: () => async () => {
@@ -1151,7 +1169,7 @@ describe("DiveDaemon", () => {
     await daemon.start();
     try {
       await sendControlCommand(paths.controlSocket, { cmd: "quick" });
-      mic.silence();
+      emit({ type: "silence" });
       await waitFor(() => daemon.getState().phase === "error");
       expect(daemon.getState().error).toContain("model down");
       expect(quick.typed).toEqual([]);
@@ -1160,15 +1178,15 @@ describe("DiveDaemon", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
   test("default config pauses risky task for confirmation", async () => {
     const { dir, paths } = makePaths();
-    const { hex } = makeHex();
+    const { voice } = makeVoice();
     let seen = "";
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () => async (transcript: string) => {
         seen = transcript;
@@ -1196,13 +1214,12 @@ describe("DiveDaemon", () => {
 
   test("default config runs non-risky ask immediately", async () => {
     const { dir, paths } = makePaths();
-    const { hex } = makeHex();
+    const { voice } = makeVoice();
     let seen = "";
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       createRunner: () => async (transcript: string) => {
         seen = transcript;
@@ -1220,16 +1237,16 @@ describe("DiveDaemon", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
   test("tool calls are audited with redacted summaries", async () => {
     const { dir, paths } = makePaths();
-    const { hex } = makeHex();
+    const { voice } = makeVoice();
     const entries: unknown[] = [];
     let seen = "";
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex,
+      voice,
       sleep: async () => {},
       appendAudit: (entry) => {
         entries.push(entry);
@@ -1257,14 +1274,14 @@ describe("DiveDaemon", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
   test("stop during an in-flight quick start cancels the recording", async () => {
     const { dir, paths } = makePaths();
-    const deferred = makeDeferredHex();
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const deferred = makeDeferredVoice();
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex: deferred.hex,
+      voice: deferred.voice,
       sleep: async () => {},
       createQuickRunner: () => async () => "unused",
     });
@@ -1290,16 +1307,11 @@ describe("DiveDaemon", () => {
 
   test("stop during an in-flight listen start cancels the recording", async () => {
     const { dir, paths } = makePaths();
-    const deferred = makeDeferredHex();
-    let watchers = 0;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => {
-        watchers += 1;
-        return { start: () => {}, stop: () => {} };
-      },
+    const deferred = makeDeferredVoice();
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex: deferred.hex,
+      voice: deferred.voice,
       sleep: async () => {},
     });
     await daemon.start();
@@ -1314,7 +1326,6 @@ describe("DiveDaemon", () => {
       expect(listenResult.error).toBe("Cancelled");
       await waitFor(() => deferred.state.cancels === 1);
       expect(deferred.state.ops).toEqual(["start", "cancel"]);
-      expect(watchers).toBe(0);
       expect(daemon.getState().phase).toBe("idle");
       expect(daemon.getState().message).toBe("Stopped.");
     } finally {
@@ -1325,16 +1336,14 @@ describe("DiveDaemon", () => {
 
   test("stale failed quick start does not clear the newer quick pending", async () => {
     const { dir, paths } = makePaths();
-    const deferred = makeDeferredHex();
-    const mic = makeControlledWatcher();
+    const deferred = makeDeferredVoice();
     const typed: string[] = [];
     const requests: QuickRequest[] = [];
     let agentRuns = 0;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex: deferred.hex,
+      voice: deferred.voice,
       sleep: async () => {},
       typeText: async (text: string) => {
         typed.push(text);
@@ -1354,7 +1363,7 @@ describe("DiveDaemon", () => {
       await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 1);
       const second = sendControlCommand(paths.controlSocket, { cmd: "quick" });
       await new Promise((resolve) => setTimeout(resolve, 25));
-      deferred.rejectNext("hex busy");
+      deferred.rejectNext("voice busy");
       await waitFor(() => deferred.state.starts === 2 && deferred.pending() === 1);
       const firstResult = await first;
       expect(firstResult.ok).toBe(false);
@@ -1362,7 +1371,7 @@ describe("DiveDaemon", () => {
       const secondResult = await second;
       expect(secondResult.ok).toBe(true);
       await waitFor(() => daemon.getState().phase === "listening" && daemon.getState().message === "Dictating...");
-      mic.silence();
+      deferred.emit({ type: "silence" });
       await waitFor(() => typed.length === 1 && daemon.getState().phase === "idle");
       expect(typed).toEqual(["Quick hello"]);
       expect(requests.length).toBe(1);
@@ -1373,31 +1382,32 @@ describe("DiveDaemon", () => {
     }
   });
 
-  test("barge-in cancels armed Hex when creating the mic watcher fails", async () => {
+  test("speech-start is ignored when barge-in is not armed", async () => {
     const { dir, paths } = makePaths();
-    const deferred = makeDeferredHex();
+    const { voice, state: voiceState, emit } = makeVoice();
+    let seenSignal: AbortSignal | null = null;
     let resolveRun: ((result: AgentResult) => void) | null = null;
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => {
-        throw new Error("no mic");
-      },
-      config: defaultConfig(),
+    const daemon = createDaemon({
+      config: noBarge(),
       paths,
-      hex: deferred.hex,
+      voice,
       sleep: async () => {},
-      createRunner: () => async () =>
-        new Promise<AgentResult>((resolve) => {
+      createRunner: () => async (_transcript: string, signal: AbortSignal) => {
+        seenSignal = signal;
+        return new Promise<AgentResult>((resolve) => {
           resolveRun = resolve;
-        }),
+        });
+      },
     });
     await daemon.start();
     try {
-      const ask = await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "click the button" });
-      expect(ask.ok).toBe(true);
-      await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 1);
-      deferred.resolveNext();
-      await waitFor(() => deferred.state.cancels >= 1);
-      expect(deferred.state.ops).toEqual(["start", "cancel"]);
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "click the button" });
+      await waitFor(() => daemon.getState().phase === "working" && seenSignal !== null);
+      emit({ type: "speech-start" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(seenSignal!.aborted).toBe(false);
+      expect(daemon.getState().phase).toBe("working");
+      expect(voiceState.starts).toBe(0);
       resolveRun!({ finalMessage: "done", steps: 1 });
       await waitFor(() => daemon.getState().phase === "idle");
     } finally {
@@ -1406,17 +1416,100 @@ describe("DiveDaemon", () => {
     }
   });
 
-  test("stale barge-in start failure does not disarm the newer task", async () => {
+  test("silence event is ignored when not listening", async () => {
     const { dir, paths } = makePaths();
-    const deferred = makeDeferredHex();
-    const mic = makeControlledWatcher();
-    let resolveTask2: ((result: AgentResult) => void) | null = null;
-    const transcripts: string[] = [];
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => mic.create(),
+    const { voice, state: voiceState, emit } = makeVoice();
+    let resolveRun: ((result: AgentResult) => void) | null = null;
+    const daemon = createDaemon({
       config: defaultConfig(),
       paths,
-      hex: deferred.hex,
+      voice,
+      sleep: async () => {},
+      createRunner: () =>
+        async () =>
+          new Promise<AgentResult>((resolve) => {
+            resolveRun = resolve;
+          }),
+    });
+    await daemon.start();
+    try {
+      emit({ type: "silence" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(voiceState.stops).toBe(0);
+      expect(daemon.getState().phase).toBe("idle");
+
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "click the button" });
+      await waitFor(() => daemon.getState().phase === "working" && voiceState.starts === 1);
+      emit({ type: "silence" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(voiceState.stops).toBe(0);
+      expect(daemon.getState().phase).toBe("working");
+      resolveRun!({ finalMessage: "done", steps: 1 });
+      await waitFor(() => daemon.getState().phase === "idle");
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("subscribe is active from start and unsubscribed on close", async () => {
+    const { dir, paths } = makePaths();
+    const fixture = makeVoice();
+    const daemon = createDaemon({
+      config: noBarge(),
+      paths,
+      voice: fixture.voice,
+      sleep: async () => {},
+    });
+    expect(fixture.subscribeCount()).toBe(0);
+    await daemon.start();
+    expect(fixture.subscribeCount()).toBe(1);
+    await daemon.close();
+    expect(fixture.unsubscribeCount()).toBe(1);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("daemon start continues when voice subscribe throws", async () => {
+    const { dir, paths } = makePaths();
+    const { voice: base } = makeVoice();
+    const voice: VoiceLike = {
+      ...base,
+      subscribe: () => {
+        throw new Error("subscribe failed");
+      },
+    };
+    const daemon = createDaemon({
+      config: noBarge(),
+      paths,
+      voice,
+      sleep: async () => {},
+    });
+    const originalError = console.error;
+    const errors: unknown[] = [];
+    console.error = (...args: unknown[]) => {
+      errors.push(args);
+    };
+    try {
+      await daemon.start();
+      const status = await sendControlCommand(paths.controlSocket, "status");
+      expect(status.ok).toBe(true);
+      expect(errors.length).toBeGreaterThan(0);
+    } finally {
+      console.error = originalError;
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("stale barge-in start failure does not disarm the newer task", async () => {
+    const { dir, paths } = makePaths();
+    const deferred = makeDeferredVoice();
+    let resolveTask2: ((result: AgentResult) => void) | null = null;
+    const transcripts: string[] = [];
+    const daemon = createDaemon({
+      config: defaultConfig(),
+      paths,
+      voice: deferred.voice,
       sleep: async () => {},
       createRunner: () => async (transcript: string, signal: AbortSignal) => {
         transcripts.push(transcript);
@@ -1449,7 +1542,7 @@ describe("DiveDaemon", () => {
       deferred.rejectNext("barge start failed");
       await waitFor(() => deferred.state.starts === 3 && deferred.pending() === 1);
       deferred.resolveNext();
-      await waitFor(() => mic.hasSpeech());
+      await waitFor(() => deferred.pending() === 0);
       resolveTask2!({ finalMessage: "done two", steps: 1 });
       await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "done two");
       await waitFor(() => deferred.state.ops[deferred.state.ops.length - 1] === "cancel");
@@ -1460,14 +1553,342 @@ describe("DiveDaemon", () => {
     }
   });
 
-  test("close during an in-flight listen start cancels the recording", async () => {
+  test("quick dictate types engine transcript without provider token or provider call", async () => {
     const { dir, paths } = makePaths();
-    const deferred = makeDeferredHex();
-    const daemon = new DiveDaemon({
-      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    const { voice, state: voiceState, emit } = makeVoice();
+    const typed: string[] = [];
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      throw new Error("unexpected provider fetch");
+    }) as unknown as typeof fetch;
+    const daemon = createDaemon({
+      config: offlineQuickConfig(),
+      env: { HOME: "/home/test" },
+      paths,
+      voice,
+      sleep: async () => {},
+      typeText: async (text: string) => {
+        typed.push(text);
+      },
+    });
+    try {
+      await daemon.start();
+      voiceState.next = { status: "ok", transcript: "  Hello, world.  " };
+      const res = await sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      expect(res.ok).toBe(true);
+      expect(voiceState.startsWith[0]).toMatchObject({ raw: false, print: false });
+      emit({ type: "silence" });
+      await waitFor(() => typed.length === 1 && daemon.getState().phase === "idle");
+      expect(typed).toEqual(["Hello, world."]);
+      expect(daemon.getState().message).toBe("Typed.");
+      expect(daemon.getState().error).toBeUndefined();
+      expect(fetchCalls).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("quick raw sends raw:true and types the raw engine transcript", async () => {
+    const { dir, paths } = makePaths();
+    const { voice, state: voiceState, emit } = makeVoice();
+    const typed: string[] = [];
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      throw new Error("unexpected provider fetch");
+    }) as unknown as typeof fetch;
+    const daemon = createDaemon({
+      config: offlineQuickConfig(),
+      env: { HOME: "/home/test" },
+      paths,
+      voice,
+      sleep: async () => {},
+      typeText: async (text: string) => {
+        typed.push(text);
+      },
+    });
+    try {
+      await daemon.start();
+      voiceState.next = { status: "ok", transcript: "  raw  words  " };
+      const res = await sendControlCommand(paths.controlSocket, { cmd: "quick", raw: true });
+      expect(res.ok).toBe(true);
+      expect(voiceState.startsWith[0]).toMatchObject({ raw: true, print: false });
+      emit({ type: "silence" });
+      await waitFor(() => typed.length === 1 && daemon.getState().phase === "idle");
+      expect(typed).toEqual(["raw  words"]);
+      expect(fetchCalls).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("quick rewrite reads selection, sends print, and calls provider rewrite", async () => {
+    const { dir, paths } = makePaths();
+    const { voice, state: voiceState, emit } = makeVoice();
+    const typed: string[] = [];
+    const originalFetch = globalThis.fetch;
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init: init ?? {} });
+      const payload = {
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { role: "assistant", content: "  Shorter text.  " },
+          },
+        ],
+      };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const config: Config = {
+      ...noBarge(),
+      provider: "openai",
+      model: "gpt-test",
+      apiBaseUrl: "http://127.0.0.1:1/v1",
+      apiKeyEnv: "OPENAI_API_KEY",
+    };
+    const daemon = createDaemon({
+      config,
+      env: { HOME: "/home/test", OPENAI_API_KEY: "test-key" },
+      paths,
+      voice,
+      sleep: async () => {},
+      readSelection: async () => "Original long text",
+      typeText: async (text: string) => {
+        typed.push(text);
+      },
+    });
+    try {
+      await daemon.start();
+      voiceState.next = { status: "ok", transcript: "make it shorter" };
+      const res = await sendControlCommand(paths.controlSocket, { cmd: "quick", mode: "rewrite" });
+      expect(res.ok).toBe(true);
+      expect(voiceState.startsWith[0]).toMatchObject({ raw: false, print: true });
+      emit({ type: "silence" });
+      await waitFor(() => typed.length === 1 && daemon.getState().phase === "idle");
+      expect(typed).toEqual(["Shorter text."]);
+      expect(daemon.getState().message).toBe("Replaced.");
+      expect(calls.length).toBe(1);
+      expect(calls[0].url).toBe("http://127.0.0.1:1/v1/chat/completions");
+      const headers = calls[0].init.headers as Record<string, string>;
+      expect(headers.Authorization).toBe("Bearer test-key");
+      const body = JSON.parse(String(calls[0].init.body)) as {
+        model?: string;
+        max_tokens?: number;
+        tools?: unknown[];
+        messages?: Array<{ role?: string; content?: string }>;
+      };
+      expect(body.model).toBe("gpt-test");
+      expect(body.max_tokens).toBe(2048);
+      expect(body.tools).toEqual([]);
+      expect(body.messages?.[1]?.content).toContain("Original long text");
+      expect(body.messages?.[1]?.content).toContain("make it shorter");
+    } finally {
+      globalThis.fetch = originalFetch;
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("voice service unavailable fails listen and quick with a clear error and no provider fallback", async () => {
+    const { dir, paths } = makePaths();
+    const { voice: base } = makeVoice();
+    const voice: VoiceLike = {
+      ...base,
+      start: async () => {
+        throw new VoiceUnavailableError(
+          "Omarchy Dive voice service is not running. Start it with: systemctl --user start omarchy-dive-voice.service",
+        );
+      },
+    };
+    const typed: string[] = [];
+    let runnerRuns = 0;
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      throw new Error("unexpected provider fetch");
+    }) as unknown as typeof fetch;
+    const daemon = createDaemon({
+      config: offlineQuickConfig(),
+      env: { HOME: "/home/test" },
+      paths,
+      voice,
+      sleep: async () => {},
+      typeText: async (text: string) => {
+        typed.push(text);
+      },
+      createRunner: () => async () => {
+        runnerRuns += 1;
+        return { finalMessage: "unexpected", steps: 1 };
+      },
+    });
+    try {
+      await daemon.start();
+      const listen = await sendControlCommand(paths.controlSocket, "listen");
+      expect(listen.ok).toBe(false);
+      expect(daemon.getState().phase).toBe("error");
+      expect(daemon.getState().error).toContain("omarchy-dive-voice.service");
+
+      const quick = await sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      expect(quick.ok).toBe(false);
+      expect(daemon.getState().phase).toBe("error");
+      expect(daemon.getState().error).toContain("omarchy-dive-voice.service");
+      expect(typed).toEqual([]);
+      expect(runnerRuns).toBe(0);
+      expect(fetchCalls).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("quick dictate fails open and types the engine transcript when cleanup model is missing", async () => {
+    const { dir, paths } = makePaths();
+    const { voice, state: voiceState, emit } = makeVoice();
+    const typed: string[] = [];
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      throw new Error("unexpected provider fetch");
+    }) as unknown as typeof fetch;
+    const daemon = createDaemon({
+      config: offlineQuickConfig(),
+      env: { HOME: "/home/test" },
+      paths,
+      voice,
+      sleep: async () => {},
+      typeText: async (text: string) => {
+        typed.push(text);
+      },
+    });
+    try {
+      await daemon.start();
+      voiceState.next = {
+        status: "ok",
+        transcript: "um, hello world",
+        processing: { cleanup: { fallback: "not_installed" } },
+      };
+      const res = await sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      expect(res.ok).toBe(true);
+      emit({ type: "silence" });
+      await waitFor(() => typed.length === 1 && daemon.getState().phase === "idle");
+      expect(typed).toEqual(["um, hello world"]);
+      expect(daemon.getState().message).toBe("Typed.");
+      expect(fetchCalls).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("daemon starts and closes an injected rewrite callback with config and discovery options", async () => {
+    const { dir, paths } = makePaths();
+    const { voice } = makeVoice();
+    let seen: StartRewriteCallbackOptions | null = null;
+    let closes = 0;
+    const callback: RewriteCallback = {
+      url: "http://127.0.0.1:9",
+      token: "tok",
+      handle: async () => new Response(JSON.stringify({ text: "ok" })),
+      close: async () => {
+        closes += 1;
+      },
+    };
+    const daemon = createDaemon({
       config: noBarge(),
       paths,
-      hex: deferred.hex,
+      voice,
+      sleep: async () => {},
+      createRewriteCallback: async (options) => {
+        seen = options;
+        return callback;
+      },
+    });
+    await daemon.start();
+    try {
+      expect(seen).not.toBeNull();
+      expect(seen!.discoveryPath).toBe(paths.rewriteDiscovery);
+      expect(typeof seen!.config).toBe("function");
+      expect(seen!.config().provider).toBe("opencode");
+      expect(seen!.env).toBeDefined();
+      expect(closes).toBe(0);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(closes).toBe(1);
+  });
+
+  test("daemon tests disabled rewrite callback do not create rewrite discovery", async () => {
+    const { dir, paths } = makePaths();
+    const { voice } = makeVoice();
+    const daemon = createDaemon({
+      config: noBarge(),
+      paths,
+      voice,
+      sleep: async () => {},
+    });
+    await daemon.start();
+    try {
+      expect(existsSync(paths.rewriteDiscovery)).toBe(false);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("daemon production default creates and removes rewrite discovery file", async () => {
+    const { dir, paths } = makePaths();
+    const { voice } = makeVoice();
+    const daemon = new DiveDaemon({
+      config: noBarge(),
+      env: { HOME: "/home/test" },
+      paths,
+      voice,
+      sleep: async () => {},
+      getContext: async () => ({}),
+    });
+    let existsAfterClose = true;
+    await daemon.start();
+    try {
+      expect(existsSync(paths.rewriteDiscovery)).toBe(true);
+      expect(statSync(paths.rewriteDiscovery).mode & 0o777).toBe(0o600);
+      const parsed = JSON.parse(readFileSync(paths.rewriteDiscovery, "utf8")) as {
+        url?: string;
+        token?: string;
+      };
+      expect(parsed.url?.startsWith("http://127.0.0.1:")).toBe(true);
+      expect(typeof parsed.token).toBe("string");
+      expect((parsed.token ?? "").length).toBeGreaterThan(0);
+    } finally {
+      await daemon.close();
+      existsAfterClose = existsSync(paths.rewriteDiscovery);
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(existsAfterClose).toBe(false);
+  });
+
+  test("close during an in-flight listen start cancels the recording", async () => {
+    const { dir, paths } = makePaths();
+    const deferred = makeDeferredVoice();
+    const daemon = createDaemon({
+      config: noBarge(),
+      paths,
+      voice: deferred.voice,
       sleep: async () => {},
     });
     await daemon.start();
@@ -1488,14 +1909,13 @@ describe("DiveDaemon", () => {
 
 test("notifyPlugin receives state changes", async () => {
   const { dir, paths } = makePaths();
-  const { hex } = makeHex();
+  const { voice } = makeVoice();
   const seen: string[] = [];
-  const daemon = new DiveDaemon({
+  const daemon = createDaemon({
     config: noBarge(),
     paths,
-    hex,
+    voice,
     sleep: async () => {},
-    createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
     notifyPlugin: (state) => seen.push(state.phase),
     createRunner: () => async () => ({ finalMessage: "ok", steps: 1 }),
   });
@@ -1511,15 +1931,14 @@ test("notifyPlugin receives state changes", async () => {
 
 test("reloads config before starting a task after provider use", async () => {
   const { dir, paths } = makePaths();
-  const { hex } = makeHex();
+  const { voice } = makeVoice();
   writeFileSync(paths.configPath, JSON.stringify({ provider: "anthropic", model: "claude-test" }));
   let seenConfig: Config | null = null;
-  const daemon = new DiveDaemon({
+  const daemon = createDaemon({
     config: noBarge(),
     paths,
-    hex,
+    voice,
     sleep: async () => {},
-    createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
     createRunner: (config) => async () => {
       seenConfig = config;
       return { finalMessage: "ok", steps: 1 };
