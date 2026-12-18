@@ -4,7 +4,7 @@ Omarchy Dive's `engine/` crate (`omarchy-dive-voice`) adapts the local Linux/hea
 
 - Commit: `13901d721779c2f3f61764520f1e4f24e94a5374`
 - Version: `3.9.0`
-- License: MIT — Copyright (c) 2026 Christopher Langton; full text in [`LICENSE.hex`](LICENSE.hex) and root [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)
+- License: MIT — Copyright (c) 2026 Christopher Langton; full text in `engine/LICENSE.hex` ([`LICENSE.hex`](LICENSE.hex)) and root [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)
 - Extraction reference used while porting: `/tmp/opencode/hex` (not committed)
 
 Hex's model catalog values (ids, filenames, repositories, revisions, byte counts, SHA-256 digests and language lists) are copied verbatim so existing model caches and settings round-trip without conversion.
