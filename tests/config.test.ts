@@ -24,7 +24,7 @@ describe("config", () => {
     expect(cfg.apiKeyEnv).toBe("OPENCODE_API_KEY");
     expect(cfg.maxSteps).toBe(30);
     expect(cfg.capture).toEqual({ format: "jpeg", quality: 80, mode: "monitor" });
-    expect(cfg.safety.requireConfirmation).toBe(false);
+    expect(cfg.safety.requireConfirmation).toBe(true);
     expect(cfg.safety.riskyKeywords).toContain("send");
     expect(cfg.safety.riskyKeywords).toContain("delete");
     expect(cfg.safety.riskyKeywords).toContain("password");
@@ -39,6 +39,13 @@ describe("config", () => {
     withConfigFile(JSON.stringify({ voice: { bargeIn: false } }), (path) => {
       const cfg = loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path });
       expect(cfg.voice.bargeIn).toBe(false);
+    });
+  });
+
+  test("explicit requireConfirmation false opts into full access", () => {
+    withConfigFile(JSON.stringify({ safety: { requireConfirmation: false } }), (path) => {
+      const cfg = loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path });
+      expect(cfg.safety.requireConfirmation).toBe(false);
     });
   });
 
@@ -96,7 +103,7 @@ describe("config", () => {
         expect(cfg.maxSteps).toBe(7);
         expect(cfg.capture).toEqual({ format: "jpeg", quality: 60, mode: "window", monitor: "HDMI-A-1" });
         expect(cfg.model).toBe("deepseek-v4.1-flash");
-        expect(cfg.safety.requireConfirmation).toBe(false);
+        expect(cfg.safety.requireConfirmation).toBe(true);
         expect(cfg.safety.riskyKeywords).toEqual(["send"]);
         expect(cfg.voice).toEqual({ autoStopOnSilence: false, bargeIn: true, silenceMs: 900, speechRmsThreshold: 700, silenceRmsThreshold: 450 });
       },

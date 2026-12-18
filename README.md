@@ -14,7 +14,7 @@
 
 <p align="center">
   <strong>Voice-first, real-time computer-use assistant — built exclusively for Omarchy.</strong><br>
-  Speak through Hex dictation. Watch the screen. Let your own AI provider move the mouse, click, type, annotate and finish the whole task with full access.
+  Speak through Hex dictation. Watch the screen. Let your own AI provider move the mouse, click, type, annotate and finish the whole task.
 </p>
 
 <p align="center">
@@ -55,7 +55,7 @@
 - **Bring the AI you already use:** OpenCode Go works out of the box; OpenAI, Anthropic (native Messages API), Google, OpenRouter, DeepSeek, Fireworks, MiniMax, Synthetic, Z.ai, Mistral, xAI, Groq, Ollama and any OpenAI-compatible server are one `provider use` away — reusing keys already in env vars, the Omarchy Voice keyring, Omarchy agent files, or OpenCode auth.
 - **Native Omarchy shell plugin HUD:** the redesigned tall pixel D (Omarchy wordmark grid, five-band accent shading and an animated diagonal sheen like Omarchy's splash/About branding and `ttfx` screensaver effects), status pill, Stop button and click-through annotations render inside `omarchy-shell` with live Omarchy theme colors and translations. No second Quickshell process.
 - **Theme-following icon:** registered as an Omarchy icon template (accent gradient `{{ icon_main }}` → `{{ icon_main_end }}`, same as the Papercraft icon set), redrawn by `omarchy-theme-set-icons` on every theme switch.
-- **Full access default:** no Allow/Deny confirmation gate; give a prompt and the agent completes every step autonomously. Stop always cancels. An opt-in safety gate is still available in config.
+- **Confirmation gate on by default:** risky task keywords pause for Allow/Deny and the model gets `request_approval` for sensitive actions; set `"safety": { "requireConfirmation": false }` to opt into full access (every step runs autonomously). Stop always cancels.
 - **MCP server built in:** `omarchy-dive mcp` exposes screenshot + mouse/keyboard tools to OpenCode or any MCP client.
 - **Zero runtime npm dependencies:** Bun + TypeScript, hand-rolled HTTP, JSON-RPC and config validation.
 
@@ -72,7 +72,7 @@
 | **HUD** | Omarchy shell `panel` plugin (`keepLoaded: true`): transparent theme-accent tall pixel D (five-band accent shading + animated diagonal sheen while active), status pill (Listening / Thinking / tool labels / errors / final messages), Stop button, click-through annotation layer; lock-screen probe cancels active tasks. |
 | **Providers** | 15 presets; OpenAI-compatible + native Anthropic Messages adapters; credential discovery from config env, standard env vars, Omarchy Voice keyring, `~/.config/omarchy/agents/*.json`, and `opencode auth export`; `provider list/use/test` CLI; live config reload in the daemon. |
 | **MCP** | `omarchy-dive mcp` stdio JSON-RPC server: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `scroll`, `drag`, `open_app`, `wait`. |
-| **Safety/control** | Full access by default; emergency Stop via Super+Alt+X, `omarchy-dive stop`, HUD Stop button; optional opt-in Allow/Deny gate; no shell tool; credentials never logged. |
+| **Safety/control** | Confirmation gate on by default (opt-out full access); emergency Stop via Super+Alt+X, `omarchy-dive stop`, HUD Stop button; no shell tool; credentials never logged. |
 | **Installation** | Omarchy-aware installer: plugin + icon theme overlay + systemd user service + desktop launcher + dock pin; migrates legacy `opendive` config/MCP/config paths. |
 
 ## Built exclusively for Omarchy
@@ -182,7 +182,7 @@ omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable
 | **Status / health** | `omarchy-dive status --json` · `omarchy-dive doctor` |
 | **Provider management** | `omarchy-dive provider list [--json]` · `provider use <provider> [model]` · `provider test` |
 | **HUD IPC** | `omarchy-shell -q dive refresh` / `close` / `update '<json>'` |
-| **Full access** | On by default: after transcription the agent executes the whole task without asking Allow/Deny. Stop remains the emergency cancel. |
+| **Confirmation gate** | On by default: risky task keywords pause for Allow/Deny and mid-task sensitive actions call `request_approval`. Set `"safety": { "requireConfirmation": false }` for full access (no prompts). Stop remains the emergency cancel. |
 
 **Flow:** press **Super+Alt+Space** → speak → pause ~1.4 s → HUD shows the current action while the agent reads the screen and acts step by step → final message appears in the HUD for a few seconds (or call `finish` for results). Omarchy Dive never pastes the transcript into the focused app.
 
@@ -241,7 +241,7 @@ Config path: `~/.config/omarchy/dive.json` (override with `OMARCHY_DIVE_CONFIG`)
   "reasoningEffort": "low",
   "maxSteps": 30,
   "capture": { "format": "jpeg", "quality": 80, "mode": "monitor" },
-  "safety": { "requireConfirmation": false },
+  "safety": { "requireConfirmation": true },
   "voice": {
     "autoStopOnSilence": true,
     "bargeIn": true,
@@ -255,7 +255,7 @@ Config path: `~/.config/omarchy/dive.json` (override with `OMARCHY_DIVE_CONFIG`)
 
 - `reasoningEffort` (`low`/`high`/`max`) and the `x-opencode-session` header are only sent for `opencode`.
 - `capture.mode`: `"monitor"` (default) or `"window"` (focused window only); pin a monitor with `"capture": { "monitor": "HDMI-A-1" }`.
-- `safety.requireConfirmation`: **default `false` (full access, no Allow/Deny)**. Set `true` to opt into the task keyword gate + `request_approval` tool + HUD Allow/Deny. `safety.riskyKeywords` overrides the keyword list when that gate is enabled.
+- `safety.requireConfirmation`: **default `true`** — risky task keywords (send/email/delete/pay/...) pause for Allow/Deny and the model receives `request_approval` for sensitive actions. Set `false` to restore full access (no prompts; Stop remains emergency cancel). `safety.riskyKeywords` overrides the keyword list when the gate is enabled.
 - `voice.autoStopOnSilence`: default `true`; `silenceMs` how long silence must last after speech before auto-submitting; raise `speechRmsThreshold` / `silenceRmsThreshold` for noisy rooms. Set `autoStopOnSilence: false` to require an explicit toggle every time.
 - `voice.bargeIn`: default `true`; while a task runs Hex and the VAD watcher stay armed so starting to speak aborts the running task immediately and dictates a new instruction ("stop"/"cancel"/"never mind" cancel it without calling the model). Requires `voice.autoStopOnSilence: true`. Set `false` in noisy rooms where background speech false-triggers.
 - `quick.cleanup`: default `true`; quick-write dictation sends the transcript to the configured provider for punctuation/filler cleanup before typing. Set `false` or pass `--raw` to paste the raw Hex transcript without calling a model. `--rewrite` reads the primary selection (`wl-paste --primary`) with clipboard fallback, records a spoken instruction, then pastes plain text at the cursor via the clipboard-safe actuator.
@@ -293,10 +293,10 @@ Tools exposed: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `s
 - **Voice** stays local: Hex transcribes on your machine; only the transcript and screenshots needed for the task are sent to your configured provider.
 - **Screenshots** of your monitor (or focused window with `capture.mode: "window"`) are sent to the configured AI provider. Default OpenCode Go is cloud; use `ollama` / local `openai-compatible` to keep screen data local. Screenshots stay in memory/temp files and are never written to history.
 - **Quick write** sends no screenshots: in cleanup/rewrite mode only the transcript (and selected/copied text for rewrite) goes to the configured provider; `--raw` sends nothing to the model.
-- **Full access is the default:** there is no Allow/Deny prompt and `request_approval` is not exposed to the model. The agent is instructed it has full permission and must complete every step (including sending messages/emails, deleting, paying, submitting forms, entering credentials) without asking. Treat this like handing a model your mouse and keyboard.
+- **Confirmation gate is on by default:** risky task keywords pause for Allow/Deny, and the model is instructed to call `request_approval` before sending messages/emails, deleting, paying, submitting forms, entering credentials, or anything irreversible. Set `"safety": { "requireConfirmation": false }` to restore full access: there is no Allow/Deny prompt and the agent is told it has full permission to complete every step autonomously — treat that like handing a model your mouse and keyboard.
 - **Always in control:** press **Super+Alt+X**, click the HUD **Stop** button, or run `omarchy-dive stop` to abort immediately (cancels listening or a running task). Max 30 steps per task; the HUD also closes and stops the task on session lock.
 - **No sandbox, no shell tool:** Omarchy Dive has mouse/keyboard control and can launch apps (`open_app`); launched apps can do anything you can, and prompt-injection from on-screen content is a real risk.
-- **Opt-in safety gate:** set `"safety": { "requireConfirmation": true }` to restore keyword-based task pausing and Allow/Deny confirmation (`omarchy-dive confirm` / `deny` or HUD buttons). That gate is policy-level/model-mediated, not a kernel sandbox.
+- **Policy-level gate:** the keyword/approval gate (`omarchy-dive confirm` / `deny` or HUD buttons) and `request_approval` are policy-level/model-mediated, not a kernel sandbox.
 - **Credentials** are never written to logs or state. `secret-tool` receives only fixed lookup arguments; provider keys are read from the sources above at runtime.
 
 ## Limitations
@@ -310,7 +310,7 @@ Tools exposed: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `s
 - **Quick-write plain text:** rewrite replaces the selection/copied text as plain text (formatting is lost); terminals and password fields remain the app's responsibility; selection reading requires `wl-paste` (already a runtime requirement).
 - **English HUD strings:** `plugin/i18n/en.json` currently ships English only; Omarchy’s 49 other locales fall back to English.
 - **Third-party identity:** plugin id `rh0kzy.dive`; upstream first-party `omarchy.dive` / `omarchy dive` packaging is pending maintainer acceptance. This repository is currently private.
-- **No permission gate by default:** see [Full access, privacy & safety](#full-access-privacy--safety); Stop is the emergency cancel, and the optional opt-in gate is policy-level only.
+- **Safety gate is policy-level:** see [Full access, privacy & safety](#full-access-privacy--safety); it is on by default for risky keywords/approvals (opt-out full access available), not a kernel sandbox, and Stop is the emergency cancel.
 
 ## Build & development
 

@@ -180,8 +180,8 @@ describe("Agent", () => {
   });
 });
 
-describe("Agent full access", () => {
-  test("default config hides request_approval and instructs autonomous execution", async () => {
+describe("Agent safety gate", () => {
+  test("default config includes request_approval and instructs confirmation before risky actions", async () => {
     let seenTools: string[] = [];
     let system = "";
     const agent = new Agent({
@@ -202,22 +202,22 @@ describe("Agent full access", () => {
       sleep: async () => {},
     });
     await agent.run("send an email", new AbortController().signal, {});
-    expect(seenTools).not.toContain("request_approval");
+    expect(seenTools).toContain("request_approval");
     expect(seenTools).toContain("finish");
-    expect(system).toMatch(/full access/i);
+    expect(system).toContain("request_approval");
+    expect(system).not.toMatch(/full access/i);
     expect(system).toContain("Your name is Omarchy Dive");
-    expect(system).not.toContain("request_approval");
   });
 
-  test("approval tool and instruction remain only if the gate is explicitly enabled", async () => {
+  test("explicit full access hides request_approval and instructs autonomous execution", async () => {
     let seenTools: string[] = [];
     let system = "";
-    const gateConfig = {
+    const fullConfig = {
       ...defaultConfig(),
-      safety: { ...defaultConfig().safety, requireConfirmation: true },
+      safety: { ...defaultConfig().safety, requireConfirmation: false },
     };
     const agent = new Agent({
-      config: gateConfig,
+      config: fullConfig,
       token: "t",
       actuator: {} as Actuator,
       capture: async () => shot("data:image/jpeg;base64,A"),
@@ -234,7 +234,9 @@ describe("Agent full access", () => {
       sleep: async () => {},
     });
     await agent.run("send an email", new AbortController().signal, {});
-    expect(seenTools).toContain("request_approval");
-    expect(system).toContain("request_approval");
+    expect(seenTools).not.toContain("request_approval");
+    expect(seenTools).toContain("finish");
+    expect(system).toMatch(/full access/i);
+    expect(system).not.toContain("request_approval");
   });
 });

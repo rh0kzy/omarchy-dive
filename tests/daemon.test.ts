@@ -446,13 +446,13 @@ describe("DiveDaemon", () => {
     }
   });
 
-  test("default config gives full access without task or action confirmation", async () => {
+  test("explicit full access config skips task or action confirmation", async () => {
     const { dir, paths } = makePaths();
     const { hex } = makeHex();
     let seen = "";
     const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: noBarge(),
+      config: { ...noBarge(), safety: { ...noBarge().safety, requireConfirmation: false } },
       paths,
       hex,
       sleep: async () => {},
@@ -1116,6 +1116,66 @@ describe("DiveDaemon", () => {
       await waitFor(() => daemon.getState().phase === "error");
       expect(daemon.getState().error).toContain("model down");
       expect(quick.typed).toEqual([]);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("default config pauses risky task for confirmation", async () => {
+    const { dir, paths } = makePaths();
+    const { hex } = makeHex();
+    let seen = "";
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () => async (transcript: string) => {
+        seen = transcript;
+        return { finalMessage: "done", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      const asked = await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "send an email to bob" });
+      expect(asked.ok).toBe(true);
+      expect(asked.message).toBe("Waiting for confirmation...");
+      expect(daemon.getState().phase).toBe("confirming");
+      expect(daemon.getState().confirmation?.kind).toBe("task");
+      expect(seen).toBe("");
+      const id = daemon.getState().confirmation!.id;
+      const confirmed = await sendControlCommand(paths.controlSocket, { cmd: "confirm", id });
+      expect(confirmed.ok).toBe(true);
+      await waitFor(() => seen === "send an email to bob" && daemon.getState().phase === "idle" && daemon.getState().message === "done");
+      expect(daemon.getState().confirmation).toBeUndefined();
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("default config runs non-risky ask immediately", async () => {
+    const { dir, paths } = makePaths();
+    const { hex } = makeHex();
+    let seen = "";
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () => async (transcript: string) => {
+        seen = transcript;
+        return { finalMessage: "done", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      const asked = await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "click the button" });
+      expect(asked.ok).toBe(true);
+      expect(asked.message).not.toBe("Waiting for confirmation...");
+      await waitFor(() => seen === "click the button" && daemon.getState().phase === "idle" && daemon.getState().message === "done");
     } finally {
       await daemon.close();
       rmSync(dir, { recursive: true, force: true });

@@ -152,7 +152,7 @@ export function defaultConfig(): Config {
     hexStartTimeoutMs: 10000,
     hexStopTimeoutMs: 65000,
     capture: { format: "jpeg", quality: 80, mode: "monitor" },
-    safety: { requireConfirmation: false, riskyKeywords: [...DEFAULT_RISKY_KEYWORDS] },
+    safety: { requireConfirmation: true, riskyKeywords: [...DEFAULT_RISKY_KEYWORDS] },
     voice: { autoStopOnSilence: true, bargeIn: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 },
     quick: { cleanup: true },
     maxScreenshotBytes: 8 * 1024 * 1024,
