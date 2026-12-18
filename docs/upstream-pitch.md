@@ -31,7 +31,7 @@ Suggestions (https://github.com/omacom/omarchy/discussions/categories/suggestion
 > - Feedback on whether this belongs upstream as `omarchy.dive` (plugin id) and an `omarchy dive` command route via an `omarchy-pkgs` package.
 > - If yes, I am happy to prepare the PR: move/keep the plugin under Omarchy's plugin layout, add `i18n` catalogs beyond English, package the daemon, and adjust naming/paths per Omarchy conventions.
 >
-> Repo (currently private, to be renamed/public before posting): https://github.com/rh0kzy/omarchy-dive (MIT). Demo recording/screenshots to attach: [placeholder].
+> Repo (currently private; renamed to rh0kzy/omarchy-dive, to be made public before posting): https://github.com/rh0kzy/omarchy-dive (MIT). Demo recording/screenshots to attach: [placeholder].
 >
 > Thanks!
 >
