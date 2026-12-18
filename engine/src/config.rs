@@ -319,6 +319,7 @@ impl HistoryRetention {
 #[serde(default)]
 pub struct LabsSettings {
     pub spoken_formatting: bool,
+    pub spoken_symbols: bool,
     pub filler_words: bool,
     pub tech_words: bool,
     pub italian_cleanup: bool,
@@ -342,6 +343,7 @@ impl Default for LabsSettings {
     fn default() -> Self {
         Self {
             spoken_formatting: false,
+            spoken_symbols: false,
             filler_words: false,
             tech_words: false,
             italian_cleanup: false,
@@ -562,6 +564,7 @@ mod tests {
 
         let labs = &config.labs;
         assert!(!labs.spoken_formatting);
+        assert!(!labs.spoken_symbols);
         assert!(!labs.filler_words);
         assert!(!labs.tech_words);
         assert!(!labs.italian_cleanup);
@@ -598,6 +601,7 @@ mod tests {
                 "dictation_processing": {"default_mode": {"name": "Global", "future_field": 2}, "future": 3},
                 "labs": {
                     "spoken_formatting": true,
+                    "spoken_symbols": true,
                     "when": "the lab ship date"
                 }
             }"#,
@@ -605,6 +609,7 @@ mod tests {
         let config = load_config(&path).unwrap();
         assert!(!config.clean_up_what_i_say);
         assert!(config.labs.spoken_formatting);
+        assert!(config.labs.spoken_symbols);
         assert!(!config.labs.filler_words);
         assert_eq!(config.audio.microphone.as_deref(), Some("USB Mic"));
         assert!(config.audio.avoid_bluetooth_microphone);
@@ -637,6 +642,7 @@ mod tests {
                 "transcription_device": "cpu",
                 "history_retention": "month",
                 "labs": {
+                    "spoken_symbols": true,
                     "filler_words": true,
                     "tech_words": true,
                     "italian_cleanup": true,
@@ -674,6 +680,7 @@ mod tests {
         assert_eq!(config.vocabulary_boost, VocabularyBoost::Strong);
         assert_eq!(config.transcription_device, TranscriptionDevice::Cpu);
         assert_eq!(config.history_retention, HistoryRetention::Month);
+        assert!(config.labs.spoken_symbols);
         assert!(config.labs.filler_words);
         assert!(config.labs.tech_words);
         assert!(config.labs.italian_cleanup);
