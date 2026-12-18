@@ -8,7 +8,7 @@ import qs.Ui
 
 // Omarchy Dive HUD — panel plugin for omarchy-shell.
 // Reads daemon state from $XDG_RUNTIME_DIR/omarchy-dive/state.json (or
-// OMARCHY_DIVE_STATE_PATH) and renders the orb, status pill and annotations.
+// OMARCHY_DIVE_STATE_PATH) and renders the Dive mark, status pill and annotations.
 Item {
   id: root
 
