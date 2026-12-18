@@ -21,7 +21,7 @@ Item {
   readonly property int pillHeight: 38
   readonly property int contentHeight: 118
   readonly property int maxTextWidth: 620
-  readonly property string markPath: "M46 54h160v8h-160zM46 62h184v8h-184zM46 70h200v8h-200zM46 78h208v8h-208zM46 86h32v8h-32zM190 86h64v8h-64zM46 94h32v8h-32zM206 94h48v8h-48zM46 102h32v8h-32zM222 102h32v8h-32zM46 110h32v8h-32zM222 110h32v8h-32zM46 118h32v8h-32zM222 118h32v8h-32zM46 126h32v8h-32zM222 126h32v8h-32zM46 134h32v8h-32zM222 134h32v8h-32zM46 142h32v8h-32zM222 142h32v8h-32zM46 150h32v8h-32zM222 150h32v8h-32zM46 158h32v8h-32zM222 158h32v8h-32zM46 166h32v8h-32zM222 166h32v8h-32zM46 174h32v8h-32zM222 174h32v8h-32zM46 182h32v8h-32zM222 182h32v8h-32zM46 190h32v8h-32zM206 190h48v8h-48zM46 198h32v8h-32zM190 198h64v8h-64zM46 206h208v8h-208zM46 214h200v8h-200zM46 222h184v8h-184zM46 230h160v8h-160z"
+  readonly property string markPath: "M84 54h96v12h-96zM84 66h120v12h-120zM84 78h36v12h-36zM180 78h36v12h-36zM84 90h36v12h-36zM180 90h36v12h-36zM84 102h36v12h-36zM180 102h36v12h-36zM84 114h36v12h-36zM180 114h36v12h-36zM84 126h36v12h-36zM180 126h36v12h-36zM84 138h36v12h-36zM180 138h36v12h-36zM84 150h36v12h-36zM180 150h36v12h-36zM84 162h36v12h-36zM180 162h36v12h-36zM84 174h36v12h-36zM180 174h36v12h-36zM84 186h36v12h-36zM180 186h36v12h-36zM84 198h36v12h-36zM180 198h36v12h-36zM84 210h36v12h-36zM180 210h36v12h-36zM84 222h120v12h-120zM84 234h96v12h-96z"
 
   property string phase: "idle"
   property string transcript: ""
@@ -35,6 +35,7 @@ Item {
   property bool hideHud: false
   property bool showIdleMessage: false
   property real orbScale: 1.0
+  property real sheenT: -170
   property int displayedPillHeight: root.pillHeight
 
   readonly property bool hasConfirmation: root.confirmationId !== ""
@@ -51,6 +52,26 @@ Item {
     if (value === undefined || value === null) return ""
     return String(value).slice(0, maxLength)
   }
+
+  function shadeBands(color) {
+    const h = color.hslHue < 0 ? 0 : color.hslHue
+    const l = color.hslLightness
+    const s = color.hslSaturation
+    const mid = Math.max(0.45, Math.min(0.72, l))
+    const l0 = Math.min(0.92, mid + (1 - mid) * 0.62)
+    const l1 = Math.min(0.84, mid + (1 - mid) * 0.30)
+    const l3 = Math.max(0.28, mid * 0.66)
+    const l4 = Math.max(0.18, mid * 0.38)
+    return [
+      Qt.hsla(h, s, l0, 1),
+      Qt.hsla(h, s, l1, 1),
+      Qt.hsla(h, s, mid, 1),
+      Qt.hsla(h, s * 0.65, l3, 1),
+      Qt.hsla(h, s * 0.50, l4, 1)
+    ]
+  }
+
+  readonly property var markBands: shadeBands(Commons.Color.accent)
 
   function shortLabel(value) {
     var text = String(value || "").replace(/\s+/g, " ").trim()
@@ -229,6 +250,14 @@ Item {
     NumberAnimation { from: 1.025; to: 0.975; duration: Style.duration(root.phase === "listening" ? 780 : 1500); easing.type: Easing.InOutSine }
   }
 
+  // Screensaver/About-inspired sheen: a soft diagonal glint crosses the D while active.
+  SequentialAnimation on sheenT {
+    running: root.active && !Commons.Style.reduceMotion
+    loops: Animation.Infinite
+    NumberAnimation { from: -170; to: 110; duration: Style.duration(1400); easing.type: Easing.InOutQuad }
+    PauseAnimation { duration: Style.duration(2200) }
+  }
+
   Connections {
     target: root.shell
     ignoreUnknownSignals: true
@@ -314,10 +343,39 @@ Item {
           Shape {
             anchors.fill: parent
 
+            // Five-band accent shading from Omarchy's splash/About logo (Logo.qml).
             ShapePath {
-              fillColor: Commons.Color.accent
               strokeColor: "transparent"
+              fillGradient: LinearGradient {
+                x1: 0
+                y1: 54
+                x2: 0
+                y2: 246
+                GradientStop { position: 0.0; color: root.markBands[0] }
+                GradientStop { position: 0.26; color: root.markBands[1] }
+                GradientStop { position: 0.5; color: root.markBands[2] }
+                GradientStop { position: 0.74; color: root.markBands[3] }
+                GradientStop { position: 1.0; color: root.markBands[4] }
+              }
+              PathSvg {
+                path: root.markPath
+              }
+            }
 
+            // Moving diagonal sheen like Omarchy's About branding animation.
+            ShapePath {
+              strokeColor: "transparent"
+              fillGradient: LinearGradient {
+                x1: root.sheenT
+                y1: root.sheenT
+                x2: root.sheenT + 360
+                y2: root.sheenT + 360
+                GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, 0) }
+                GradientStop { position: 0.42; color: Qt.rgba(1, 1, 1, 0) }
+                GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, 0.55) }
+                GradientStop { position: 0.58; color: Qt.rgba(1, 1, 1, 0) }
+                GradientStop { position: 1.0; color: Qt.rgba(1, 1, 1, 0) }
+              }
               PathSvg {
                 path: root.markPath
               }
