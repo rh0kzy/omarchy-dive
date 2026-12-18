@@ -113,8 +113,9 @@ export async function runMcpServer(options: McpServerOptions = {}): Promise<void
   };
 
   let buffer = "";
+  const decoder = new TextDecoder();
   for await (const chunk of input) {
-    buffer += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    buffer += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
     let newline = buffer.indexOf("\n");
     while (newline !== -1) {
       const line = buffer.slice(0, newline).trim();
@@ -123,6 +124,7 @@ export async function runMcpServer(options: McpServerOptions = {}): Promise<void
       newline = buffer.indexOf("\n");
     }
   }
+  buffer += decoder.decode();
   const trailing = buffer.trim();
   if (trailing) await handle(trailing);
 }

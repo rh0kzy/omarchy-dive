@@ -7,7 +7,7 @@ const tools: McpToolDefinition[] = [
   { name: "screenshot", description: "Capture the screen", inputSchema: { type: "object", properties: {} } },
 ];
 
-async function session(chunks: string[], options: Partial<McpServerOptions> = {}) {
+async function session(chunks: Array<string | Uint8Array>, options: Partial<McpServerOptions> = {}) {
   const written: string[] = [];
   await runMcpServer({
     input: (async function* () {
@@ -80,6 +80,17 @@ describe("mcp server", () => {
     const second = JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" });
     const responses = await session([first.slice(0, 10), first.slice(10) + "\n" + second + "\n"]);
     expect(responses.map((r) => r.id)).toEqual([8, 9]);
+  });
+
+  test("multibyte UTF-8 split across chunks is decoded intact", async () => {
+    const calls: unknown[][] = [];
+    const line = JSON.stringify({ jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "screenshot", arguments: { text: "café" } } }) + "\n";
+    const bytes = Buffer.from(line, "utf8");
+    const split = bytes.indexOf(Buffer.from("é")) + 1; // split inside the 2-byte é
+    await session([bytes.subarray(0, split), bytes.subarray(split)], {
+      callTool: async (name, args) => { calls.push([name, args]); return { content: [{ type: "text", text: "ok" }] }; },
+    });
+    expect(calls[0]).toEqual(["screenshot", { text: "café" }]);
   });
 
   test("a throwing callTool becomes an internal error response", async () => {
