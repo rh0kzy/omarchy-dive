@@ -35,6 +35,7 @@ export interface SafetyConfig {
 
 export interface VoiceConfig {
   autoStopOnSilence: boolean;
+  bargeIn: boolean;
   silenceMs: number;
   speechRmsThreshold: number;
   silenceRmsThreshold: number;
@@ -147,7 +148,7 @@ export function defaultConfig(): Config {
     hexStopTimeoutMs: 65000,
     capture: { format: "jpeg", quality: 80, mode: "monitor" },
     safety: { requireConfirmation: false, riskyKeywords: [...DEFAULT_RISKY_KEYWORDS] },
-    voice: { autoStopOnSilence: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 },
+    voice: { autoStopOnSilence: true, bargeIn: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 },
     maxScreenshotBytes: 8 * 1024 * 1024,
   };
 }
@@ -264,6 +265,10 @@ function applyConfigFile(base: Config, raw: unknown): Config {
     if (raw.voice.autoStopOnSilence !== undefined) {
       if (typeof raw.voice.autoStopOnSilence !== "boolean") fail("config.voice.autoStopOnSilence must be a boolean");
       next.voice.autoStopOnSilence = raw.voice.autoStopOnSilence;
+    }
+    if (raw.voice.bargeIn !== undefined) {
+      if (typeof raw.voice.bargeIn !== "boolean") fail("config.voice.bargeIn must be a boolean");
+      next.voice.bargeIn = raw.voice.bargeIn;
     }
     const voiceNumbers = ["silenceMs", "speechRmsThreshold", "silenceRmsThreshold"] as const;
     for (const key of voiceNumbers) {

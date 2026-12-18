@@ -28,7 +28,24 @@ describe("config", () => {
     expect(cfg.safety.riskyKeywords).toContain("send");
     expect(cfg.safety.riskyKeywords).toContain("delete");
     expect(cfg.safety.riskyKeywords).toContain("password");
-    expect(cfg.voice).toEqual({ autoStopOnSilence: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 });
+    expect(cfg.voice).toEqual({ autoStopOnSilence: true, bargeIn: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 });
+  });
+
+  test("voice barge-in defaults on", () => {
+    expect(defaultConfig().voice.bargeIn).toBe(true);
+  });
+
+  test("loadConfig reads voice.bargeIn false", () => {
+    withConfigFile(JSON.stringify({ voice: { bargeIn: false } }), (path) => {
+      const cfg = loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path });
+      expect(cfg.voice.bargeIn).toBe(false);
+    });
+  });
+
+  test("loadConfig rejects non-boolean voice.bargeIn", () => {
+    withConfigFile(JSON.stringify({ voice: { bargeIn: "yes" } }), (path) => {
+      expect(() => loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path })).toThrow("config.voice.bargeIn must be a boolean");
+    });
   });
 
   test("paths use Omarchy Dive config and runtime names", () => {
@@ -64,7 +81,7 @@ describe("config", () => {
         expect(cfg.model).toBe("deepseek-v4.1-flash");
         expect(cfg.safety.requireConfirmation).toBe(false);
         expect(cfg.safety.riskyKeywords).toEqual(["send"]);
-        expect(cfg.voice).toEqual({ autoStopOnSilence: false, silenceMs: 900, speechRmsThreshold: 700, silenceRmsThreshold: 450 });
+        expect(cfg.voice).toEqual({ autoStopOnSilence: false, bargeIn: true, silenceMs: 900, speechRmsThreshold: 700, silenceRmsThreshold: 450 });
       },
     );
   });
