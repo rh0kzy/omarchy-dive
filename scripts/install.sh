@@ -16,9 +16,28 @@ if ! command -v omarchy >/dev/null 2>&1; then
 fi
 
 mkdir -p "$CONFIG_ROOT" "$BIN_DIR" "$UNIT_DIR" "$DESKTOP_DIR" "$ICON_DIR"
-chmod +x "$REPO_DIR/bin/omarchy-dive" "$REPO_DIR/scripts/install.sh" "$REPO_DIR/scripts/uninstall.sh" 2>/dev/null || true
+chmod +x "$REPO_DIR/bin/omarchy-dive" "$REPO_DIR/scripts/build-engine.sh" "$REPO_DIR/scripts/install.sh" "$REPO_DIR/scripts/uninstall.sh" 2>/dev/null || true
 ln -sf "$REPO_DIR/bin/omarchy-dive" "$BIN_DIR/omarchy-dive"
 rm -f "$BIN_DIR/opendive"
+
+# Resolve the local voice engine binary: dev/test override, existing build, or source build.
+VOICE_DEST="$BIN_DIR/omarchy-dive-voice"
+VOICE_SRC="${OMARCHY_DIVE_VOICE_BIN:-}"
+if [[ -z $VOICE_SRC ]]; then
+  if [[ -x "$REPO_DIR/engine/target/release/omarchy-dive-voice" ]]; then
+    VOICE_SRC="$REPO_DIR/engine/target/release/omarchy-dive-voice"
+  else
+    bash "$REPO_DIR/scripts/build-engine.sh" >/dev/null
+    VOICE_SRC="$REPO_DIR/engine/target/release/omarchy-dive-voice"
+  fi
+fi
+if [[ ! -x $VOICE_SRC ]]; then
+  echo "omarchy-dive: voice engine binary not found or not executable: $VOICE_SRC" >&2
+  exit 1
+fi
+if [[ ! -e $VOICE_DEST || ! $VOICE_SRC -ef $VOICE_DEST ]]; then
+  install -m 755 "$VOICE_SRC" "$VOICE_DEST"
+fi
 
 # Migrate the legacy OpenDive config to the Omarchy-style path.
 OLD_CONFIG="$CONFIG_ROOT/opendive/config.json"
@@ -166,8 +185,19 @@ fi
 for unit in omarchy-dive.service; do
   sed -e "s|@REPO_DIR@|$REPO_DIR|g" -e "s|@HOME@|$HOME|g" "$REPO_DIR/systemd/$unit.in" > "$UNIT_DIR/$unit"
 done
+sed -e "s|@VOICE_BIN@|$VOICE_DEST|g" -e "s|@HOME@|$HOME|g" "$REPO_DIR/systemd/omarchy-dive-voice.service.in" > "$UNIT_DIR/omarchy-dive-voice.service"
+
+# Import existing Hex settings, vocabulary, history and models before the voice service starts.
+if ! "$BIN_DIR/omarchy-dive" voice migrate-hex; then
+  echo "Warning: Hex voice migration did not complete; rerun: omarchy-dive voice migrate-hex"
+fi
 
 systemctl --user daemon-reload
+if systemctl --user enable --now omarchy-dive-voice.service; then
+  echo "omarchy-dive-voice.service enabled"
+else
+  echo "Warning: could not start omarchy-dive-voice.service; run: systemctl --user status omarchy-dive-voice.service"
+fi
 systemctl --user enable --now omarchy-dive.service
 sleep 1
 
@@ -179,7 +209,10 @@ echo "Omarchy Dive installed from $REPO_DIR"
 echo "  CLI:    $BIN_DIR/omarchy-dive (scaffold wrapper)"
 echo "  App:    $DESKTOP_DIR/omarchy-dive.desktop (pinned to dock when omarchy-dock is available)"
 echo "  Plugin: $PLUGIN_DIR (HUD inside omarchy-shell; restart the shell if it does not appear)"
+echo "  Voice:  $VOICE_DEST (systemctl --user status omarchy-dive-voice.service)"
 echo "  Daemon: systemctl --user status omarchy-dive.service"
+echo
+echo "Hex files and models were left in place; remove Hex manually (uninstall the hex package and ~/.local/share/hex) when you no longer need it."
 echo
 echo "Add these bindings to $HOME/.config/hypr/bindings.lua, then run 'hyprctl reload':"
 sed -e 's/^/  /' "$REPO_DIR/scripts/hypr-bindings.lua"

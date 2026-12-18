@@ -1,0 +1,15 @@
+[Unit]
+Description=Omarchy Dive voice service (local dictation engine)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=@VOICE_BIN@ serve
+Restart=on-failure
+RestartSec=2
+Environment=PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=@HOME@
+
+[Install]
+WantedBy=graphical-session.target
