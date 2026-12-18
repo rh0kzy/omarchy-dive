@@ -64,6 +64,8 @@ export class DiveDaemon {
   private state: DiveState;
   private listening = false;
   private seq = 0;
+  private hexQueue: Promise<unknown> = Promise.resolve();
+  private bargeArmed = false;
   private taskAbort: AbortController | null = null;
   private pendingTask: { transcript: string; request: ConfirmationRequest } | null = null;
   private pendingApproval: { request: ConfirmationRequest; resolve: (approved: boolean) => void } | null = null;
@@ -159,6 +161,15 @@ export class DiveDaemon {
     }
   }
 
+  private queueHex<T>(operation: () => Promise<T>): Promise<T> {
+    const next = this.hexQueue.then(operation, operation);
+    this.hexQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
   private stopVoiceWatcher(): void {
     const watcher = this.voiceWatcher;
     if (!watcher) return;
@@ -168,6 +179,44 @@ export class DiveDaemon {
     } catch {
       // best effort
     }
+  }
+
+  private async armBargeIn(mySeq: number, controller: AbortController): Promise<void> {
+    if (!this.config.voice.bargeIn || !this.config.voice.autoStopOnSilence) return;
+    if (this.listening || this.bargeArmed) return;
+    this.bargeArmed = true;
+    try {
+      await this.queueHex(() => this.hex.start());
+    } catch {
+      if (this.bargeArmed) this.bargeArmed = false;
+      return;
+    }
+    if (!this.bargeArmed || mySeq !== this.seq || this.taskAbort !== controller) return;
+    let watcher: MicWatcher;
+    try {
+      watcher = this.createMicWatcher(this.config);
+    } catch {
+      return;
+    }
+    this.voiceWatcher = watcher;
+    const onSilence = () => {
+      if (this.voiceWatcher !== watcher) return;
+      this.voiceWatcher = null;
+      if (!this.listening) return;
+      this.transcribeListening();
+    };
+    try {
+      watcher.start(onSilence);
+    } catch {
+      if (this.voiceWatcher === watcher) this.voiceWatcher = null;
+    }
+  }
+
+  private disarmBargeIn(): void {
+    this.stopVoiceWatcher();
+    if (!this.bargeArmed) return;
+    this.bargeArmed = false;
+    void this.queueHex(() => this.hex.cancel()).catch(() => {});
   }
 
   private startVoiceWatcher(): void {
@@ -229,7 +278,7 @@ export class DiveDaemon {
     this.abortTask();
     this.stopVoiceWatcher();
     try {
-      await this.hex.start();
+      await this.queueHex(() => this.hex.start());
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.setState({ phase: "error", error: message, message: undefined, action: undefined, annotations: [] });
@@ -250,7 +299,7 @@ export class DiveDaemon {
   }
 
   private async finishTranscript(mySeq: number): Promise<void> {
-    const result = await this.hex.stopAndTranscribe();
+    const result = await this.queueHex(() => this.hex.stopAndTranscribe());
     if (mySeq !== this.seq) return;
     if (result.status === "ok") {
       this.requestTask(result.transcript);
@@ -330,6 +379,7 @@ export class DiveDaemon {
       confirmation: undefined,
     });
     void this.executeTask(transcript, mySeq, controller);
+    void this.armBargeIn(mySeq, controller);
   }
 
   private waitForApproval(
@@ -392,6 +442,7 @@ export class DiveDaemon {
       };
       const result = await runner(transcript, controller.signal, hooks);
       if (mySeq !== this.seq) return;
+      this.disarmBargeIn();
       if (this.taskAbort === controller) this.taskAbort = null;
       this.setState({
         phase: "idle",
@@ -403,6 +454,7 @@ export class DiveDaemon {
       });
     } catch (error) {
       if (mySeq !== this.seq) return;
+      this.disarmBargeIn();
       if (this.taskAbort === controller) this.taskAbort = null;
       const err = error instanceof Error ? error : new Error(String(error));
       if (err.name === "AbortError" || controller.signal.aborted) {
@@ -434,7 +486,7 @@ export class DiveDaemon {
     this.pendingTask = null;
     this.resolvePendingApproval(false);
     this.abortTask();
-    if (wasListening) void this.hex.cancel();
+    if (wasListening) void this.queueHex(() => this.hex.cancel()).catch(() => {});
     this.setState({
       phase: "idle",
       message: "Stopped.",
@@ -452,7 +504,7 @@ export class DiveDaemon {
     if (text.length > 5000) return { ok: false, error: "text too long" };
     if (this.listening) {
       this.listening = false;
-      void this.hex.cancel();
+      void this.queueHex(() => this.hex.cancel()).catch(() => {});
     }
     this.stopVoiceWatcher();
     this.seq += 1;

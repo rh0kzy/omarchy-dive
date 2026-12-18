@@ -51,6 +51,40 @@ async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
   throw new Error("timed out waiting for condition");
 }
 
+function noBarge(): Config {
+  const cfg = defaultConfig();
+  return { ...cfg, voice: { ...cfg.voice, bargeIn: false } };
+}
+
+function makeControlledWatcher() {
+  let silence: (() => void) | null = null;
+  let speech: (() => void) | null = null;
+  let stops = 0;
+  let created = 0;
+  return {
+    create: () => {
+      created += 1;
+      return {
+        start: (onSilence: () => void, onSpeechStart?: () => void) => {
+          silence = onSilence;
+          speech = onSpeechStart ?? null;
+        },
+        stop: () => {
+          stops += 1;
+          silence = null;
+          speech = null;
+        },
+      };
+    },
+    speech: () => speech?.(),
+    silence: () => silence?.(),
+    hasSpeech: () => speech !== null,
+    stops: () => stops,
+    created: () => created,
+  };
+}
+
+
 describe("DiveDaemon", () => {
   test("listen -> transcript -> runner -> finish updates state and state file", async () => {
     const { dir, paths } = makePaths();
@@ -59,7 +93,7 @@ describe("DiveDaemon", () => {
     let resolveRun: ((result: AgentResult) => void) | null = null;
     const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: defaultConfig(),
+      config: noBarge(),
       paths,
       hex,
       sleep: async () => {},
@@ -111,7 +145,7 @@ describe("DiveDaemon", () => {
     let seenSignal: AbortSignal | null = null;
     const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: defaultConfig(),
+      config: noBarge(),
       paths,
       hex,
       sleep: async () => {},
@@ -147,7 +181,7 @@ describe("DiveDaemon", () => {
     hexState.next = { status: "no-speech" };
     const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: defaultConfig(),
+      config: noBarge(),
       paths,
       hex,
       sleep: async () => {},
@@ -175,7 +209,7 @@ describe("DiveDaemon", () => {
     let seen = "";
     const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: defaultConfig(),
+      config: noBarge(),
       paths,
       hex,
       sleep: async () => {},
@@ -203,7 +237,7 @@ describe("DiveDaemon", () => {
     let signal1: AbortSignal | null = null;
     const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: defaultConfig(),
+      config: noBarge(),
       paths,
       hex,
       sleep: async () => {},
@@ -239,7 +273,7 @@ describe("DiveDaemon", () => {
     let seen = "";
     const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: { ...defaultConfig(), safety: { ...defaultConfig().safety, requireConfirmation: true } },
+      config: { ...noBarge(), safety: { ...noBarge().safety, requireConfirmation: true } },
       paths,
       hex,
       sleep: async () => {},
@@ -292,7 +326,7 @@ describe("DiveDaemon", () => {
     const approvals: boolean[] = [];
     const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: { ...defaultConfig(), safety: { ...defaultConfig().safety, requireConfirmation: true } },
+      config: { ...noBarge(), safety: { ...noBarge().safety, requireConfirmation: true } },
       paths,
       hex,
       sleep: async () => {},
@@ -333,7 +367,7 @@ describe("DiveDaemon", () => {
     let runs = 0;
     const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: { ...defaultConfig(), safety: { ...defaultConfig().safety, requireConfirmation: true } },
+      config: { ...noBarge(), safety: { ...noBarge().safety, requireConfirmation: true } },
       paths,
       hex,
       sleep: async () => {},
@@ -373,7 +407,7 @@ describe("DiveDaemon", () => {
     let offRun = "";
     const offDaemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: { ...defaultConfig(), safety: { requireConfirmation: false, riskyKeywords: defaultConfig().safety.riskyKeywords } },
+      config: { ...noBarge(), safety: { requireConfirmation: false, riskyKeywords: noBarge().safety.riskyKeywords } },
       paths: offPaths.paths,
       hex: offHex.hex,
       sleep: async () => {},
@@ -399,7 +433,7 @@ describe("DiveDaemon", () => {
     let seen = "";
     const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: defaultConfig(),
+      config: noBarge(),
       paths,
       hex,
       sleep: async () => {},
@@ -442,7 +476,7 @@ describe("DiveDaemon", () => {
     };
     let seen = "";
     const daemon = new DiveDaemon({
-      config: defaultConfig(),
+      config: noBarge(),
       paths,
       hex,
       createMicWatcher,
@@ -482,6 +516,76 @@ describe("DiveDaemon", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("barge-in arms Hex and mic while a task runs and cancels on completion", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    const mic = makeControlledWatcher();
+    let resolveRun: ((result: AgentResult) => void) | null = null;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: defaultConfig(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () =>
+        async () =>
+          new Promise<AgentResult>((resolve) => {
+            resolveRun = resolve;
+          }),
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, "listen");
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "working" && hexState.starts === 2 && mic.created() >= 2);
+      resolveRun!({ finalMessage: "All done", steps: 1 });
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "All done");
+      await waitFor(() => hexState.cancels === 1);
+      expect(hexState.cancels).toBe(1);
+      expect(mic.stops()).toBeGreaterThanOrEqual(2);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("barge-in stays off when voice.bargeIn or autoStopOnSilence is false", async () => {
+    const configs = [
+      noBarge(),
+      { ...noBarge(), voice: { ...noBarge().voice, bargeIn: true, autoStopOnSilence: false } },
+    ];
+    for (const config of configs) {
+      const { dir, paths } = makePaths();
+      const { hex, state: hexState } = makeHex();
+      let resolveRun: ((result: AgentResult) => void) | null = null;
+      const daemon = new DiveDaemon({
+        createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+        config,
+        paths,
+        hex,
+        sleep: async () => {},
+        createRunner: () =>
+          async () =>
+            new Promise<AgentResult>((resolve) => {
+              resolveRun = resolve;
+            }),
+      });
+      await daemon.start();
+      try {
+        await sendControlCommand(paths.controlSocket, "listen");
+        await sendControlCommand(paths.controlSocket, "listen");
+        await waitFor(() => daemon.getState().phase === "working");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(hexState.starts).toBe(1);
+        resolveRun!({ finalMessage: "done", steps: 1 });
+        await waitFor(() => daemon.getState().phase === "idle");
+      } finally {
+        await daemon.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
 });
 
 test("notifyPlugin receives state changes", async () => {
@@ -489,7 +593,7 @@ test("notifyPlugin receives state changes", async () => {
   const { hex } = makeHex();
   const seen: string[] = [];
   const daemon = new DiveDaemon({
-    config: defaultConfig(),
+    config: noBarge(),
     paths,
     hex,
     sleep: async () => {},
@@ -513,7 +617,7 @@ test("reloads config before starting a task after provider use", async () => {
   writeFileSync(paths.configPath, JSON.stringify({ provider: "anthropic", model: "claude-test" }));
   let seenConfig: Config | null = null;
   const daemon = new DiveDaemon({
-    config: defaultConfig(),
+    config: noBarge(),
     paths,
     hex,
     sleep: async () => {},
