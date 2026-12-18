@@ -7,6 +7,8 @@
   "bin": { "omarchy-dive": "./bin/omarchy-dive" },
   "scripts": {
     "test": "bun test",
+    "test:engine": "cargo test --manifest-path engine/Cargo.toml",
+    "engine:build": "bash scripts/build-engine.sh",
     "doctor": "bun run src/cli.ts doctor",
     "daemon": "bun run src/cli.ts daemon"
   }
