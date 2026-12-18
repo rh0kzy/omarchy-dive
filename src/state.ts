@@ -39,9 +39,11 @@ export interface DiveState {
 export type StatePatch = Partial<Omit<DiveState, "version" | "updatedAt">>;
 
 export interface ControlRequest {
-  cmd: "listen" | "stop" | "status" | "ask" | "confirm" | "deny";
+  cmd: "listen" | "stop" | "status" | "ask" | "confirm" | "deny" | "quick";
   text?: string;
   id?: string;
+  mode?: "dictate" | "rewrite";
+  raw?: boolean;
 }
 
 export interface ControlResponse {
@@ -120,7 +122,8 @@ export async function startControlServer(
               request.cmd !== "status" &&
               request.cmd !== "ask" &&
               request.cmd !== "confirm" &&
-              request.cmd !== "deny")
+              request.cmd !== "deny" &&
+              request.cmd !== "quick")
           ) {
             response = { ok: false, error: "invalid command" };
           } else {

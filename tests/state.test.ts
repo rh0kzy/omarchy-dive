@@ -45,6 +45,24 @@ describe("state", () => {
     }
   });
 
+  test("control server accepts quick requests", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "opendive-sock-"));
+    const socketPath = join(dir, "control.sock");
+    const server = await startControlServer(socketPath, (request) => ({
+      ok: true,
+      seen: request.cmd,
+      mode: request.mode,
+      raw: request.raw,
+    }));
+    try {
+      const response = await sendControlCommand(socketPath, { cmd: "quick", mode: "dictate", raw: true });
+      expect(response).toMatchObject({ ok: true, seen: "quick", mode: "dictate", raw: true });
+    } finally {
+      await server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("control server surfaces handler errors", async () => {
     const dir = mkdtempSync(join(tmpdir(), "opendive-sock-"));
     const socketPath = join(dir, "control.sock");
