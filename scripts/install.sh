@@ -2,11 +2,12 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+CONFIG_ROOT="${XDG_CONFIG_HOME:-$HOME/.config}"
 BIN_DIR="$HOME/.local/bin"
 UNIT_DIR="$HOME/.config/systemd/user"
 DESKTOP_DIR="$HOME/.local/share/applications"
 ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
-PLUGIN_DIR="$HOME/.config/omarchy/plugins/rh0kzy.dive"
+PLUGIN_DIR="$CONFIG_ROOT/omarchy/plugins/rh0kzy.dive"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/dive"
 
 if ! command -v omarchy >/dev/null 2>&1; then
@@ -14,20 +15,62 @@ if ! command -v omarchy >/dev/null 2>&1; then
   exit 1
 fi
 
-mkdir -p "$BIN_DIR" "$UNIT_DIR" "$DESKTOP_DIR" "$ICON_DIR"
+mkdir -p "$CONFIG_ROOT" "$BIN_DIR" "$UNIT_DIR" "$DESKTOP_DIR" "$ICON_DIR"
 chmod +x "$REPO_DIR/bin/omarchy-dive" "$REPO_DIR/scripts/install.sh" "$REPO_DIR/scripts/uninstall.sh" 2>/dev/null || true
 ln -sf "$REPO_DIR/bin/omarchy-dive" "$BIN_DIR/omarchy-dive"
 rm -f "$BIN_DIR/opendive"
 
 # Migrate the legacy OpenDive config to the Omarchy-style path.
-OLD_CONFIG="$HOME/.config/opendive/config.json"
-NEW_CONFIG="$HOME/.config/omarchy/dive.json"
+OLD_CONFIG="$CONFIG_ROOT/opendive/config.json"
+NEW_CONFIG="$CONFIG_ROOT/omarchy/dive.json"
 if [[ -f $OLD_CONFIG && ! -f $NEW_CONFIG ]]; then
-  mkdir -p "$HOME/.config/omarchy"
+  mkdir -p "$CONFIG_ROOT/omarchy"
   cp -f "$OLD_CONFIG" "$NEW_CONFIG"
   chmod 600 "$NEW_CONFIG" 2>/dev/null || true
   echo "Migrated config: $OLD_CONFIG -> $NEW_CONFIG"
 fi
+
+# Migrate OpenCode MCP command ["opendive","mcp"] to ["omarchy-dive","mcp"].
+migrate_opencode_mcp() {
+  local seen=" " cfg result
+  local candidates=(
+    "$CONFIG_ROOT/opencode/opencode.jsonc"
+    "$CONFIG_ROOT/opencode/opencode.json"
+    "$HOME/.config/opencode/opencode.jsonc"
+    "$HOME/.config/opencode/opencode.json"
+  )
+  for cfg in "${candidates[@]}"; do
+    case "$seen" in *" $cfg "*) continue ;; esac
+    seen="$seen$cfg "
+    [[ -f $cfg ]] || continue
+    grep -q '"opendive"' "$cfg" || continue
+    if ! command -v python3 >/dev/null 2>&1; then
+      echo "Warning: update the opendive MCP command in $cfg to use \"omarchy-dive\" mcp"
+      continue
+    fi
+    result=$(python3 - "$cfg" <<'PY'
+import datetime, re, shutil, sys
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as handle:
+    text = handle.read()
+updated = re.sub(r'(\[\s*)"opendive"(\s*,\s*"mcp"\s*\])', r'\1"omarchy-dive"\2', text)
+if updated != text:
+    shutil.copy2(path, path + ".bak." + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(updated)
+    print("changed")
+else:
+    print("unchanged")
+PY
+)
+    if [[ $result == changed ]]; then
+      echo "Migrated OpenCode MCP command in $cfg to omarchy-dive"
+    else
+      echo "Note: $cfg still mentions opendive; make sure its MCP command uses [\"omarchy-dive\", \"mcp\"]"
+    fi
+  done
+}
+migrate_opencode_mcp
 
 # Remove legacy user services.
 systemctl --user disable --now opendive.service opendive-hud.service >/dev/null 2>&1 || true

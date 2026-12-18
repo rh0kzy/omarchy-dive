@@ -171,3 +171,39 @@ describe("checkProvider", () => {
     expect(result.detail).not.toContain("very-secret-key");
   });
 });
+
+describe("review fixes", () => {
+  test("ollama reads OLLAMA_API_KEY and Omarchy agents file even with empty apiKeyEnv", async () => {
+    const cfg = cfgFor("ollama", "cloud-model");
+    expect(await resolveProviderToken(cfg, { env: { OLLAMA_API_KEY: "ok" }, run: failRun() })).toBe("ok");
+    const fromFile = await resolveProviderToken(cfg, {
+      env: { HOME: "/home/u" },
+      run: failRun(),
+      readFile: (path) => {
+        if (path === "/home/u/.config/omarchy/agents/ollama.json") return JSON.stringify({ apiKey: "file-oll" });
+        throw new Error("ENOENT");
+      },
+    });
+    expect(fromFile).toBe("file-oll");
+    expect(
+      await resolveProviderToken(cfg, { env: {}, run: failRun(), readFile: () => { throw new Error("ENOENT"); } }),
+    ).toBeNull();
+  });
+
+  test("openai-compatible custom apiKeyEnv does not fall back to OPENAI_API_KEY", async () => {
+    const cfg = {
+      ...defaultConfig(),
+      provider: "openai-compatible" as const,
+      apiBaseUrl: "http://127.0.0.1:1234/v1",
+      model: "local",
+      apiKeyEnv: "LOCAL_KEY",
+    };
+    await expect(
+      resolveProviderToken(cfg, {
+        env: { OPENAI_API_KEY: "openai-secret" },
+        run: failRun(),
+        readFile: () => { throw new Error("ENOENT"); },
+      }),
+    ).rejects.toBeInstanceOf(ProviderAuthError);
+  });
+});

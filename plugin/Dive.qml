@@ -231,11 +231,36 @@ Item {
     target: root.shell
     ignoreUnknownSignals: true
     function onSessionLockedChanged() {
-      if (root.shell && root.shell.sessionLocked) {
+      if (root.shell && root.shell.sessionLocked && root.active) {
         root.close()
         Quickshell.execDetached(["omarchy-dive", "stop"])
       }
     }
+  }
+
+  // Third-party panel plugins do not receive the shell's sessionLocked
+  // binding, so probe the lock plugin's IPC while the HUD is active.
+  Process {
+    id: lockProbe
+    running: false
+    command: ["omarchy-shell", "lock", "isLocked"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        if (text.trim() === "true" && root.active) {
+          root.close()
+          Quickshell.execDetached(["omarchy-dive", "stop"])
+        }
+      }
+    }
+  }
+
+  Timer {
+    id: lockTimer
+    interval: 1000
+    repeat: true
+    running: root.active
+    onTriggered: if (!lockProbe.running) lockProbe.running = true
   }
 
   ShellIpc {

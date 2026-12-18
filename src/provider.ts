@@ -54,7 +54,7 @@ export const PROVIDER_PRESETS: Record<ProviderName, ProviderPreset> = {
   mistral: preset("mistral", {}),
   xai: preset("xai", {}),
   groq: preset("groq", {}),
-  ollama: preset("ollama", { keyOptional: true }),
+  ollama: preset("ollama", { envVars: ["OLLAMA_API_KEY"], keyOptional: true }),
   "openai-compatible": preset("openai-compatible", {}),
 };
 
@@ -179,16 +179,15 @@ export async function inspectProviderCredentials(
     const value = envLookup(env, config.apiKeyEnv);
     if (value) return { token: value, source: "config-env", sourceDetail: "env:" + config.apiKeyEnv, required };
   }
-  for (const name of currentPreset.envVars) {
-    if (name === config.apiKeyEnv) continue;
-    const value = envLookup(env, name);
-    if (value) return { token: value, source: "env", sourceDetail: "env:" + name, required };
+  if (config.provider !== "openai-compatible") {
+    for (const name of currentPreset.envVars) {
+      if (name === config.apiKeyEnv) continue;
+      const value = envLookup(env, name);
+      if (value) return { token: value, source: "env", sourceDetail: "env:" + name, required };
+    }
   }
 
-  const useOmarchyStores =
-    config.provider !== "openai-compatible" && config.provider !== "ollama" && config.provider !== "opencode";
-
-  if (useOmarchyStores && currentPreset.keyring) {
+  if (currentPreset.keyring) {
     const token = await keyringToken(config.provider, run);
     if (token) {
       return {
@@ -200,16 +199,14 @@ export async function inspectProviderCredentials(
     }
   }
 
-  if (useOmarchyStores) {
-    const apiKey = readAgentFileApiKey(env, config.provider, readFile);
-    if (apiKey) {
-      return {
-        token: apiKey,
-        source: "omarchy-agent",
-        sourceDetail: "omarchy/agents/" + config.provider + ".json",
-        required,
-      };
-    }
+  const apiKey = readAgentFileApiKey(env, config.provider, readFile);
+  if (apiKey) {
+    return {
+      token: apiKey,
+      source: "omarchy-agent",
+      sourceDetail: "omarchy/agents/" + config.provider + ".json",
+      required,
+    };
   }
 
   if (config.provider !== "openai-compatible" && config.provider !== "ollama") {

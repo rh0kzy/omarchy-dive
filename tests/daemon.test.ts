@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defaultConfig } from "../src/config";
+import { defaultConfig, type Config } from "../src/config";
 import { OpenDiveDaemon } from "../src/daemon";
 import type { AgentHooks, AgentResult } from "../src/agent";
 import type { HexStopResult } from "../src/hex";
@@ -472,6 +472,34 @@ test("notifyPlugin receives state changes", async () => {
   try {
     await sendControlCommand(paths.controlSocket, "listen");
     expect(seen).toContain("listening");
+  } finally {
+    await daemon.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("reloads config before starting a task after provider use", async () => {
+  const { dir, paths } = makePaths();
+  const { hex } = makeHex();
+  writeFileSync(paths.configPath, JSON.stringify({ provider: "anthropic", model: "claude-test" }));
+  let seenConfig: Config | null = null;
+  const daemon = new OpenDiveDaemon({
+    config: defaultConfig(),
+    paths,
+    hex,
+    sleep: async () => {},
+    createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    createRunner: (config) => async () => {
+      seenConfig = config;
+      return { finalMessage: "ok", steps: 1 };
+    },
+  });
+  await daemon.start();
+  try {
+    await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "hello" });
+    await waitFor(() => daemon.getState().phase === "idle" && seenConfig !== null);
+    expect(seenConfig?.provider).toBe("anthropic");
+    expect(seenConfig?.model).toBe("claude-test");
   } finally {
     await daemon.close();
     rmSync(dir, { recursive: true, force: true });

@@ -108,3 +108,13 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
 - Doctor checks (unit-tested with stubs): Omarchy >= 4.6 required, `omarchy-shell shell ping` warn-only, `omarchy default dictation` hex check warn-only, `rh0kzy.dive` plugin enabled required, provider check through `checkProvider`.
 - Installer sandbox test (fake HOME + stub `omarchy`/`systemctl`/`omarchy-shell`/`omarchy-dock`): migrated `~/.config/opendive/config.json` → `~/.config/omarchy/dive.json`, removed legacy `opendive.service` unit, linked `~/.local/bin/omarchy-dive`, wrote new desktop entry/unit, copied `manifest.json` + `plugin/` into `~/.config/omarchy/plugins/rh0kzy.dive/`; `bash -n` clean.
 - **Still pending live verification on the real session (needs Aymen's go-ahead):** run `bash scripts/install.sh`, confirm `omarchy plugin list --json` shows `rh0kzy.dive` enabled, HUD appears in running omarchy-shell (restart shell if needed), Stop/Allow/Deny click dispatch, `omarchy-dive doctor` green, and a real provider switch/vision call.
+
+## Final review fixes (2026-12-18)
+
+- Review findings addressed (TDD, branch `feat/omarchy-dive`):
+  - Ollama credential discovery fixed: `OLLAMA_API_KEY` env and `~/.config/omarchy/agents/ollama.json` now resolve even with default `apiKeyEnv: ""`; agent-file lookup now runs for all providers. Test: `tests/provider.test.ts` "ollama reads OLLAMA_API_KEY and Omarchy agents file".
+  - `openai-compatible` with a custom `apiKeyEnv` no longer falls back to `OPENAI_API_KEY` (prevents sending an unrelated OpenAI key to a local/custom endpoint). Test: "openai-compatible custom apiKeyEnv does not fall back to OPENAI_API_KEY".
+  - Running daemon now reloads `~/.config/omarchy/dive.json` before risk checks/task start, so `omarchy-dive provider use ...` takes effect on the next task without restart. Test: `tests/daemon.test.ts` "reloads config before starting a task after provider use".
+  - Third-party panel plugins do not receive `shell.sessionLocked`; the HUD now probes `omarchy-shell lock isLocked` once per second only while active and closes + runs `omarchy-dive stop` when locked (keeps the `shell.sessionLocked` connection for hosts that provide it).
+  - Installer now honors `XDG_CONFIG_HOME` for legacy/new config and plugin paths and migrates OpenCode MCP command `["opendive", "mcp"]` → `["omarchy-dive", "mcp"]` with a timestamped backup. Automated test: `tests/installer.test.ts` (install migration + uninstall removal, stub PATH).
+- Verification: `bun test` **114 pass, 0 fail** (20 files); `omarchy plugin validate .` exit 0; `bash -n scripts/install.sh scripts/uninstall.sh` clean. Live install/HUD/provider-call verification still pending user approval.

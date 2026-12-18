@@ -34,7 +34,7 @@ omarchy-dive doctor
 
 The installer (Omarchy-only):
 - verifies `omarchy` is present, validates the plugin, and links `~/.local/bin/omarchy-dive`;
-- migrates `~/.config/opendive/config.json` to `~/.config/omarchy/dive.json` if the new file does not exist, and removes legacy `opendive` user units;
+- migrates `~/.config/opendive/config.json` to `~/.config/omarchy/dive.json` if the new file does not exist, removes legacy `opendive` user units, and rewrites an OpenCode MCP command `["opendive", "mcp"]` to `["omarchy-dive", "mcp"]` (with a timestamped backup; honors `XDG_CONFIG_HOME`);
 - installs the plugin into `~/.config/omarchy/plugins/rh0kzy.dive/`, runs `omarchy-shell shell rescanPlugins`, and enables it with `omarchy plugin enable rh0kzy.dive` (if the HUD does not appear, run `omarchy restart shell`);
 - enables the user `ydotool.service` and installs/starts the user unit `omarchy-dive.service` (daemon);
 - installs an `omarchy-dive.desktop` launcher + orb icon and pins `omarchy-dive` to the Omarchy dock (`omarchy-dock pin omarchy-dive`); clicking the dock icon runs `omarchy-dive listen`;
@@ -73,6 +73,8 @@ omarchy-dive provider use anthropic claude-sonnet-4-5
 omarchy-dive provider use openrouter "anthropic/claude-sonnet-4.5"
 omarchy-dive provider test          # checks credentials and GET /models without inference
 ```
+
+`provider use` writes the config atomically and the running daemon reloads it at the next task, so no restart is needed.
 
 Credential lookup order for a configured provider:
 

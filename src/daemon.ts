@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { Agent, AgentHooks, AgentResult } from "./agent";
 import { Actuator } from "./actuator";
 import { Config, getPaths, loadConfig, OpenDivePaths } from "./config";
@@ -32,6 +32,7 @@ export interface DaemonOptions {
   sleep?: (ms: number) => Promise<void>;
   writeStateFn?: typeof writeState;
   notifyPlugin?: (state: OpenDiveState) => void;
+  reloadConfig?: () => Config;
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -58,6 +59,7 @@ export class OpenDiveDaemon {
   private sleep: (ms: number) => Promise<void>;
   private writeStateFn: typeof writeState;
   private notifyPlugin: (state: OpenDiveState) => void;
+  private reloadConfigFn: () => Config;
   private server: ControlServer | null = null;
   private state: OpenDiveState;
   private listening = false;
@@ -76,6 +78,19 @@ export class OpenDiveDaemon {
     this.sleep = options.sleep ?? defaultSleep;
     this.writeStateFn = options.writeStateFn ?? writeState;
     this.notifyPlugin = options.notifyPlugin ?? (() => {});
+    this.reloadConfigFn =
+      options.reloadConfig ??
+      (() => {
+        if (!existsSync(this.paths.configPath)) return this.config;
+        try {
+          return loadConfig({ ...this.env, OMARCHY_DIVE_CONFIG: this.paths.configPath });
+        } catch (error) {
+          console.error(
+            "omarchy-dive: failed to reload config: " + (error instanceof Error ? error.message : String(error)),
+          );
+          return this.config;
+        }
+      });
     this.state = makeState("idle");
   }
 
@@ -260,7 +275,12 @@ export class OpenDiveDaemon {
     });
   }
 
+  private refreshConfig(): void {
+    this.config = this.reloadConfigFn();
+  }
+
   private requestTask(transcript: string): "started" | "confirming" {
+    this.refreshConfig();
     this.pendingTask = null;
     if (this.config.safety.requireConfirmation) {
       const risks = detectRiskKeywords(transcript, this.config.safety.riskyKeywords);
@@ -294,6 +314,7 @@ export class OpenDiveDaemon {
   }
 
   private startTask(transcript: string): void {
+    this.refreshConfig();
     const mySeq = ++this.seq;
     const controller = new AbortController();
     this.taskAbort = controller;
