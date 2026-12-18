@@ -13,15 +13,33 @@ path = "src/lib.rs"
 name = "omarchy-dive-voice"
 path = "src/main.rs"
 
+[features]
+default = ["vulkan"]
+vulkan = ["transcribe-cpp/vulkan"]
+
 [dependencies]
+color-eyre = "0.6.5"
+cpal = "0.18.2"
 ferrous-opencc = "0.4.0"
 flate2 = "1.1.11"
 fs2 = "0.4.3"
+hound = "3.5.1"
+opuscule = "0.2.2"
+rubato = "5.0.1"
 regex = "1.13.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+symphonia = { version = "0.5.5", default-features = false, features = ["wav", "aiff", "caf", "mp3", "flac", "ogg", "vorbis", "mkv", "isomp4", "aac", "alac", "pcm"] }
 thiserror = "2.0.21"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+transcribe-cpp = { version = "=0.6.0", default-features = false }
 unicode-normalization = "0.1.25"
 ureq = { version = "3.5.1", default-features = false, features = ["native-tls"] }
 url = "2.5.9"
+
+[patch.crates-io]
+transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
+transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
+transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
