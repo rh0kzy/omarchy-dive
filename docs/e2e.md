@@ -117,4 +117,22 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
   - Running daemon now reloads `~/.config/omarchy/dive.json` before risk checks/task start, so `omarchy-dive provider use ...` takes effect on the next task without restart. Test: `tests/daemon.test.ts` "reloads config before starting a task after provider use".
   - Third-party panel plugins do not receive `shell.sessionLocked`; the HUD now probes `omarchy-shell lock isLocked` once per second only while active and closes + runs `omarchy-dive stop` when locked (keeps the `shell.sessionLocked` connection for hosts that provide it).
   - Installer now honors `XDG_CONFIG_HOME` for legacy/new config and plugin paths and migrates OpenCode MCP command `["opendive", "mcp"]` → `["omarchy-dive", "mcp"]` with a timestamped backup. Automated test: `tests/installer.test.ts` (install migration + uninstall removal, stub PATH).
-- Verification: `bun test` **114 pass, 0 fail** (20 files); `omarchy plugin validate .` exit 0; `bash -n scripts/install.sh scripts/uninstall.sh` clean. Live install/HUD/provider-call verification still pending user approval.
+- Verification: `bun test` **114 pass, 0 fail** (20 files); `omarchy plugin validate .` exit 0; `bash -n scripts/install.sh scripts/uninstall.sh` clean.
+
+## Live verification on Omarchy 4.6 (2026-12-18, user-approved)
+
+- `bash scripts/install.sh` succeeded: migrated/backed up the OpenCode MCP command to `"omarchy-dive"` in `~/.config/opencode/opencode.jsonc`, enabled plugin `rh0kzy.dive`, replaced `opendive.service`/`opendive-hud.service` with `omarchy-dive.service`, pinned `omarchy-dive` in the dock (`omarchy-dock pinned` shows it; old `opendive` gone), disabled old units, `desktop-file-validate` ok.
+- `systemctl --user is-active omarchy-dive.service` → active; log: `omarchy-dive daemon listening on /run/user/1000/omarchy-dive/control.sock`. `~/config/opendive` legacy files absent here (fresh install had no old config).
+- `omarchy plugin list --json` → `{id: "rh0kzy.dive", name: "Omarchy Dive", kinds: ["panel"], enabled: true, firstParty: false}`; `~/.config/omarchy/shell.json` `plugins: [{"id":"rh0kzy.dive"}]`; plugin mounted via rescan without restarting the shell (`DEBUG qml: Local plugin changed: rh0kzy.dive`).
+- `omarchy-dive doctor` → all checks ok: Omarchy 4.6.0, shell IPC ok, dictation backend=hex, Hex 3.9.0 ready, provider opencode deepseek-v4.1-flash, grim, Hyprland 1 monitor, ydotool, clipboard, parec, plugin `rh0kzy.dive enabled`, paths `/run/user/1000/omarchy-dive/{state.json,control.sock}`.
+- Live HUD render (screenshots inspected, `/tmp/omarchy-dive-hud-listen-crop.png`, `/tmp/omarchy-dive-hud-confirm-crop.png`, `/tmp/omarchy-dive-hud-annot-crop.png`):
+  - listening: orb + theme-colored pill "Listening" + stop button, top center.
+  - confirming: pill "Allow? send email to test@example.com" with Allow / Deny / Stop buttons.
+  - annotations: circle + arrow rendered in theme accent (`#7d82d9`).
+  - `ShellIpc` target `dive` answered `ok` for `update`; `omarchy-shell -q dive close` hides it.
+- Live Stop button click (Hyprland cursor move to logical 987,110 + `ydotool click 0xC0`): daemon state went to `{"phase":"idle","message":"Stopped."}` at 15:20:25, confirming button → `omarchy-dive stop` → daemon → `omarchy-shell -q dive refresh` → HUD path.
+- Live daemon→HUD path: `omarchy-dive listen` → state `listening` (`message: "Listening..."`), screenshot shows "Listening"; `omarchy-dive stop` → `idle` with message `"Stopped."`; Hex capture recording `"none"` after stop.
+- Lock probe: `omarchy-shell lock isLocked` returns `false`/rc 0 while unlocked; the probe runs only while the HUD is active. Actual lock-screen trigger not exercised to avoid interrupting the session (same behavior is unit-less QML; verified command output and no QML errors when the probe ran during active fixtures).
+- Provider CLI live: `omarchy-dive provider test` → `ok provider provider=opencode, model=deepseek-v4.1-flash (...)`; `OMARCHY_DIVE_CONFIG=/tmp/... omarchy-dive provider use anthropic claude-test` wrote config with provider/model and omitted `apiBaseUrl`/`apiKeyEnv` (defaults resolve to Anthropic). Real inference calls with other providers were not run (no keys supplied).
+- MCP smoke: `omarchy-dive mcp` initialize → `serverInfo.name: "omarchy-dive"`, tools/list → 9 tools, exactly JSON lines on stdout.
+- Known harmless warning: `omarchy-shell` logs `Binding loop detected for property "scaleReady"` from Omarchy's own `OverlayWindow.qml:66` when our overlays open; the same warning occurs for Omarchy's built-in `Menu.qml` OverlayWindow (journal 13:55), so it is not introduced by the plugin. No plugin-specific QML errors/TypeErrors were logged.
