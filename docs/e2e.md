@@ -144,3 +144,7 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
   - `plugin/assets/omarchy-dive.svg` is the transparent `#9ECE6A` fallback when the theme icon pipeline is unavailable.
   - `plugin/Dive.qml` now draws the pixel-block D as a QML `Shape`/`PathSvg` filled by a watched parse of `~/.local/state/omarchy/current/theme/colors.toml` `green` (fallback `#9ECE6A`), so the HUD follows theme changes live without an image asset.
 - Tests: `bun test` 114 pass (installer test asserts template tokens, no `<rect>` background, uninstall cleanup); `omarchy plugin validate .` ok. Live: ran `scripts/install.sh`, generated themed icon confirmed (`fill="#92a593"`, 0 `<rect>`), `omarchy restart shell` (user-approved) loaded the new QML, HUD screenshot verified transparent sage-green D above the pill; no `Cannot open`/QML errors.
+
+## Smaller themed D mark (2026-12-18)
+
+- Scaled the pixel-block D path to 80% around center (integer pixel coordinates preserved) in `plugin/assets/omarchy-dive.svg`, `plugin/assets/omarchy-dive.svg.tpl`, and the HUD `markPath` in `plugin/Dive.qml`. Icon template re-rendered by `omarchy-theme-set-icons` (`fill="#92a593"`, smaller glyph); shell restarted (user-approved) and HUD screenshot verified smaller transparent green D above the pill; `bun test` 114 pass, plugin validates.
