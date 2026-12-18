@@ -15,6 +15,7 @@ const HELP = [
   "  stop              Stop the current task / cancel listening",
   "  status [--json]   Show daemon state",
   "  doctor [--json]   Check required tools and configuration",
+  "  mcp               Run the MCP server on stdio (for OpenCode and other MCP clients)",
   "  help              Show this help",
   "",
 ].join("\n");
@@ -93,6 +94,11 @@ async function main(argv: string[]): Promise<number> {
         console.error("Could not reach OpenDive daemon: " + (error instanceof Error ? error.message : String(error)));
         return 1;
       }
+    }
+    if (command === "mcp") {
+      const { runMcpServer } = await import("./mcp");
+      await runMcpServer();
+      return 0;
     }
     if (command === "daemon") {
       const { runDaemon } = await import("./daemon");
