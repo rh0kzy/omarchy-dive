@@ -206,10 +206,34 @@ export class DiveDaemon {
       this.transcribeListening();
     };
     try {
-      watcher.start(onSilence);
+      watcher.start(
+        onSilence,
+        () => {
+          if (this.voiceWatcher !== watcher || !this.bargeArmed) return;
+          this.interruptForVoice();
+        },
+      );
     } catch {
       if (this.voiceWatcher === watcher) this.voiceWatcher = null;
     }
+  }
+
+  private interruptForVoice(): void {
+    this.seq += 1;
+    const controller = this.taskAbort;
+    this.taskAbort = null;
+    this.bargeArmed = false;
+    if (controller) controller.abort();
+    this.listening = true;
+    this.setState({
+      phase: "listening",
+      transcript: undefined,
+      message: "Listening...",
+      action: undefined,
+      error: undefined,
+      annotations: [],
+      hideHud: false,
+    });
   }
 
   private disarmBargeIn(): void {

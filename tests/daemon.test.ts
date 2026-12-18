@@ -586,6 +586,93 @@ describe("DiveDaemon", () => {
       }
     }
   });
+  test("speaking during a task aborts it immediately and starts the next task from silence", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    hexState.next = { status: "ok", transcript: "first task" };
+    const mic = makeControlledWatcher();
+    const transcripts: string[] = [];
+    let signal1: AbortSignal | null = null;
+    let resolveSecond: ((result: AgentResult) => void) | null = null;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: defaultConfig(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () =>
+        async (transcript: string, signal: AbortSignal) => {
+          transcripts.push(transcript);
+          if (transcript === "first task") {
+            signal1 = signal;
+            return new Promise<AgentResult>((_resolve, reject) => {
+              signal.addEventListener("abort", () => {
+                const error = new Error("Aborted");
+                error.name = "AbortError";
+                reject(error);
+              });
+            });
+          }
+          return new Promise<AgentResult>((resolve) => {
+            resolveSecond = resolve;
+          });
+        },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, "listen");
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "working" && hexState.starts === 2 && mic.hasSpeech());
+      mic.speech();
+      expect(signal1!.aborted).toBe(true);
+      expect(daemon.getState().phase).toBe("listening");
+      expect(daemon.getState().message).toBe("Listening...");
+      expect(hexState.stops).toBe(1);
+      hexState.next = { status: "ok", transcript: "second task" };
+      mic.silence();
+      await waitFor(() => transcripts.includes("second task") && resolveSecond !== null);
+      resolveSecond!({ finalMessage: "second done", steps: 1 });
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "second done");
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("late result from an interrupted task does not overwrite newer state", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    hexState.next = { status: "ok", transcript: "first task" };
+    const mic = makeControlledWatcher();
+    let resolveFirst: ((result: AgentResult) => void) | null = null;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: defaultConfig(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () =>
+        async () =>
+          new Promise<AgentResult>((resolve) => {
+            resolveFirst = resolve;
+          }),
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, "listen");
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "working" && hexState.starts === 2 && mic.hasSpeech());
+      mic.speech();
+      expect(daemon.getState().phase).toBe("listening");
+      resolveFirst!({ finalMessage: "stale", steps: 1 });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(daemon.getState().phase).toBe("listening");
+      expect(daemon.getState().message).toBe("Listening...");
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 test("notifyPlugin receives state changes", async () => {
