@@ -192,14 +192,25 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
     false,
   );
 
-  const qs = which("qs");
-  const themePath = (env.HOME ?? "") + "/.local/state/omarchy/current/theme/colors.toml";
-  const themeExists = fileExists(themePath);
-  add(
-    "hud",
-    Boolean(qs) && themeExists,
-    "qs=" + (qs ? "yes" : "no") + ", theme colors=" + (themeExists ? "yes" : "no"),
-  );
+  const pluginList = await run("omarchy", ["plugin", "list", "--json"], { timeoutMs: 5000 });
+  let pluginOk = false;
+  let pluginDetail = "";
+  if (pluginList.code === 0 && !pluginList.timedOut) {
+    try {
+      const parsed = JSON.parse(pluginList.stdout) as unknown;
+      const entries = Array.isArray(parsed) ? (parsed as Array<{ id?: string; enabled?: boolean }>) : [];
+      const entry = entries.find((item) => item?.id === "rh0kzy.dive");
+      pluginOk = entry?.enabled === true;
+      pluginDetail = pluginOk
+        ? "rh0kzy.dive enabled"
+        : "rh0kzy.dive not installed or not enabled (run: bash scripts/install.sh)";
+    } catch (error) {
+      pluginDetail = "Could not parse omarchy plugin list: " + (error instanceof Error ? error.message : String(error));
+    }
+  } else {
+    pluginDetail = "omarchy plugin list failed: " + (pluginList.stderr.trim() || pluginList.error || "timeout");
+  }
+  add("plugin", pluginOk, pluginDetail);
 
   add(
     "config",

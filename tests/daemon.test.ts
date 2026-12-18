@@ -454,3 +454,26 @@ describe("OpenDiveDaemon", () => {
     }
   });
 });
+
+test("notifyPlugin receives state changes", async () => {
+  const { dir, paths } = makePaths();
+  const { hex } = makeHex();
+  const seen: string[] = [];
+  const daemon = new OpenDiveDaemon({
+    config: defaultConfig(),
+    paths,
+    hex,
+    sleep: async () => {},
+    createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    notifyPlugin: (state) => seen.push(state.phase),
+    createRunner: () => async () => ({ finalMessage: "ok", steps: 1 }),
+  });
+  await daemon.start();
+  try {
+    await sendControlCommand(paths.controlSocket, "listen");
+    expect(seen).toContain("listening");
+  } finally {
+    await daemon.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

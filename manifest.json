@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "rh0kzy.dive",
+  "name": "Omarchy Dive",
+  "version": "0.2.0",
+  "author": "Aymen Belkadi",
+  "license": "MIT",
+  "description": "Voice-first computer-use assistant for Omarchy using your own AI provider",
+  "kinds": ["panel"],
+  "keepLoaded": true,
+  "entryPoints": {
+    "panel": "plugin/Dive.qml"
+  }
+}

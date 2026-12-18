@@ -24,6 +24,20 @@ function stubRun(overrides: Record<string, Partial<ExecResult>> = {}): RunComman
     "omarchy version": { stdout: "4.6.0.r9510.g94e09f0-1\n" },
     "omarchy-shell shell ping": { stdout: "pong\n" },
     "omarchy default dictation": { stdout: "hex\n" },
+    "omarchy plugin list --json": {
+      stdout: JSON.stringify([
+        {
+          id: "rh0kzy.dive",
+          name: "Omarchy Dive",
+          kinds: ["panel"],
+          enabled: true,
+          active: true,
+          canDisable: true,
+          firstParty: false,
+          clonedFrom: "",
+        },
+      ]),
+    },
     ...overrides,
   };
   return async (cmd, args) => {
@@ -86,5 +100,22 @@ describe("doctor Omarchy checks", () => {
     expect(shell).toBeDefined();
     expect(shell?.ok).toBe(false);
     expect(shell?.required).toBe(false);
+  });
+
+  test("reports plugin enabled", async () => {
+    const checks = await runDoctor(doctorEnv());
+    const plugin = checks.find((c) => c.name === "plugin");
+    expect(plugin).toBeDefined();
+    expect(plugin?.ok).toBe(true);
+    expect(plugin?.required).toBe(true);
+    expect(plugin?.detail).toContain("rh0kzy.dive");
+  });
+
+  test("reports plugin missing or disabled", async () => {
+    const checks = await runDoctor(doctorEnv({ "omarchy plugin list --json": { code: 0, stdout: "[]" } }));
+    const plugin = checks.find((c) => c.name === "plugin");
+    expect(plugin).toBeDefined();
+    expect(plugin?.ok).toBe(false);
+    expect(plugin?.detail).toContain("scripts/install.sh");
   });
 });

@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync } from "node:fs";
 import { Agent, AgentHooks, AgentResult } from "./agent";
 import { Actuator } from "./actuator";
@@ -30,6 +31,7 @@ export interface DaemonOptions {
   createMicWatcher?: (config: Config) => MicWatcher;
   sleep?: (ms: number) => Promise<void>;
   writeStateFn?: typeof writeState;
+  notifyPlugin?: (state: OpenDiveState) => void;
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -55,6 +57,7 @@ export class OpenDiveDaemon {
   private voiceWatcher: MicWatcher | null = null;
   private sleep: (ms: number) => Promise<void>;
   private writeStateFn: typeof writeState;
+  private notifyPlugin: (state: OpenDiveState) => void;
   private server: ControlServer | null = null;
   private state: OpenDiveState;
   private listening = false;
@@ -72,6 +75,7 @@ export class OpenDiveDaemon {
     this.createMicWatcher = options.createMicWatcher ?? ((cfg) => new ParecMicWatcher(cfg.voice));
     this.sleep = options.sleep ?? defaultSleep;
     this.writeStateFn = options.writeStateFn ?? writeState;
+    this.notifyPlugin = options.notifyPlugin ?? (() => {});
     this.state = makeState("idle");
   }
 
@@ -108,6 +112,7 @@ export class OpenDiveDaemon {
   private writeState(): void {
     try {
       this.writeStateFn(this.paths.statePath, this.state);
+      this.notifyPlugin(this.state);
     } catch (error) {
       console.error("omarchy-dive: failed to write state: " + (error instanceof Error ? error.message : String(error)));
     }
@@ -492,9 +497,19 @@ export class OpenDiveDaemon {
   }
 }
 
+function notifyShellState(_state: OpenDiveState): void {
+  try {
+    const child = spawn("omarchy-shell", ["-q", "dive", "refresh"], { stdio: "ignore", detached: true });
+    child.on("error", () => {});
+    child.unref();
+  } catch {
+    // best-effort HUD refresh; the plugin also watches the state file
+  }
+}
+
 export async function runDaemon(options: Partial<DaemonOptions> = {}): Promise<OpenDiveDaemon> {
   const config = options.config ?? loadConfig(options.env ?? process.env);
-  const daemon = new OpenDiveDaemon({ ...options, config });
+  const daemon = new OpenDiveDaemon({ notifyPlugin: notifyShellState, ...options, config });
   await daemon.start();
   console.log("omarchy-dive daemon listening on " + daemon.paths.controlSocket);
   await new Promise<void>((resolve) => {
