@@ -63,7 +63,7 @@
 
 | Area | What you get |
 |---|---|
-| **Voice** | Hex dictation (`hex dictation start` / `stop --print`), local transcription, `parec` RMS silence detector with adaptive noise floor, auto-stop after `voice.silenceMs` (default 1400 ms) only after speech was detected. |
+| **Voice** | Hex dictation (`hex dictation start` / `stop --print`), local transcription, `parec` RMS silence detector with adaptive noise floor, auto-stop after `voice.silenceMs` (default 1400 ms) only after speech was detected. Voice barge-in: speaking while a task runs aborts it on the spot and starts listening for a new instruction (spoken stop phrases cancel). |
 | **Branding** | Tall pixel D on Omarchy's 15-unit wordmark grid (11×16 cells, 3-unit strokes, stepped right corners), five-band accent shading from Omarchy's `Logo.qml`, animated diagonal sheen while active, and a `{{ icon_main }}` → `{{ icon_main_end }}` icon template for dock/app theming. |
 | **Screen** | `grim` capture of the focused monitor (or pinned `capture.monitor`), optional `capture.mode: "window"` focused-window capture, screenshot pixel → Hyprland logical coordinate mapping for fractional scaling. |
 | **Tools** | `click`, `move_mouse`, `type_text`, `press_key`, `scroll`, `drag`, `open_app`, `annotate` (circle / arrow / text), `clear_annotations`, `wait`, `finish` (plus `request_approval` only when the safety gate is opted in). Up to 30 steps per task. |
@@ -172,6 +172,7 @@ omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable
 | **Start listening** | Press **Super+Alt+Space**, click the dock/launcher icon, or run `omarchy-dive listen`. |
 | **Stop speaking → run task** | Just pause ~1.4 s after speech: auto-stop transcribes and starts the task. Or press **Super+Alt+Space** / click the dock logo again / run `omarchy-dive listen` to stop and submit immediately. |
 | **Cancel / discard** | Press **Super+Alt+X**, click the HUD Stop button, or run `omarchy-dive stop`. |
+| **Interrupt by voice (barge-in)** | Start speaking while the HUD shows a task running: the task aborts on the spot and the HUD switches to Listening; pause to submit the new instruction, or say **stop** / **cancel** / **never mind** to cancel. Requires `voice.bargeIn: true` (default) and `voice.autoStopOnSilence: true`. |
 | **Typed request** | `omarchy-dive ask "open the calculator"` — runs the same agent loop without voice. |
 | **Status / health** | `omarchy-dive status --json` · `omarchy-dive doctor` |
 | **Provider management** | `omarchy-dive provider list [--json]` · `provider use <provider> [model]` · `provider test` |
@@ -238,6 +239,7 @@ Config path: `~/.config/omarchy/dive.json` (override with `OMARCHY_DIVE_CONFIG`)
   "safety": { "requireConfirmation": false },
   "voice": {
     "autoStopOnSilence": true,
+    "bargeIn": true,
     "silenceMs": 1400,
     "speechRmsThreshold": 700,
     "silenceRmsThreshold": 450
@@ -249,6 +251,7 @@ Config path: `~/.config/omarchy/dive.json` (override with `OMARCHY_DIVE_CONFIG`)
 - `capture.mode`: `"monitor"` (default) or `"window"` (focused window only); pin a monitor with `"capture": { "monitor": "HDMI-A-1" }`.
 - `safety.requireConfirmation`: **default `false` (full access, no Allow/Deny)**. Set `true` to opt into the task keyword gate + `request_approval` tool + HUD Allow/Deny. `safety.riskyKeywords` overrides the keyword list when that gate is enabled.
 - `voice.autoStopOnSilence`: default `true`; `silenceMs` how long silence must last after speech before auto-submitting; raise `speechRmsThreshold` / `silenceRmsThreshold` for noisy rooms. Set `autoStopOnSilence: false` to require an explicit toggle every time.
+- `voice.bargeIn`: default `true`; while a task runs Hex and the VAD watcher stay armed so starting to speak aborts the running task immediately and dictates a new instruction ("stop"/"cancel"/"never mind" cancel it without calling the model). Requires `voice.autoStopOnSilence: true`. Set `false` in noisy rooms where background speech false-triggers.
 
 Local OpenAI-compatible / LM Studio / vLLM example:
 
@@ -295,6 +298,7 @@ Tools exposed: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `s
 - **Single monitor capture:** focused monitor by default or one pinned `capture.monitor`; mixed-DPI multi-monitor layouts are not comprehensively tested. Optional window-only capture covers the focused window.
 - **Stepwise screenshots, not video:** non-streaming chat completions with one fresh screenshot per step (not Skydive-style continuous video/audio streaming).
 - **Mic tuning:** voice auto-stop uses `parec` RMS thresholds tuned on a local USB mic; adjust thresholds if your mic is unusually quiet/hot.
+- **Barge-in latency:** partial speech is not streamed — speaking aborts the running task immediately, but the new instruction starts only after you pause (`voice.silenceMs`). Raise `voice.speechRmsThreshold` or set `voice.bargeIn: false` if background audio false-triggers.
 - **English HUD strings:** `plugin/i18n/en.json` currently ships English only; Omarchy’s 49 other locales fall back to English.
 - **Third-party identity:** plugin id `rh0kzy.dive`; upstream first-party `omarchy.dive` / `omarchy dive` packaging is pending maintainer acceptance. This repository is currently private.
 - **No permission gate by default:** see [Full access, privacy & safety](#full-access-privacy--safety); Stop is the emergency cancel, and the optional opt-in gate is policy-level only.
