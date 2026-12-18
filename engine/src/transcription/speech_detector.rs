@@ -52,9 +52,20 @@ pub fn configure(paths: &EnginePaths) {
 }
 
 pub fn configure_models_dir(dir: PathBuf) {
-    let mut slot = MODELS_DIR.lock().unwrap_or_else(|error| error.into_inner());
-    if slot.as_ref() != Some(&dir) {
-        *slot = Some(dir);
+    // Never hold MODELS_DIR while locking STATE: detection holds STATE and
+    // reads MODELS_DIR through installed()/path(), so nested locking would
+    // invert the order and deadlock.
+    let changed = {
+        let mut slot = MODELS_DIR.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.as_ref() != Some(&dir) {
+            *slot = Some(dir);
+            true
+        } else {
+            false
+        }
+    };
+    if changed {
+        DOWNLOAD_STARTED.store(false, std::sync::atomic::Ordering::Relaxed);
         let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
         *state = State::Unloaded;
     }
@@ -371,7 +382,7 @@ fn start_download_once() {
     if DOWNLOAD_STARTED.swap(true, Ordering::Relaxed) {
         return;
     }
-    let _ = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("omarchy-dive-speech-detector-download".into())
         .spawn(|| {
             let Some(dir) = models_dir() else {
@@ -384,6 +395,10 @@ fn start_download_once() {
                 DOWNLOAD_STARTED.store(false, Ordering::Relaxed);
             }
         });
+    if let Err(error) = spawned {
+        DOWNLOAD_STARTED.store(false, Ordering::Relaxed);
+        tracing::warn!(%error, "could not start the speech detector download thread");
+    }
 }
 
 /// Loads the detector on the CPU: it loads in tens of milliseconds there,
@@ -545,9 +560,16 @@ impl Drop for BoundsOverrideGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    static CONFIG_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn the_pinned_artifact_path_and_installed_check() {
+        let _test_lock = CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let dir =
             std::env::temp_dir().join(format!("omarchy-dive-vad-path-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -562,6 +584,50 @@ mod tests {
         assert!(installed_in(&dir));
         configure_models_dir(dir.clone());
         assert!(installed());
+        let _ = std::fs::remove_dir_all(&dir);
+        configure_models_dir(std::env::temp_dir());
+    }
+
+    #[test]
+    fn configuring_models_dir_while_detection_holds_state_does_not_deadlock() {
+        let _test_lock = CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let dir =
+            std::env::temp_dir().join(format!("omarchy-dive-vad-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        DOWNLOAD_STARTED.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        let held = lock_state();
+        let (done_tx, done_rx) = mpsc::channel();
+        let configure_dir = dir.clone();
+        let configure = std::thread::spawn(move || {
+            configure_models_dir(configure_dir);
+            let _ = done_tx.send(());
+        });
+        // Let configure take MODELS_DIR and then wait on the held STATE.
+        std::thread::sleep(Duration::from_millis(50));
+        let (check_tx, check_rx) = mpsc::channel();
+        let check = std::thread::spawn(move || {
+            let _ = installed();
+            let _ = models_dir();
+            let _ = check_tx.send(());
+        });
+        check_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("configure_models_dir and detection deadlocked");
+        drop(held);
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("configure_models_dir did not finish");
+        configure.join().unwrap();
+        check.join().unwrap();
+        assert!(
+            !DOWNLOAD_STARTED.load(std::sync::atomic::Ordering::Relaxed),
+            "changing the directory resets the download-start latch"
+        );
+        assert!(matches!(*lock_state(), State::Unloaded));
         let _ = std::fs::remove_dir_all(&dir);
         configure_models_dir(std::env::temp_dir());
     }

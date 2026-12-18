@@ -100,6 +100,11 @@ pub fn transcribe_file(
     timestamps: TimestampLevel,
 ) -> Result<Transcript, FileTranscriptError> {
     check_extension(path)?;
+    // Open and validate the media before resolving paths or loading a model:
+    // a corrupt or unsupported file fails with its own error and never pays
+    // for a model load.
+    let mut pieces = Pieces::open(path).map_err(|error| file_error(path, error))?;
+    pieces.validate().map_err(|error| file_error(path, error))?;
     let paths = EnginePaths::from_env().map_err(|error| {
         FileTranscriptError::ModelUnavailable(format!(
             "the voice engine's paths could not be resolved: {error}"
@@ -112,7 +117,7 @@ pub fn transcribe_file(
         &AtomicBool::new(false),
     )
     .map_err(|error| FileTranscriptError::ModelUnavailable(format!("{error:#}")))?;
-    transcribe_file_with(path, selection, timestamps, |samples, level| {
+    transcribe_pieces(path, &mut pieces, timestamps, |samples, level| {
         transcribe_piece(&mut transcriber, samples, level)
     })
 }
@@ -124,7 +129,7 @@ pub fn transcribe_file_with<F>(
     path: &Path,
     _selection: TranscriptionSelection,
     timestamps: TimestampLevel,
-    mut transcribe_piece: F,
+    transcribe_piece: F,
 ) -> Result<Transcript, FileTranscriptError>
 where
     F: FnMut(&[f32], TimestampLevel) -> Result<Transcript, String>,
@@ -132,6 +137,19 @@ where
     check_extension(path)?;
     let mut pieces = Pieces::open(path).map_err(|error| file_error(path, error))?;
     pieces.validate().map_err(|error| file_error(path, error))?;
+    transcribe_pieces(path, &mut pieces, timestamps, transcribe_piece)
+}
+
+/// Transcribes an already opened and validated [`Pieces`] stream.
+fn transcribe_pieces<F>(
+    path: &Path,
+    pieces: &mut Pieces,
+    timestamps: TimestampLevel,
+    mut transcribe_piece: F,
+) -> Result<Transcript, FileTranscriptError>
+where
+    F: FnMut(&[f32], TimestampLevel) -> Result<Transcript, String>,
+{
     let mut out = Transcript::default();
     let mut texts = Vec::new();
     let mut offset_ms = 0_i64;
@@ -180,7 +198,7 @@ where
     Ok(out)
 }
 
-/// A 16 kHz mono 16-bit PCM WAV piece for `/transcriptions`: the same bytes
+/// A 16 kHz mono 16-bit PCM WAV piece for `/transcriptions`: the same bytes/// A 16 kHz mono 16-bit PCM WAV piece for `/transcriptions`: the same bytes
 /// Hex sends in `wav_bytes` for a decoded piece.
 pub fn wav_piece_bytes(samples: &[f32]) -> Result<Vec<u8>, String> {
     wav_bytes(samples).map_err(|error| format!("{error:?}"))
@@ -383,6 +401,38 @@ mod tests {
             "segment timing drops word timings"
         );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn corrupt_and_unsupported_files_fail_before_a_model_load() {
+        let dir = temp_path("validate-first");
+        write_wav(&dir, 16_000);
+        let bytes = std::fs::read(&dir).unwrap();
+        std::fs::write(&dir, &bytes[..bytes.len() / 2]).unwrap();
+        let error = transcribe_file(
+            &dir,
+            TranscriptionSelection::default(),
+            TimestampLevel::None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, FileTranscriptError::Corrupt { .. }),
+            "{error}"
+        );
+
+        let unsupported = dir.with_extension("txt");
+        std::fs::write(&unsupported, b"not audio").unwrap();
+        let error = transcribe_file(
+            &unsupported,
+            TranscriptionSelection::default(),
+            TimestampLevel::None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, FileTranscriptError::UnsupportedFormat { .. }),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     #[test]

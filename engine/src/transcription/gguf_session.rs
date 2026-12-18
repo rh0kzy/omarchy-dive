@@ -242,6 +242,8 @@ pub(crate) struct OfflineGgufSession {
     /// Whether the model's family can stream at all, whatever device it
     /// loaded on, read once from its capabilities.
     supports_streaming: bool,
+    /// Per-capture/per-chunk screen terms applied to the next vocabularies.
+    screen_terms: Vec<String>,
 }
 
 impl OfflineGgufSession {
@@ -273,7 +275,14 @@ impl OfflineGgufSession {
             stream_menus_read: false,
             stream_path: None,
             supports_streaming,
+            screen_terms: Vec::new(),
         })
+    }
+
+    /// Replaces the capture's screen terms for the next run or stream,
+    /// returning the previous terms so a caller can restore them.
+    pub(crate) fn replace_screen_terms(&mut self, screen_terms: Vec<String>) -> Vec<String> {
+        std::mem::replace(&mut self.screen_terms, screen_terms)
     }
 
     /// `options` with the vocabulary added, read now so a settings change
@@ -291,34 +300,16 @@ impl OfflineGgufSession {
         options: &'a transcribe_cpp::RunOptions,
         stream: bool,
     ) -> Cow<'a, transcribe_cpp::RunOptions> {
-        match self.vocabulary {
-            VocabularySlot::Bias if options.family.is_none() => {
-                match crate::dictation::vocabulary::transcription_bias() {
-                    Some(bias) => Cow::Owned(transcribe_cpp::RunOptions {
-                        vocabulary: bias.terms,
-                        family: Some(transcribe_cpp::RunExtension::ParakeetVocabulary(
-                            transcribe_cpp::ParakeetVocabularyOptions {
-                                boost: bias.boost,
-                                sounds_like: bias.sounds_like,
-                                contextual_terms: bias.contextual_terms,
-                            },
-                        )),
-                        ..options.clone()
-                    }),
-                    None => Cow::Borrowed(options),
-                }
-            }
-            VocabularySlot::Prompt(max_chars) if !stream && options.prompt.is_none() => {
-                match crate::dictation::vocabulary::transcription_prompt(max_chars) {
-                    Some(prompt) => Cow::Owned(transcribe_cpp::RunOptions {
-                        prompt: Some(prompt),
-                        ..options.clone()
-                    }),
-                    None => Cow::Borrowed(options),
-                }
-            }
-            _ => Cow::Borrowed(options),
-        }
+        let entries = crate::dictation::vocabulary::entries();
+        let boost = crate::dictation::vocabulary::boost();
+        vocabulary_options(
+            options,
+            self.vocabulary,
+            &self.screen_terms,
+            stream,
+            &entries,
+            boost,
+        )
     }
 
     /// Whether a run, live stream, or warm-up completed within
@@ -737,6 +728,53 @@ impl OfflineGgufSession {
     }
 }
 
+/// Applies saved and screen vocabulary terms to `options` for `vocabulary`
+/// slot. Saved terms keep the first slots; screen terms follow via
+/// [`crate::dictation::vocabulary::prioritize_screen`] and corroborate short
+/// identifiers for Parakeet bias or extend the Whisper/Qwen3-ASR prompt.
+fn vocabulary_options<'a>(
+    options: &'a transcribe_cpp::RunOptions,
+    vocabulary: VocabularySlot,
+    screen_terms: &[String],
+    stream: bool,
+    saved_entries: &[crate::config::VocabularyEntry],
+    boost: crate::config::VocabularyBoost,
+) -> Cow<'a, transcribe_cpp::RunOptions> {
+    match vocabulary {
+        VocabularySlot::Bias if options.family.is_none() => {
+            let entries =
+                crate::dictation::vocabulary::prioritize_screen(saved_entries, screen_terms);
+            match crate::dictation::vocabulary::bias_for_with_screen(&entries, screen_terms, boost)
+            {
+                Some(bias) => Cow::Owned(transcribe_cpp::RunOptions {
+                    vocabulary: bias.terms,
+                    family: Some(transcribe_cpp::RunExtension::ParakeetVocabulary(
+                        transcribe_cpp::ParakeetVocabularyOptions {
+                            boost: bias.boost,
+                            sounds_like: bias.sounds_like,
+                            contextual_terms: bias.contextual_terms,
+                        },
+                    )),
+                    ..options.clone()
+                }),
+                None => Cow::Borrowed(options),
+            }
+        }
+        VocabularySlot::Prompt(max_chars) if !stream && options.prompt.is_none() => {
+            let entries =
+                crate::dictation::vocabulary::prioritize_screen(saved_entries, screen_terms);
+            match crate::dictation::vocabulary::prompt_for(&entries, max_chars) {
+                Some(prompt) => Cow::Owned(transcribe_cpp::RunOptions {
+                    prompt: Some(prompt),
+                    ..options.clone()
+                }),
+                None => Cow::Borrowed(options),
+            }
+        }
+        _ => Cow::Borrowed(options),
+    }
+}
+
 /// A whole clip's segments and words, from its single run.
 fn timed(
     transcript: transcribe_cpp::Transcript,
@@ -1044,5 +1082,74 @@ fn drop_subtitle_credit(transcript: &mut transcribe_cpp::Transcript) {
     }
     if let Some(segment) = last_segment {
         segment.n_words = (segment.n_words - popped).max(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{VocabularyBoost, VocabularyEntry};
+
+    fn entry(term: &str) -> VocabularyEntry {
+        VocabularyEntry {
+            term: term.into(),
+            sounds_like: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn parakeet_bias_options_include_saved_and_screen_terms() {
+        let saved = vec![entry("Cappuccino")];
+        let screen = vec!["Qdrant".to_string(), "API".to_string()];
+        let options = transcribe_cpp::RunOptions::default();
+        let effective = vocabulary_options(
+            &options,
+            VocabularySlot::Bias,
+            &screen,
+            true,
+            &saved,
+            VocabularyBoost::Normal,
+        );
+        assert_eq!(effective.vocabulary, ["Cappuccino", "Qdrant", "API"]);
+        match &effective.family {
+            Some(transcribe_cpp::RunExtension::ParakeetVocabulary(bias)) => {
+                assert_eq!(bias.boost, Some(1.5));
+                assert!(bias.contextual_terms.contains(&1), "screen Qdrant");
+                assert!(bias.contextual_terms.contains(&2), "screen API");
+                assert!(!bias.contextual_terms.contains(&0), "saved term alone");
+            }
+            other => panic!("expected Parakeet vocabulary bias, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn prompt_options_include_screen_terms_after_saved_terms() {
+        let saved = vec![entry("Cappuccino"), entry("OpenCode")];
+        let screen = vec!["Qdrant".to_string()];
+        let options = transcribe_cpp::RunOptions::default();
+        let effective = vocabulary_options(
+            &options,
+            VocabularySlot::Prompt(500),
+            &screen,
+            false,
+            &saved,
+            VocabularyBoost::Normal,
+        );
+        assert_eq!(
+            effective.prompt.as_deref(),
+            Some("Cappuccino, OpenCode, Qdrant")
+        );
+        let streamed = vocabulary_options(
+            &options,
+            VocabularySlot::Prompt(500),
+            &screen,
+            true,
+            &saved,
+            VocabularyBoost::Normal,
+        );
+        assert!(
+            streamed.prompt.is_none(),
+            "prompt models do not apply vocabulary to live streams"
+        );
     }
 }

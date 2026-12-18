@@ -135,6 +135,11 @@ pub fn terms() -> Vec<String> {
     entries().into_iter().map(|entry| entry.term).collect()
 }
 
+/// The saved vocabulary boost, as last applied from settings.
+pub fn boost() -> VocabularyBoost {
+    VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed))
+}
+
 /// The saved entries, as last applied from settings.
 pub fn entries() -> Vec<VocabularyEntry> {
     SAVED

@@ -145,8 +145,7 @@ impl Worker {
                 return Err("the speech model changed during capture".into());
             };
             let heard = crate::transcription::gguf_session::with_job_cancel(cancel, || {
-                let _ = &finish.screen_terms;
-                transcribe_dictation_chunk(held_model, samples, skip_pauses)
+                transcribe_dictation_chunk(held_model, samples, skip_pauses, &finish.screen_terms)
             })?;
             if cancel.is_cancelled() {
                 return Err("transcription was abandoned".into());

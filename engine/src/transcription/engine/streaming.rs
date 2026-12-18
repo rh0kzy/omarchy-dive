@@ -7,6 +7,12 @@ use super::*;
 const EARLY_STREAM_REOPEN_SAMPLES: usize = 16_000;
 
 impl LiveStream {
+    /// The stream's engine-assigned identifier, for [`TranscriptionEngine::feed`]
+    /// and [`TranscriptionEngine::cancel`].
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Total samples handed to the stream so far.
     pub fn fed(&self) -> usize {
         self.fed
@@ -808,6 +814,7 @@ pub(super) fn drive_stream(
                 offline,
                 job,
                 punctuates_downstream,
+                screen_terms: _,
             } if s == id => {
                 let started = Instant::now();
                 stalled.store(false, Ordering::Release);

@@ -139,7 +139,8 @@ fn read_wav(reader: impl std::io::Read + std::io::Seek) -> Result<Vec<f32>> {
         .chunks(channels)
         .map(|frame| frame.iter().sum::<f32>() / channels as f32)
         .collect::<Vec<_>>();
-    let mut samples = crate::dictation::resample_for_parakeet(&mono, spec.sample_rate);
+    let mut samples = crate::dictation::try_resample_for_parakeet(&mono, spec.sample_rate)
+        .map_err(|error| eyre!("unsupported WAV sample rate {}: {error}", spec.sample_rate))?;
     crate::dictation::pad_for_parakeet(&mut samples);
     Ok(samples)
 }
@@ -429,6 +430,20 @@ impl LocalTranscriber {
     ) -> transcribe_cpp::Result<R> {
         self.session
             .with_stream(&self.options, stream_options, cancel, drive)
+    }
+
+    /// Runs `work` with `screen_terms` as this session's capture terms,
+    /// restoring the previous terms afterwards. Vocabulary biases/prompts
+    /// built during `work` include the screen terms.
+    pub(crate) fn with_screen_terms<R>(
+        &mut self,
+        screen_terms: &[String],
+        work: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = self.session.replace_screen_terms(screen_terms.to_vec());
+        let result = work(self);
+        self.session.replace_screen_terms(previous);
+        result
     }
 
     pub(crate) fn out_of_memory(&self) -> Option<&gpu_health::Failure> {
@@ -748,6 +763,27 @@ mod read_wav_tests {
         }
         writer.finalize().unwrap();
         bytes.into_inner()
+    }
+
+    #[test]
+    fn a_zero_sample_rate_wav_returns_an_error_instead_of_panicking() {
+        let mut bytes = Vec::new();
+        bytes.extend(b"RIFF");
+        bytes.extend(38_u32.to_le_bytes());
+        bytes.extend(b"WAVE");
+        bytes.extend(b"fmt ");
+        bytes.extend(16_u32.to_le_bytes());
+        bytes.extend(1_u16.to_le_bytes()); // PCM
+        bytes.extend(1_u16.to_le_bytes()); // mono
+        bytes.extend(0_u32.to_le_bytes()); // malformed sample rate
+        bytes.extend(2_u32.to_le_bytes()); // byte rate
+        bytes.extend(2_u16.to_le_bytes()); // block align
+        bytes.extend(16_u16.to_le_bytes()); // bits
+        bytes.extend(b"data");
+        bytes.extend(4_u32.to_le_bytes());
+        bytes.extend([0_u8; 4]);
+        let result = read_wav(std::io::Cursor::new(bytes));
+        assert!(result.is_err(), "zero sample rate must be refused");
     }
 
     #[test]

@@ -498,11 +498,15 @@ pub(super) fn transcribe_dictation_chunk(
     model: &mut HeldModel,
     samples: Vec<f32>,
     skip_pauses: bool,
+    screen_terms: &[String],
 ) -> Result<Heard, String> {
-    let samples = super::padded_whole_clip(samples, skip_pauses, Some(model.model_id()));
-    model
-        .transcribe_with_language(&samples)
-        .map_err(|error| format!("{error:#}"))
+    let model_id = model.model_id();
+    model.with_screen_terms(screen_terms, |model| {
+        let samples = super::padded_whole_clip(samples, skip_pauses, Some(model_id));
+        model
+            .transcribe_with_language(&samples)
+            .map_err(|error| format!("{error:#}"))
+    })
 }
 
 impl Worker {
@@ -513,6 +517,7 @@ impl Worker {
         let paths = self.load_paths.as_ref();
         let device = self.device;
         let skip_pauses = self.skip_pauses;
+        let screen_terms = chunk.screen_terms.clone();
         let cache = &mut self.chunk_cache;
         handle_chunk(cache, chunk, |selection, samples, cancel| {
             running.enter(cancel);
@@ -523,7 +528,7 @@ impl Worker {
                 return Err("the speech model changed during capture".into());
             };
             crate::transcription::gguf_session::with_job_cancel(cancel, || {
-                transcribe_dictation_chunk(held_model, samples, skip_pauses)
+                transcribe_dictation_chunk(held_model, samples, skip_pauses, &screen_terms)
             })
         });
     }
@@ -554,7 +559,14 @@ impl Worker {
                     %reason,
                     "pre-encoded pause chunks unusable; transcribing the full clip"
                 );
-                self.offline(clip, offline, Source::Offline, started, job);
+                self.offline(
+                    clip,
+                    offline,
+                    Source::Offline,
+                    started,
+                    job,
+                    &finish.screen_terms,
+                );
                 return;
             }
         };
@@ -595,7 +607,14 @@ impl Worker {
                         %reason,
                         "could not decode a question mark's seam again; transcribing the full clip"
                     );
-                    self.offline(clip, offline, Source::Offline, started, job);
+                    self.offline(
+                        clip,
+                        offline,
+                        Source::Offline,
+                        started,
+                        job,
+                        &finish.screen_terms,
+                    );
                     return;
                 }
             }
@@ -633,8 +652,9 @@ impl Worker {
             return;
         };
         let tail = trim_leading_silence(tail);
+        let screen_terms = finish.screen_terms.clone();
         let result = crate::transcription::gguf_session::with_job_cancel(&job.cancel, || {
-            offline(model, tail)
+            model.with_screen_terms(&screen_terms, |model| offline(model, tail))
         })
         .map(|tail| {
             let tail_text = drop_silence_phrase(unheard, tail.text);

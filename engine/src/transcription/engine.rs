@@ -143,6 +143,8 @@ pub(crate) enum Command {
         offline: Offline,
         job: Job,
         punctuates_downstream: bool,
+        /// Screen terms the capture's live stream heard, for fallback/offline.
+        screen_terms: Vec<String>,
     },
     /// An offline run that waits for an open live stream to end instead of
     /// interrupting it, such as a capture's word chunk or a `/streams`
@@ -688,11 +690,10 @@ impl TranscriptionEngine {
         if !forced && partials.is_none() && skip {
             return None;
         }
-        let screen_terms = if streams_terms {
-            screen_terms
-        } else {
-            Vec::new()
-        };
+        // Supplied screen terms travel with the stream even for prompt-only
+        // models: they are not used by the live stream but are available to
+        // the whole-clip fallback, and `reusable_for` still refuses to reuse
+        // a prompt stream whenever terms were supplied.
         let id = self.next_stream.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel = CancelToken::new();
         self.requests.fetch_add(1, Ordering::AcqRel);
@@ -812,16 +813,17 @@ impl TranscriptionEngine {
         clip: Vec<f32>,
         offline: Offline,
     ) -> Result<PendingTranscript> {
-        let (stream, stream_cancel, punctuates_downstream) = match stream {
+        let (stream, stream_cancel, punctuates_downstream, screen_terms) = match stream {
             Some(mut stream) => {
                 stream.finished = true;
                 (
                     Some(stream.id),
                     Some(stream.cancel.clone()),
                     stream.punctuates_downstream,
+                    stream.heard_screen_terms.clone(),
                 )
             }
-            None => (None, None, false),
+            None => (None, None, false, Vec::new()),
         };
         let pause_chunks = if stream.is_none() {
             pause_chunks.and_then(PauseChunks::into_finish)
@@ -837,6 +839,7 @@ impl TranscriptionEngine {
                 offline,
                 job,
                 punctuates_downstream,
+                screen_terms,
             }
         })
     }
@@ -1099,6 +1102,25 @@ impl Drop for TranscriptionEngine {
     }
 }
 
+/// How long the worker may block for the next command while idle-unload is
+/// enabled: the remaining idle time while a model is loaded and recording is
+/// off, and a slow recheck otherwise (parked or recording), never a busy 1 ms
+/// spin after the timeout has passed.
+pub(crate) fn idle_wait_duration(
+    after: Duration,
+    idle: Duration,
+    has_model: bool,
+    recording: bool,
+) -> Duration {
+    if !has_model || recording {
+        IDLE_RECHECK
+    } else {
+        after
+            .saturating_sub(idle)
+            .clamp(Duration::from_millis(1), IDLE_RECHECK)
+    }
+}
+
 struct Worker {
     /// Explicit lifecycle of the owned model: empty, loaded, parked, or
     /// reload-failed.
@@ -1148,7 +1170,7 @@ impl Worker {
                     cancel,
                     partials,
                     head_ignored,
-                    screen_terms: _,
+                    screen_terms,
                 } => {
                     self.chunk_cache = None;
                     self.dictating.store(true, Ordering::Release);
@@ -1157,6 +1179,7 @@ impl Worker {
                         &cancel,
                         partials.as_ref(),
                         head_ignored,
+                        &screen_terms,
                         &commands,
                         &mut next,
                     );
@@ -1200,6 +1223,7 @@ impl Worker {
                     offline,
                     job,
                     punctuates_downstream: _,
+                    screen_terms,
                 } => {
                     let source = match stream {
                         Some(_) => Source::Fallback("the live stream was not available".into()),
@@ -1210,12 +1234,12 @@ impl Worker {
                         self.run_chunked_finish(finish, clip, offline, job);
                     } else {
                         self.chunk_cache = None;
-                        self.run_offline(clip, offline, source, job);
+                        self.run_offline(clip, offline, source, job, &screen_terms);
                     }
                     self.dictating.store(false, Ordering::Release);
                 }
                 Command::Foreground { clip, offline, job } => {
-                    self.run_offline(clip, offline, Source::Offline, job);
+                    self.run_offline(clip, offline, Source::Offline, job, &[]);
                 }
                 Command::Prewarm => {
                     if let Some(model) = self.slot.model_mut()
@@ -1281,17 +1305,18 @@ impl Worker {
         };
         loop {
             let idle = self.idle_since.elapsed();
-            let wait = after
-                .saturating_sub(idle)
-                .clamp(Duration::from_millis(1), IDLE_RECHECK);
+            let has_model = self.slot.model().is_some();
+            let is_recording = recording();
+            let wait = idle_wait_duration(after, idle, has_model, is_recording);
             match commands.recv_timeout(wait) {
                 Ok(command) => return Some(command),
                 Err(RecvTimeoutError::Disconnected) => return None,
                 Err(RecvTimeoutError::Timeout) => {
-                    if !recording() {
+                    if !is_recording && has_model {
                         self.refresh_stream();
                         if self.idle_since.elapsed() >= after {
                             self.park();
+                            self.idle_since = Instant::now();
                         }
                     }
                 }
@@ -1344,7 +1369,14 @@ impl Worker {
         *self.held.lock().unwrap_or_else(|error| error.into_inner()) = self.slot.snapshot();
     }
 
-    fn run_offline(&mut self, clip: Vec<f32>, offline: Offline, source: Source, job: Job) {
+    fn run_offline(
+        &mut self,
+        clip: Vec<f32>,
+        offline: Offline,
+        source: Source,
+        job: Job,
+        screen_terms: &[String],
+    ) {
         if job.cancel.is_cancelled() {
             // Its waiter already gave up on it.
             job.finish(Err("transcription was abandoned".into()));
@@ -1352,7 +1384,7 @@ impl Worker {
         }
         let started = Instant::now();
         self.start(&job);
-        self.offline(clip, offline, source, started, job);
+        self.offline(clip, offline, source, started, job, screen_terms);
     }
 
     /// Starts a job's clock. The engine is evidently moving again.
@@ -1364,12 +1396,14 @@ impl Worker {
     /// Drives one live stream until it finishes, is cancelled, or another
     /// command interrupts it. Commands still to be handled, in order, are
     /// pushed onto `next`.
+    #[allow(clippy::too_many_arguments)]
     fn stream(
         &mut self,
         id: u64,
         cancel: &CancelToken,
         partials: Option<&Partials>,
         head_ignored: usize,
+        screen_terms: &[String],
         commands: &Receiver<Command>,
         next: &mut VecDeque<Command>,
     ) {
@@ -1407,21 +1441,23 @@ impl Worker {
         let trailing_silence = stream_trailing_silence(model);
         let closing_mark = stream_requires_closing_mark(model);
         let opening_slack = stream_opening_slack(model);
-        let ended = model.with_stream(&options, cancel, |stream| {
-            let mut capped = PauseCap::new(stream, trailing_silence)
-                .ignoring_head(head_ignored)
-                .opening_slack(opening_slack);
-            let ended = drive_stream(
-                id,
-                &mut capped,
-                commands,
-                stalled,
-                partials,
-                next,
-                &mut stats,
-            );
-            stats.pauses_dropped_ms = capped.dropped / 16;
-            ended
+        let ended = model.with_screen_terms(screen_terms, |model| {
+            model.with_stream(&options, cancel, |stream| {
+                let mut capped = PauseCap::new(stream, trailing_silence)
+                    .ignoring_head(head_ignored)
+                    .opening_slack(opening_slack);
+                let ended = drive_stream(
+                    id,
+                    &mut capped,
+                    commands,
+                    stalled,
+                    partials,
+                    next,
+                    &mut stats,
+                );
+                stats.pauses_dropped_ms = capped.dropped / 16;
+                ended
+            })
         });
         let FeedStats {
             feed_ms,
@@ -1464,7 +1500,14 @@ impl Worker {
                     }
                     Err(reason) => {
                         tracing::warn!(%reason, "live stream unusable; transcribing the full clip");
-                        self.offline(clip, offline, Source::Fallback(reason), started, job);
+                        self.offline(
+                            clip,
+                            offline,
+                            Source::Fallback(reason),
+                            started,
+                            job,
+                            screen_terms,
+                        );
                     }
                 }
             }
@@ -1522,6 +1565,7 @@ impl Worker {
         source: Source,
         started: Instant,
         job: Job,
+        screen_terms: &[String],
     ) {
         self.running.enter(&job.cancel);
         let Some(model) = self.model() else {
@@ -1533,7 +1577,7 @@ impl Worker {
             return;
         };
         let result = crate::transcription::gguf_session::with_job_cancel(&job.cancel, || {
-            offline(model, clip)
+            model.with_screen_terms(screen_terms, |model| offline(model, clip))
         })
         .map(|heard| Transcribed {
             model: model_id(model),
@@ -1658,6 +1702,30 @@ mod tests {
     }
 
     #[test]
+    fn idle_unload_wait_never_spins_after_timeout_or_while_parked_or_recording() {
+        let after = Duration::from_secs(5);
+        assert_eq!(
+            idle_wait_duration(after, Duration::from_secs(10), false, false),
+            IDLE_RECHECK,
+            "a parked engine waits a slow recheck, not 1 ms"
+        );
+        assert_eq!(
+            idle_wait_duration(after, Duration::ZERO, true, true),
+            IDLE_RECHECK,
+            "a recording engine waits a slow recheck while dictation holds it"
+        );
+        assert_eq!(
+            idle_wait_duration(after, Duration::from_secs(2), true, false),
+            Duration::from_secs(3)
+        );
+        assert_eq!(
+            idle_wait_duration(after, after, true, false),
+            Duration::from_millis(1),
+            "at most one short wait remains before parking"
+        );
+    }
+
+    #[test]
     fn source_labels_distinguish_fallbacks() {
         assert_eq!(Source::Stream.label(), "stream");
         assert_eq!(Source::Chunked.label(), "chunked");
@@ -1721,12 +1789,41 @@ mod tests {
     }
 
     #[test]
+    fn prompt_models_receive_screen_terms_for_fallback_but_do_not_reuse_the_stream() {
+        let (engine, commands) = TranscriptionEngine::for_test_with_selection(
+            TranscriptionSelection {
+                model: TranscriptionModelId::Qwen3Asr17B,
+                language: "en".into(),
+            },
+            true,
+        );
+        let engine = engine.with_live_text();
+        let terms = vec!["Qdrant".to_string()];
+        let stream = engine.begin_stream(0, terms.clone()).expect("stream opens");
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::Begin { screen_terms, .. }) if screen_terms == terms
+        ));
+        assert_eq!(stream.heard_screen_terms(), terms.as_slice());
+        assert!(
+            !stream.reusable_for(&terms, true, false),
+            "prompt-only streams fall back when screen terms were supplied"
+        );
+        assert!(
+            !stream.reusable_for(&[], true, false),
+            "changed screen terms fall back through the whole clip"
+        );
+        drop(stream);
+    }
+
+    #[test]
     fn feed_and_cancel_by_stream_id_reach_the_engine_commands() {
         let (engine, commands) = TranscriptionEngine::for_test();
         let stream = engine.begin().expect("stream opens");
         assert!(matches!(commands.try_recv(), Ok(Command::Begin { .. })));
-        engine.feed(stream.id, &[0.1; 4]).unwrap();
-        engine.cancel(stream.id);
+        assert_eq!(stream.id(), 1);
+        engine.feed(stream.id(), &[0.1; 4]).unwrap();
+        engine.cancel(stream.id());
         assert!(
             matches!(commands.try_recv(), Ok(Command::Feed { samples, .. }) if samples.len() == 4)
         );

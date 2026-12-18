@@ -34,8 +34,7 @@ pub fn pad_for_parakeet(samples: &mut Vec<f32>) {
 }
 
 pub fn resample_for_parakeet(samples: &[f32], source_rate: u32) -> Vec<f32> {
-    try_resample_for_parakeet(samples, source_rate)
-        .expect("microphone sample rate must be resampleable")
+    try_resample_for_parakeet(samples, source_rate).unwrap_or_default()
 }
 
 pub fn try_resample_for_parakeet(samples: &[f32], source_rate: u32) -> Result<Vec<f32>, String> {
