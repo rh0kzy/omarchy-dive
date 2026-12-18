@@ -54,6 +54,7 @@ path = sys.argv[1]
 with open(path, "r", encoding="utf-8") as handle:
     text = handle.read()
 updated = re.sub(r'(\[\s*)"opendive"(\s*,\s*"mcp"\s*\])', r'\1"omarchy-dive"\2', text)
+updated = re.sub(r'"opendive"(\s*:\s*\{)', r'"omarchy-dive"\1', updated)
 if updated != text:
     shutil.copy2(path, path + ".bak." + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     with open(path, "w", encoding="utf-8") as handle:

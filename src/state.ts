@@ -23,7 +23,7 @@ export interface Annotation {
   color?: string;
 }
 
-export interface OpenDiveState {
+export interface DiveState {
   version: 1;
   phase: Phase;
   transcript?: string;
@@ -36,7 +36,7 @@ export interface OpenDiveState {
   updatedAt: string;
 }
 
-export type StatePatch = Partial<Omit<OpenDiveState, "version" | "updatedAt">>;
+export type StatePatch = Partial<Omit<DiveState, "version" | "updatedAt">>;
 
 export interface ControlRequest {
   cmd: "listen" | "stop" | "status" | "ask" | "confirm" | "deny";
@@ -55,7 +55,7 @@ export interface ControlServer {
   close: () => Promise<void>;
 }
 
-export function makeState(phase: Phase, patch: StatePatch = {}): OpenDiveState {
+export function makeState(phase: Phase, patch: StatePatch = {}): DiveState {
   return {
     version: 1,
     phase,
@@ -64,9 +64,9 @@ export function makeState(phase: Phase, patch: StatePatch = {}): OpenDiveState {
   };
 }
 
-export function writeState(path: string, state: OpenDiveState): void {
+export function writeState(path: string, state: DiveState): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const payload: OpenDiveState = {
+  const payload: DiveState = {
     ...state,
     version: 1,
     updatedAt: state.updatedAt || new Date().toISOString(),
@@ -76,9 +76,9 @@ export function writeState(path: string, state: OpenDiveState): void {
   renameSync(tmp, path);
 }
 
-export function readState(path: string): OpenDiveState | null {
+export function readState(path: string): DiveState | null {
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as OpenDiveState;
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as DiveState;
     if (!parsed || typeof parsed !== "object" || typeof parsed.phase !== "string") return null;
     return parsed;
   } catch {

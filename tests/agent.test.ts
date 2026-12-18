@@ -205,6 +205,7 @@ describe("Agent full access", () => {
     expect(seenTools).not.toContain("request_approval");
     expect(seenTools).toContain("finish");
     expect(system).toMatch(/full access/i);
+    expect(system).toContain("Your name is Omarchy Dive");
     expect(system).not.toContain("request_approval");
   });
 

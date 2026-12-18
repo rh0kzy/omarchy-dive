@@ -56,7 +56,7 @@ export interface Config {
   maxScreenshotBytes: number;
 }
 
-export interface OpenDivePaths {
+export interface DivePaths {
   configDir: string;
   configPath: string;
   runtimeDir: string;
@@ -152,7 +152,7 @@ export function defaultConfig(): Config {
   };
 }
 
-export function getPaths(env: NodeJS.ProcessEnv = process.env): OpenDivePaths {
+export function getPaths(env: NodeJS.ProcessEnv = process.env): DivePaths {
   const home = env.HOME || homedir();
   const configRoot = env.XDG_CONFIG_HOME || join(home, ".config");
   const configDir = join(configRoot, "omarchy");

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig, type Config } from "../src/config";
-import { OpenDiveDaemon } from "../src/daemon";
+import { DiveDaemon } from "../src/daemon";
 import type { AgentHooks, AgentResult } from "../src/agent";
 import type { HexStopResult } from "../src/hex";
 import { readState, sendControlCommand } from "../src/state";
@@ -51,13 +51,13 @@ async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
   throw new Error("timed out waiting for condition");
 }
 
-describe("OpenDiveDaemon", () => {
+describe("DiveDaemon", () => {
   test("listen -> transcript -> runner -> finish updates state and state file", async () => {
     const { dir, paths } = makePaths();
     const { hex, state: hexState } = makeHex();
     let runTranscript = "";
     let resolveRun: ((result: AgentResult) => void) | null = null;
-    const daemon = new OpenDiveDaemon({
+    const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: defaultConfig(),
       paths,
@@ -109,7 +109,7 @@ describe("OpenDiveDaemon", () => {
     const { dir, paths } = makePaths();
     const { hex } = makeHex();
     let seenSignal: AbortSignal | null = null;
-    const daemon = new OpenDiveDaemon({
+    const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: defaultConfig(),
       paths,
@@ -145,7 +145,7 @@ describe("OpenDiveDaemon", () => {
     const { dir, paths } = makePaths();
     const { hex, state: hexState } = makeHex();
     hexState.next = { status: "no-speech" };
-    const daemon = new OpenDiveDaemon({
+    const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: defaultConfig(),
       paths,
@@ -173,7 +173,7 @@ describe("OpenDiveDaemon", () => {
     const { dir, paths } = makePaths();
     const { hex } = makeHex();
     let seen = "";
-    const daemon = new OpenDiveDaemon({
+    const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: defaultConfig(),
       paths,
@@ -201,7 +201,7 @@ describe("OpenDiveDaemon", () => {
     const { dir, paths } = makePaths();
     const { hex, state: hexState } = makeHex();
     let signal1: AbortSignal | null = null;
-    const daemon = new OpenDiveDaemon({
+    const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: defaultConfig(),
       paths,
@@ -237,7 +237,7 @@ describe("OpenDiveDaemon", () => {
     const { dir, paths } = makePaths();
     const { hex } = makeHex();
     let seen = "";
-    const daemon = new OpenDiveDaemon({
+    const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: { ...defaultConfig(), safety: { ...defaultConfig().safety, requireConfirmation: true } },
       paths,
@@ -290,7 +290,7 @@ describe("OpenDiveDaemon", () => {
     const { dir, paths } = makePaths();
     const { hex } = makeHex();
     const approvals: boolean[] = [];
-    const daemon = new OpenDiveDaemon({
+    const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: { ...defaultConfig(), safety: { ...defaultConfig().safety, requireConfirmation: true } },
       paths,
@@ -331,7 +331,7 @@ describe("OpenDiveDaemon", () => {
     const { dir, paths } = makePaths();
     const { hex } = makeHex();
     let runs = 0;
-    const daemon = new OpenDiveDaemon({
+    const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: { ...defaultConfig(), safety: { ...defaultConfig().safety, requireConfirmation: true } },
       paths,
@@ -371,7 +371,7 @@ describe("OpenDiveDaemon", () => {
     const offPaths = makePaths();
     const offHex = makeHex();
     let offRun = "";
-    const offDaemon = new OpenDiveDaemon({
+    const offDaemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: { ...defaultConfig(), safety: { requireConfirmation: false, riskyKeywords: defaultConfig().safety.riskyKeywords } },
       paths: offPaths.paths,
@@ -397,7 +397,7 @@ describe("OpenDiveDaemon", () => {
     const { dir, paths } = makePaths();
     const { hex } = makeHex();
     let seen = "";
-    const daemon = new OpenDiveDaemon({
+    const daemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
       config: defaultConfig(),
       paths,
@@ -441,7 +441,7 @@ describe("OpenDiveDaemon", () => {
       };
     };
     let seen = "";
-    const daemon = new OpenDiveDaemon({
+    const daemon = new DiveDaemon({
       config: defaultConfig(),
       paths,
       hex,
@@ -488,7 +488,7 @@ test("notifyPlugin receives state changes", async () => {
   const { dir, paths } = makePaths();
   const { hex } = makeHex();
   const seen: string[] = [];
-  const daemon = new OpenDiveDaemon({
+  const daemon = new DiveDaemon({
     config: defaultConfig(),
     paths,
     hex,
@@ -512,7 +512,7 @@ test("reloads config before starting a task after provider use", async () => {
   const { hex } = makeHex();
   writeFileSync(paths.configPath, JSON.stringify({ provider: "anthropic", model: "claude-test" }));
   let seenConfig: Config | null = null;
-  const daemon = new OpenDiveDaemon({
+  const daemon = new DiveDaemon({
     config: defaultConfig(),
     paths,
     hex,

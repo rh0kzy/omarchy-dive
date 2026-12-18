@@ -2,12 +2,12 @@ import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { Agent, AgentHooks, AgentResult } from "./agent";
 import { Actuator } from "./actuator";
-import { Config, getPaths, loadConfig, OpenDivePaths } from "./config";
+import { Config, getPaths, loadConfig, DivePaths } from "./config";
 import { HexAdapter, HexStopResult } from "./hex";
 import { MicWatcher, ParecMicWatcher } from "./mic";
 import { resolveProviderToken } from "./provider";
 import { detectRiskKeywords } from "./safety";
-import { ConfirmationRequest, ControlRequest, ControlResponse, makeState, OpenDiveState, StatePatch, startControlServer, writeState } from "./state";
+import { ConfirmationRequest, ControlRequest, ControlResponse, makeState, DiveState, StatePatch, startControlServer, writeState } from "./state";
 import type { ControlServer } from "./state";
 
 export interface HexLike {
@@ -25,13 +25,13 @@ export type DaemonTaskRunner = (
 export interface DaemonOptions {
   config: Config;
   env?: NodeJS.ProcessEnv;
-  paths?: OpenDivePaths;
+  paths?: DivePaths;
   hex?: HexLike;
   createRunner?: (config: Config, env: NodeJS.ProcessEnv) => DaemonTaskRunner;
   createMicWatcher?: (config: Config) => MicWatcher;
   sleep?: (ms: number) => Promise<void>;
   writeStateFn?: typeof writeState;
-  notifyPlugin?: (state: OpenDiveState) => void;
+  notifyPlugin?: (state: DiveState) => void;
   reloadConfig?: () => Config;
 }
 
@@ -48,8 +48,8 @@ function defaultCreateRunner(config: Config, env: NodeJS.ProcessEnv): DaemonTask
   };
 }
 
-export class OpenDiveDaemon {
-  readonly paths: OpenDivePaths;
+export class DiveDaemon {
+  readonly paths: DivePaths;
   private config: Config;
   private env: NodeJS.ProcessEnv;
   private hex: HexLike;
@@ -58,10 +58,10 @@ export class OpenDiveDaemon {
   private voiceWatcher: MicWatcher | null = null;
   private sleep: (ms: number) => Promise<void>;
   private writeStateFn: typeof writeState;
-  private notifyPlugin: (state: OpenDiveState) => void;
+  private notifyPlugin: (state: DiveState) => void;
   private reloadConfigFn: () => Config;
   private server: ControlServer | null = null;
-  private state: OpenDiveState;
+  private state: DiveState;
   private listening = false;
   private seq = 0;
   private taskAbort: AbortController | null = null;
@@ -94,7 +94,7 @@ export class OpenDiveDaemon {
     this.state = makeState("idle");
   }
 
-  getState(): OpenDiveState {
+  getState(): DiveState {
     return this.state;
   }
 
@@ -518,7 +518,7 @@ export class OpenDiveDaemon {
   }
 }
 
-function notifyShellState(_state: OpenDiveState): void {
+function notifyShellState(_state: DiveState): void {
   try {
     const child = spawn("omarchy-shell", ["-q", "dive", "refresh"], { stdio: "ignore", detached: true });
     child.on("error", () => {});
@@ -528,9 +528,9 @@ function notifyShellState(_state: OpenDiveState): void {
   }
 }
 
-export async function runDaemon(options: Partial<DaemonOptions> = {}): Promise<OpenDiveDaemon> {
+export async function runDaemon(options: Partial<DaemonOptions> = {}): Promise<DiveDaemon> {
   const config = options.config ?? loadConfig(options.env ?? process.env);
-  const daemon = new OpenDiveDaemon({ notifyPlugin: notifyShellState, ...options, config });
+  const daemon = new DiveDaemon({ notifyPlugin: notifyShellState, ...options, config });
   await daemon.start();
   console.log("omarchy-dive daemon listening on " + daemon.paths.controlSocket);
   await new Promise<void>((resolve) => {

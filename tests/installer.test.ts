@@ -62,7 +62,9 @@ describe("installer migration", () => {
       expect(migrated.maxSteps).toBe(12);
       const mcpText = readFileSync(opencodeCfg, "utf8");
       expect(mcpText).toContain('"omarchy-dive"');
+      expect(mcpText).toContain('"omarchy-dive": {');
       expect(mcpText).not.toMatch(/"opendive"\s*,\s*"mcp"/);
+      expect(mcpText).not.toContain('"opendive"');
       const backups = readdirSync(join(configHome, "opencode")).filter((name) => name.startsWith("opencode.jsonc.bak."));
       expect(backups.length).toBeGreaterThan(0);
       expect(existsSync(join(home, ".config", "systemd", "user", "opendive.service"))).toBe(false);

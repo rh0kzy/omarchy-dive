@@ -1,5 +1,5 @@
 import { accessSync, constants, existsSync } from "node:fs";
-import { loadConfig, getPaths, Config, OpenDivePaths } from "./config";
+import { loadConfig, getPaths, Config, DivePaths } from "./config";
 import { runCommand, RunCommand } from "./exec";
 import { checkProvider } from "./provider";
 
@@ -16,7 +16,7 @@ export interface DoctorDeps {
   which?: (cmd: string) => string | null;
   env?: NodeJS.ProcessEnv;
   config?: Config;
-  paths?: OpenDivePaths;
+  paths?: DivePaths;
   fileExists?: (path: string) => boolean;
   accessWritable?: (path: string) => boolean;
 }
