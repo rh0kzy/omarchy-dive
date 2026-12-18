@@ -673,6 +673,77 @@ describe("DiveDaemon", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  test("spoken stop phrase after barge-in stops without running a new task", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    hexState.next = { status: "ok", transcript: "first task" };
+    const mic = makeControlledWatcher();
+    let runs = 0;
+    let signal1: AbortSignal | null = null;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: defaultConfig(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () =>
+        async (_transcript: string, signal: AbortSignal) => {
+          runs += 1;
+          signal1 = signal;
+          return new Promise<AgentResult>((_resolve, reject) => {
+            signal.addEventListener("abort", () => {
+              const error = new Error("Aborted");
+              error.name = "AbortError";
+              reject(error);
+            });
+          });
+        },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, "listen");
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "working" && hexState.starts === 2 && mic.hasSpeech());
+      mic.speech();
+      hexState.next = { status: "ok", transcript: "Stop it." };
+      mic.silence();
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Stopped.");
+      expect(runs).toBe(1);
+      expect(signal1!.aborted).toBe(true);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("spoken stop phrase in normal listening does not start the runner", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    hexState.next = { status: "ok", transcript: "cancel that" };
+    let runs = 0;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () =>
+        async () => {
+          runs += 1;
+          return { finalMessage: "unexpected", steps: 1 };
+        },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, "listen");
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Stopped.");
+      expect(runs).toBe(0);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 test("notifyPlugin receives state changes", async () => {

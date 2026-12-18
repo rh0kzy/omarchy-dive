@@ -7,6 +7,7 @@ import { HexAdapter, HexStopResult } from "./hex";
 import { MicWatcher, ParecMicWatcher } from "./mic";
 import { resolveProviderToken } from "./provider";
 import { detectRiskKeywords } from "./safety";
+import { isStopPhrase } from "./voice";
 import { ConfirmationRequest, ControlRequest, ControlResponse, makeState, DiveState, StatePatch, startControlServer, writeState } from "./state";
 import type { ControlServer } from "./state";
 
@@ -326,6 +327,18 @@ export class DiveDaemon {
     const result = await this.queueHex(() => this.hex.stopAndTranscribe());
     if (mySeq !== this.seq) return;
     if (result.status === "ok") {
+      if (isStopPhrase(result.transcript)) {
+        this.setState({
+          phase: "idle",
+          message: "Stopped.",
+          transcript: undefined,
+          action: undefined,
+          error: undefined,
+          annotations: [],
+          hideHud: false,
+        });
+        return;
+      }
       this.requestTask(result.transcript);
       return;
     }
