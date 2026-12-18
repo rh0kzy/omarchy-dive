@@ -41,6 +41,10 @@ export interface VoiceConfig {
   silenceRmsThreshold: number;
 }
 
+export interface QuickConfig {
+  cleanup: boolean;
+}
+
 export interface Config {
   provider: ProviderName;
   model: string;
@@ -54,6 +58,7 @@ export interface Config {
   capture: CaptureConfig;
   safety: SafetyConfig;
   voice: VoiceConfig;
+  quick: QuickConfig;
   maxScreenshotBytes: number;
 }
 
@@ -149,6 +154,7 @@ export function defaultConfig(): Config {
     capture: { format: "jpeg", quality: 80, mode: "monitor" },
     safety: { requireConfirmation: false, riskyKeywords: [...DEFAULT_RISKY_KEYWORDS] },
     voice: { autoStopOnSilence: true, bargeIn: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 },
+    quick: { cleanup: true },
     maxScreenshotBytes: 8 * 1024 * 1024,
   };
 }
@@ -184,6 +190,7 @@ function applyConfigFile(base: Config, raw: unknown): Config {
     capture: { ...base.capture },
     safety: { ...base.safety, riskyKeywords: [...base.safety.riskyKeywords] },
     voice: { ...base.voice },
+    quick: { ...base.quick },
   };
 
   if (raw.provider !== undefined) {
@@ -277,6 +284,13 @@ function applyConfigFile(base: Config, raw: unknown): Config {
         if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) fail("config.voice." + key + " must be a positive number");
         next.voice[key] = Math.floor(value);
       }
+    }
+  }
+  if (raw.quick !== undefined) {
+    if (!isRecord(raw.quick)) fail("config.quick must be an object");
+    if (raw.quick.cleanup !== undefined) {
+      if (typeof raw.quick.cleanup !== "boolean") fail("config.quick.cleanup must be a boolean");
+      next.quick.cleanup = raw.quick.cleanup;
     }
   }
   return next;

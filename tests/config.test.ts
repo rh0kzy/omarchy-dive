@@ -48,6 +48,23 @@ describe("config", () => {
     });
   });
 
+  test("quick cleanup defaults on", () => {
+    expect(defaultConfig().quick.cleanup).toBe(true);
+  });
+
+  test("loadConfig reads quick.cleanup false", () => {
+    withConfigFile(JSON.stringify({ quick: { cleanup: false } }), (path) => {
+      const cfg = loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path });
+      expect(cfg.quick.cleanup).toBe(false);
+    });
+  });
+
+  test("loadConfig rejects non-boolean quick.cleanup", () => {
+    withConfigFile(JSON.stringify({ quick: { cleanup: "yes" } }), (path) => {
+      expect(() => loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path })).toThrow("config.quick.cleanup must be a boolean");
+    });
+  });
+
   test("paths use Omarchy Dive config and runtime names", () => {
     const paths = getPaths({ HOME: "/home/u", XDG_CONFIG_HOME: "/cfg", XDG_RUNTIME_DIR: "/run/u" });
     expect(paths.configPath).toBe("/cfg/omarchy/dive.json");
