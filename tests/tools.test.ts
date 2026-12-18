@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { executeToolCall, TOOL_SCHEMAS } from "../src/tools";
 import type { ToolContext } from "../src/tools";
 import type { Actuator } from "../src/actuator";
-import type { ToolCall } from "../src/opencode";
+import type { ToolCall } from "../src/chat";
 
 function call(name: string, args: unknown): ToolCall {
   return { id: "call_1", type: "function", function: { name, arguments: JSON.stringify(args) } };

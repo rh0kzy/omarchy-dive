@@ -2,7 +2,7 @@ import { Actuator } from "./actuator";
 import { Config } from "./config";
 import { Annotation } from "./state";
 import { captureScreen, Screenshot } from "./screen";
-import { chatCompletion, ChatMessage, createAbortError, ToolCall } from "./opencode";
+import { chatCompletion, ChatMessage, createAbortError, ToolCall } from "./chat";
 import { executeToolCall, TOOL_SCHEMAS, ToolContext } from "./tools";
 
 export interface AgentDeps {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { defaultConfig } from "../src/config";
-import { chatCompletion, OpenCodeApiError } from "../src/opencode";
+import { chatCompletionOpenAI } from "../src/openai";
+import { ModelApiError } from "../src/chat";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -31,7 +32,7 @@ describe("chatCompletion", () => {
       });
     }) as typeof fetch;
 
-    const result = await chatCompletion({
+    const result = await chatCompletionOpenAI({
       config: defaultConfig(),
       token: "test-token",
       sessionId: "session-1",
@@ -65,10 +66,10 @@ describe("chatCompletion", () => {
     expect(result.finishReason).toBe("tool_calls");
   });
 
-  test("non-2xx responses throw OpenCodeApiError with server message", async () => {
+  test("non-2xx responses throw ModelApiError with server message", async () => {
     const fetchImpl = (async () => jsonResponse({ error: { type: "MissingSessionID", message: "missing header" } }, 400)) as typeof fetch;
     await expect(
-      chatCompletion({
+      chatCompletionOpenAI({
         config: defaultConfig(),
         token: "t",
         sessionId: "s",
@@ -89,7 +90,7 @@ describe("chatCompletion", () => {
     controller.abort();
     let caught: Error | undefined;
     try {
-      await chatCompletion({
+      await chatCompletionOpenAI({
         config: defaultConfig(),
         token: "t",
         sessionId: "s",
@@ -102,7 +103,7 @@ describe("chatCompletion", () => {
       caught = error as Error;
     }
     expect(caught?.name).toBe("AbortError");
-    expect(caught instanceof OpenCodeApiError).toBe(false);
+    expect(caught instanceof ModelApiError).toBe(false);
     expect(called).toBe(false);
   });
 
@@ -115,7 +116,7 @@ describe("chatCompletion", () => {
       return jsonResponse({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "ok" } }] });
     }) as typeof fetch;
     const config = { ...defaultConfig(), provider: "openai-compatible" as const, apiBaseUrl: "http://127.0.0.1:1234/v1", model: "local-vlm", apiKeyEnv: "LOCAL_KEY" };
-    const result = await chatCompletion({
+    const result = await chatCompletionOpenAI({
       config,
       token: "local-key",
       sessionId: "session-1",
@@ -140,7 +141,7 @@ describe("chatCompletion", () => {
       return jsonResponse({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "ok" } }] });
     }) as typeof fetch;
     const config = { ...defaultConfig(), provider: "ollama" as const, apiBaseUrl: "http://127.0.0.1:11434/v1", model: "qwen", apiKeyEnv: "" };
-    await chatCompletion({
+    await chatCompletionOpenAI({
       config,
       token: null,
       sessionId: "session-1",

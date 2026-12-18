@@ -1,5 +1,5 @@
 import { Actuator, MouseButton } from "./actuator";
-import { ToolCall, ToolSchema } from "./opencode";
+import { ToolCall, ToolSchema } from "./chat";
 import { Monitor, pixelToLayout } from "./screen";
 import { Annotation } from "./state";
 

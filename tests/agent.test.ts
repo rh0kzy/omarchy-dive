@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Agent } from "../src/agent";
 import type { Actuator } from "../src/actuator";
 import { defaultConfig } from "../src/config";
-import type { ChatResult, ToolCall } from "../src/opencode";
+import type { ChatResult, ToolCall } from "../src/chat";
 import type { Screenshot } from "../src/screen";
 
 const monitor = { name: "eDP-1", width: 1920, height: 1080, scale: 1.25, x: 0, y: 0, focused: true };
