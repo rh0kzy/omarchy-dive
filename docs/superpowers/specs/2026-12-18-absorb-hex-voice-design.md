@@ -1,7 +1,7 @@
 # Absorb Hex voice stack into Omarchy Dive — design
 
 Date: 2026-12-18
-Status: proposed — awaiting user approval before implementation
+Status: approved — 2026-12-18 (approved with plan execution; browser v1 and source-build choices settled)
 Author: OpenCode session (DeepSeek V4.1 Flash 1214) + Aymen
 Research: `/tmp/opencode/hex` (anomalyco/hex commit `13901d721779c2f3f61764520f1e4f24e94a5374`, v3.9.0, MIT)
 
