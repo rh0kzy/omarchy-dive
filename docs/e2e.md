@@ -148,3 +148,10 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
 ## Smaller themed D mark (2026-12-18)
 
 - Scaled the pixel-block D path to 80% around center (integer pixel coordinates preserved) in `plugin/assets/omarchy-dive.svg`, `plugin/assets/omarchy-dive.svg.tpl`, and the HUD `markPath` in `plugin/Dive.qml`. Icon template re-rendered by `omarchy-theme-set-icons` (`fill="#92a593"`, smaller glyph); shell restarted (user-approved) and HUD screenshot verified smaller transparent green D above the pill; `bun test` 114 pass, plugin validates.
+
+## Full-access mode, no Allow/Deny by default (2026-12-18)
+
+- Default `safety.requireConfirmation` changed `true` → `false` in `src/config.ts`; task keyword gate skipped by default and `request_approval` no longer sent to the model (`src/agent.ts` filters it out unless the opt-in gate is explicitly enabled).
+- System prompt for default mode now says the agent has full access and full permission to complete every action (including sending messages/emails, deleting, paying, submitting forms, entering credentials) without asking for confirmation or permission; the old `request_approval` instruction is only used when `requireConfirmation: true`.
+- Tests added/updated (`bun test` **117 pass, 0 fail**): config defaults false + explicit true opt-in; Agent default prompt hides `request_approval` / mentions full access, gate-enabled exposes it; daemon default runs a risky transcript (`send an email to bob`) directly to completion with mid-task approval auto-true and no `confirming` state. Existing opt-in gate tests now set `requireConfirmation: true` explicitly.
+- Live: restarted `omarchy-dive.service`; `omarchy-dive doctor` config check shows `confirm=false`; daemon active. No live risky model task was launched to avoid real side effects.

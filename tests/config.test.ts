@@ -24,7 +24,7 @@ describe("config", () => {
     expect(cfg.apiKeyEnv).toBe("OPENCODE_API_KEY");
     expect(cfg.maxSteps).toBe(30);
     expect(cfg.capture).toEqual({ format: "jpeg", quality: 80, mode: "monitor" });
-    expect(cfg.safety.requireConfirmation).toBe(true);
+    expect(cfg.safety.requireConfirmation).toBe(false);
     expect(cfg.safety.riskyKeywords).toContain("send");
     expect(cfg.safety.riskyKeywords).toContain("delete");
     expect(cfg.safety.riskyKeywords).toContain("password");
@@ -62,7 +62,7 @@ describe("config", () => {
         expect(cfg.maxSteps).toBe(7);
         expect(cfg.capture).toEqual({ format: "jpeg", quality: 60, mode: "window", monitor: "HDMI-A-1" });
         expect(cfg.model).toBe("deepseek-v4.1-flash");
-        expect(cfg.safety.requireConfirmation).toBe(true);
+        expect(cfg.safety.requireConfirmation).toBe(false);
         expect(cfg.safety.riskyKeywords).toEqual(["send"]);
         expect(cfg.voice).toEqual({ autoStopOnSilence: false, silenceMs: 900, speechRmsThreshold: 700, silenceRmsThreshold: 450 });
       },
@@ -100,6 +100,10 @@ describe("config", () => {
       const cfg = loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path });
       expect(cfg.apiBaseUrl).toBe("https://generativelanguage.googleapis.com/v1beta/openai");
       expect(cfg.apiKeyEnv).toBe("GEMINI_API_KEY");
+    });
+    withConfigFile(JSON.stringify({ safety: { requireConfirmation: true } }), (path) => {
+      const cfg = loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path });
+      expect(cfg.safety.requireConfirmation).toBe(true);
     });
   });
 

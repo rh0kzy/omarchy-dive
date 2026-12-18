@@ -239,7 +239,7 @@ describe("OpenDiveDaemon", () => {
     let seen = "";
     const daemon = new OpenDiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: defaultConfig(),
+      config: { ...defaultConfig(), safety: { ...defaultConfig().safety, requireConfirmation: true } },
       paths,
       hex,
       sleep: async () => {},
@@ -292,7 +292,7 @@ describe("OpenDiveDaemon", () => {
     const approvals: boolean[] = [];
     const daemon = new OpenDiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: defaultConfig(),
+      config: { ...defaultConfig(), safety: { ...defaultConfig().safety, requireConfirmation: true } },
       paths,
       hex,
       sleep: async () => {},
@@ -333,7 +333,7 @@ describe("OpenDiveDaemon", () => {
     let runs = 0;
     const daemon = new OpenDiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: defaultConfig(),
+      config: { ...defaultConfig(), safety: { ...defaultConfig().safety, requireConfirmation: true } },
       paths,
       hex,
       sleep: async () => {},
@@ -390,6 +390,35 @@ describe("OpenDiveDaemon", () => {
     } finally {
       await offDaemon.close();
       rmSync(offPaths.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("default config gives full access without task or action confirmation", async () => {
+    const { dir, paths } = makePaths();
+    const { hex } = makeHex();
+    let seen = "";
+    const daemon = new OpenDiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      config: defaultConfig(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () => async (transcript: string, _signal: AbortSignal, hooks: AgentHooks) => {
+        seen = transcript;
+        const approved = await hooks.onRequestApproval!({ action: "Send email", detail: "To bob@example.com" });
+        return { finalMessage: approved ? "full access done" : "denied", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      const asked = await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "send an email to bob" });
+      expect(asked.ok).toBe(true);
+      expect(asked.message).not.toBe("Waiting for confirmation...");
+      await waitFor(() => seen === "send an email to bob" && daemon.getState().phase === "idle" && daemon.getState().message === "full access done");
+      expect(daemon.getState().confirmation).toBeUndefined();
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

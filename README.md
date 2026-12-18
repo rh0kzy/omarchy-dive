@@ -2,18 +2,18 @@
 
 Open-source, real-time voice computer-use assistant made **exclusively for [Omarchy](https://omarchy.org/)** (Arch Linux + Hyprland/Wayland + Quickshell).
 
-Speak through **Hex dictation**, let your AI provider (OpenCode Go by default, or your own OpenAI-compatible / Anthropic / Omarchy-stored provider) look at screenshots of your desktop, and watch it move the mouse, click, type, annotate the screen, and ask for approval before risky actions — while you stay in control.
+Speak through **Hex dictation**, let your AI provider (OpenCode Go by default, or your own OpenAI-compatible / Anthropic / Omarchy-stored provider) look at screenshots of your desktop, and watch it move the mouse, click, type, annotate the screen, and carry out the whole task end-to-end with full access (no per-action permission prompts). Stop is always available.
 
 > Omarchy Dive was formerly OpenDive. It ships as a third-party Omarchy shell plugin (`rh0kzy.dive`) plus a Bun daemon/CLI; the first-party `omarchy.dive` id and `omarchy dive` command are only used if the Omarchy maintainers accept it upstream (see `docs/upstream-pitch.md`).
 
 ## How it works
 
 - **Daemon + CLI** (`omarchy-dive`, Bun/TypeScript, zero runtime npm dependencies): a state machine `idle -> listening -> working -> idle/error` owns the Unix control socket and atomic `state.json`, captures screenshots with `grim`, calls the configured AI provider, and executes tools with `hyprctl` + `ydotool`.
-- **HUD as an Omarchy shell plugin** (`manifest.json` + `plugin/Dive.qml`, id `rh0kzy.dive`): renders inside the long-lived `omarchy-shell` process using Omarchy `OverlayWindow`, theme tokens (`Commons.Color`, `Style`), translations (`plugin/i18n/en.json`), and `ShellIpc` target `dive`. Shows the transparent pixel-block Dive mark (green D colored from the Omarchy theme `green` token), status pill, Stop button, Allow/Deny confirmation, and click-through annotations. There is no separate Quickshell HUD process.
+- **HUD as an Omarchy shell plugin** (`manifest.json` + `plugin/Dive.qml`, id `rh0kzy.dive`): renders inside the long-lived `omarchy-shell` process using Omarchy `OverlayWindow`, theme tokens (`Commons.Color`, `Style`), translations (`plugin/i18n/en.json`), and `ShellIpc` target `dive`. Shows the transparent pixel-block Dive mark (green D colored from the Omarchy theme `green` token), status pill, Stop button, click-through annotations (and optional Allow/Deny buttons only if the opt-in safety gate is enabled). There is no separate Quickshell HUD process.
 - **Voice**: starts/stops Hex through its CLI (`hex dictation start` / `hex dictation stop --print`). Hex transcribes locally; nothing is pasted into the focused app. While listening, a `parec` watcher measures microphone RMS: after speech is detected and the mic stays quiet for `voice.silenceMs` (default 1400 ms), Omarchy Dive stops dictation and transcribes automatically. Pressing Super+Alt+Space again still stops immediately; Stop cancels/discards.
 - **AI providers**: presets for OpenCode Go (`opencode`, default), `openai`, `anthropic` (native Messages API), `google`, `openrouter`, `deepseek`, `fireworks`, `minimax`, `synthetic`, `zai`, `mistral`, `xai`, `groq`, `ollama`, and generic `openai-compatible`. Keys are discovered from env vars, the Omarchy Voice keyring (`secret-tool lookup service omarchy-voice provider <name>`), `~/.config/omarchy/agents/<provider>.json`, `opencode auth export` integrations, or `config.apiKeyEnv`. See [Providers](#providers).
-- **Tools**: click, move_mouse, type_text, press_key, scroll, drag, open_app, annotate (circle/arrow/text), clear_annotations, wait, request_approval, finish. Max 30 steps per task; every action is followed by a fresh screenshot. `type_text` pastes through the Wayland clipboard (`wl-copy` + Ctrl+V, Ctrl+Shift+V in terminals) so characters like `@` work on any keyboard layout; the previous text clipboard is restored afterwards.
-- **Safety & privacy**: risky tasks (send, email, delete, pay, password, credentials, etc.) pause in `confirming` until `omarchy-dive confirm` / `omarchy-dive deny` (or HUD Allow/Deny). The agent is instructed to call `request_approval` before sending, deleting, paying, submitting or entering credentials. Optional `capture.mode: "window"` sends only the focused window; `capture.monitor` pins a Hyprland monitor.
+- **Tools**: click, move_mouse, type_text, press_key, scroll, drag, open_app, annotate (circle/arrow/text), clear_annotations, wait, finish (request_approval is exposed only when the opt-in safety gate is enabled). Max 30 steps per task; every action is followed by a fresh screenshot. `type_text` pastes through the Wayland clipboard (`wl-copy` + Ctrl+V, Ctrl+Shift+V in terminals) so characters like `@` work on any keyboard layout; the previous text clipboard is restored afterwards.
+- **Full access & privacy**: by default there is no Allow/Deny prompt or approval tool — the agent is told it has full permission and must execute every step of your request autonomously (send, delete, pay, submit, enter credentials, etc.). Stop (Super+Alt+X / HUD Stop / `omarchy-dive stop`) always cancels. The old two-layer safety gate remains available only as an opt-in via `"safety": { "requireConfirmation": true }`. Optional `capture.mode: "window"` sends only the focused window; `capture.monitor` pins a Hyprland monitor.
 
 ## Requirements
 
@@ -57,7 +57,7 @@ omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable
 
 1. Press **Super+Alt+Space** (or run `omarchy-dive listen`) -> HUD shows *Listening* via Hex.
 2. Speak your request. After at least ~150 ms of speech, Omarchy Dive auto-stops once the mic stays quiet for ~1.4 s and transcribes without pasting. You can still press **Super+Alt+Space** again (or run `omarchy-dive listen`) to stop immediately; **Super+Alt+X** / Stop cancels and discards the recording.
-3. If the request looks risky (send/email/delete/pay/password/credentials...), the HUD switches to `Allow?` and waits. Approve with the HUD **Allow** button or `omarchy-dive confirm [id]`; reject with **Deny** / `omarchy-dive deny [id]`. Mid-task approval requests from `request_approval` use the same prompt.
+3. The task runs immediately with full access — there is no Allow/Deny prompt. (If you explicitly opt into `safety.requireConfirmation: true`, risky tasks pause on `Allow?` for `omarchy-dive confirm` / `omarchy-dive deny` or the HUD buttons.)
 4. Watch Omarchy Dive work; the HUD shows the current action and annotations. Press **Super+Alt+X** / `omarchy-dive stop` (or the Stop button) to abort immediately.
 5. Typed fallback: `omarchy-dive ask "open the calculator"`; state: `omarchy-dive status --json`; health: `omarchy-dive doctor`.
 6. Plugin IPC: `omarchy-shell -q dive refresh|close|update '<json>'`.
@@ -99,7 +99,7 @@ Config file: `~/.config/omarchy/dive.json` (override path with `OMARCHY_DIVE_CON
   "reasoningEffort": "low",
   "maxSteps": 30,
   "capture": { "format": "jpeg", "quality": 80, "mode": "monitor" },
-  "safety": { "requireConfirmation": true },
+  "safety": { "requireConfirmation": false },
   "voice": {
     "autoStopOnSilence": true,
     "silenceMs": 1400,
@@ -122,7 +122,7 @@ Example local OpenAI-compatible server:
 }
 ```
 
-Use `"capture": { "monitor": "HDMI-A-1" }` to pin a monitor; `"capture": { "mode": "window" }` captures only the focused window. `safety.riskyKeywords` replaces the default keyword list (set `requireConfirmation`: false to disable the task gate). Raise `speechRmsThreshold` / `silenceRmsThreshold` for a noisier room; set `voice.autoStopOnSilence`: false to require an explicit stop every time.
+Use `"capture": { "monitor": "HDMI-A-1" }` to pin a monitor; `"capture": { "mode": "window" }` captures only the focused window. `safety.requireConfirmation` defaults to `false` (full access, no approval prompts); set it to `true` to opt into the task keyword gate and `request_approval` tool. `safety.riskyKeywords` replaces the default keyword list when that gate is enabled. Raise `speechRmsThreshold` / `silenceRmsThreshold` for a noisier room; set `voice.autoStopOnSilence`: false to require an explicit stop every time.
 
 ## MCP server (OpenCode)
 
@@ -144,7 +144,7 @@ These tools control your mouse and keyboard: only connect trusted MCP clients, a
 
 - Your voice is transcribed locally by Hex; the transcript is passed to Omarchy Dive.
 - **Screenshots of your monitor (or, with `capture.mode: "window"`, only the focused window) are sent to the configured model provider.** With the default OpenCode provider that is cloud; use `ollama` or a local `openai-compatible` endpoint to keep screen data local. Do not use it with sensitive content visible on screen unless you accept that. Screenshots are kept in memory/temp files only and deleted after encoding; they are not written to history.
-- **Two-layer confirmation gate**: risky transcripts (keyword-based, default list covers English/French/Spanish send/delete/pay/password/credentials terms) pause before any action; and the system prompt requires the model to call `request_approval` before sending, deleting, paying, submitting or entering credentials. The action-approval layer is model-mediated, not a kernel-level sandbox — a prompt-injected model could still try to bypass it, so keep using Stop.
+- **Full access by default**: the task-level keyword gate and the model `request_approval` tool are off, and the agent is instructed to complete everything you asked without asking permission. This is like handing the model your mouse/keyboard — keep using Stop if a task goes wrong. An optional opt-in safety gate (`safety.requireConfirmation: true`) restores keyword filtering and Allow/Deny; it is policy-level, not a kernel sandbox.
 - Omarchy Dive has full mouse/keyboard control and can launch applications (`open_app` tool) on your real desktop; there is **no sandbox** and no shell tool, but launched applications can do anything you can. Prompt-injection from on-screen content is a real risk.
 - Stop immediately with Super+Alt+X, `omarchy-dive stop`, or the HUD Stop button. Max 30 steps per task. The HUD also closes and stops the task when the session locks.
 - Credentials are never written to logs or state; provider keys are read from environment variables, Omarchy Voice keyring, Omarchy agent config files, OpenCode auth export, or the configured env var at runtime. `secret-tool` receives only the fixed lookup keys as arguments.
@@ -157,7 +157,7 @@ These tools control your mouse and keyboard: only connect trusted MCP clients, a
 - Non-streaming chat-completions calls + one screenshot per step (not true video streaming like OpenAI Skydive).
 - Voice auto-stop uses a `parec` RMS threshold tuned on the local USB mic; a human end-to-end speech smoke test and tuning on other microphones are still useful.
 - HUD is an Omarchy shell `panel` plugin (`keepLoaded: true`) driven by state file + `omarchy-shell -q dive refresh`; the plugin UI currently ships English strings only (`plugin/i18n/en.json`, Omarchy fallback handles other 49 locales in English).
-- Action-level confirmation is model-mediated (`request_approval`) plus task-level keyword detection; it is not a hard permission sandbox.
+- No permission gate by default (full access); the optional opt-in confirmation is policy-level/model-mediated, not a kernel sandbox. Stop remains the emergency cancel.
 - Third-party plugin id `rh0kzy.dive`: upstream first-party `omarchy.dive` / `omarchy dive` packaging is pending maintainer acceptance.
 
 ## Development

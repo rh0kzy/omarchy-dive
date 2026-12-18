@@ -179,3 +179,61 @@ describe("Agent", () => {
     expect(result).toEqual({ finalMessage: "Nothing to do.", steps: 1 });
   });
 });
+
+describe("Agent full access", () => {
+  test("default config hides request_approval and instructs autonomous execution", async () => {
+    let seenTools: string[] = [];
+    let system = "";
+    const agent = new Agent({
+      config: defaultConfig(),
+      token: "t",
+      actuator: {} as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      chat: (async (opts: { tools: Array<{ function: { name: string } }>; messages: Array<{ content: unknown }> }) => {
+        seenTools = opts.tools.map((tool) => tool.function.name);
+        system = String(opts.messages[0].content ?? "");
+        return {
+          content: "done",
+          toolCalls: [],
+          finishReason: "stop",
+          assistantMessage: { role: "assistant", content: "done" },
+        };
+      }) as any,
+      sleep: async () => {},
+    });
+    await agent.run("send an email", new AbortController().signal, {});
+    expect(seenTools).not.toContain("request_approval");
+    expect(seenTools).toContain("finish");
+    expect(system).toMatch(/full access/i);
+    expect(system).not.toContain("request_approval");
+  });
+
+  test("approval tool and instruction remain only if the gate is explicitly enabled", async () => {
+    let seenTools: string[] = [];
+    let system = "";
+    const gateConfig = {
+      ...defaultConfig(),
+      safety: { ...defaultConfig().safety, requireConfirmation: true },
+    };
+    const agent = new Agent({
+      config: gateConfig,
+      token: "t",
+      actuator: {} as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      chat: (async (opts: { tools: Array<{ function: { name: string } }>; messages: Array<{ content: unknown }> }) => {
+        seenTools = opts.tools.map((tool) => tool.function.name);
+        system = String(opts.messages[0].content ?? "");
+        return {
+          content: "done",
+          toolCalls: [],
+          finishReason: "stop",
+          assistantMessage: { role: "assistant", content: "done" },
+        };
+      }) as any,
+      sleep: async () => {},
+    });
+    await agent.run("send an email", new AbortController().signal, {});
+    expect(seenTools).toContain("request_approval");
+    expect(system).toContain("request_approval");
+  });
+});
