@@ -623,6 +623,7 @@ impl LocalTranscriber {
             "the GPU failed while transcribing; reloading the model on the CPU"
         );
         let gpu = self.gpu.take();
+        let screen_terms = self.session.screen_terms().to_vec();
         let mut cpu = Self::load_on(
             &self.paths,
             &self.selection,
@@ -631,6 +632,9 @@ impl LocalTranscriber {
             self.preference,
             &AtomicBool::new(false),
         )?;
+        // The fresh CPU session starts with no capture terms; carry the
+        // active stream/chunk screen terms across the recovery.
+        let _ = cpu.session.replace_screen_terms(screen_terms);
         if let Some(gpu) = &gpu {
             if gpu_health::out_of_memory(error) {
                 cpu.out_of_memory = Some(gpu_health::out_of_memory_failure(

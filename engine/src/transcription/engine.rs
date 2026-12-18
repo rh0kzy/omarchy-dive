@@ -1121,6 +1121,13 @@ pub(crate) fn idle_wait_duration(
     }
 }
 
+/// Whether an idle-unload timeout may refresh/park the model. `recording` is
+/// invoked now (at timeout), never reused from when the wait began: a capture
+/// that starts during a long wait must keep the model loaded.
+fn timeout_can_park(has_model: bool, recording: impl FnOnce() -> bool) -> bool {
+    has_model && !recording()
+}
+
 struct Worker {
     /// Explicit lifecycle of the owned model: empty, loaded, parked, or
     /// reload-failed.
@@ -1312,7 +1319,7 @@ impl Worker {
                 Ok(command) => return Some(command),
                 Err(RecvTimeoutError::Disconnected) => return None,
                 Err(RecvTimeoutError::Timeout) => {
-                    if !is_recording && has_model {
+                    if timeout_can_park(has_model, recording) {
                         self.refresh_stream();
                         if self.idle_since.elapsed() >= after {
                             self.park();
@@ -1723,6 +1730,22 @@ mod tests {
             Duration::from_millis(1),
             "at most one short wait remains before parking"
         );
+    }
+
+    #[test]
+    fn recording_started_during_idle_wait_prevents_parking() {
+        let after = Duration::from_secs(5);
+        let mut recording = false;
+        // The wait duration was computed while nothing recorded: it is the
+        // short timeout that would park the idle model.
+        let wait = idle_wait_duration(after, after, true, recording);
+        assert_eq!(wait, Duration::from_millis(1));
+        // A capture starts while recv_timeout is blocked; at timeout the
+        // check must see the current state, not the wait-time snapshot.
+        recording = true;
+        assert!(!timeout_can_park(true, || recording));
+        assert!(!timeout_can_park(false, || false));
+        assert!(timeout_can_park(true, || false));
     }
 
     #[test]

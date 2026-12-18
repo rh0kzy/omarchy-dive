@@ -198,7 +198,7 @@ where
     Ok(out)
 }
 
-/// A 16 kHz mono 16-bit PCM WAV piece for `/transcriptions`: the same bytes/// A 16 kHz mono 16-bit PCM WAV piece for `/transcriptions`: the same bytes
+/// A 16 kHz mono 16-bit PCM WAV piece for `/transcriptions`: the same bytes
 /// Hex sends in `wav_bytes` for a decoded piece.
 pub fn wav_piece_bytes(samples: &[f32]) -> Result<Vec<u8>, String> {
     wav_bytes(samples).map_err(|error| format!("{error:?}"))

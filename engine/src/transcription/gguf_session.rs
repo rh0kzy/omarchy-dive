@@ -285,6 +285,11 @@ impl OfflineGgufSession {
         std::mem::replace(&mut self.screen_terms, screen_terms)
     }
 
+    /// The capture screen terms currently applied to this session.
+    pub(crate) fn screen_terms(&self) -> &[String] {
+        &self.screen_terms
+    }
+
     /// `options` with the vocabulary added, read now so a settings change
     /// applies from the next run. Parakeet biases toward it
     /// (`crate::dictation::vocabulary::transcription_bias`): the engine writes a term in
@@ -742,6 +747,9 @@ fn vocabulary_options<'a>(
 ) -> Cow<'a, transcribe_cpp::RunOptions> {
     match vocabulary {
         VocabularySlot::Bias if options.family.is_none() => {
+            if boost == crate::config::VocabularyBoost::Off {
+                return Cow::Borrowed(options);
+            }
             let entries =
                 crate::dictation::vocabulary::prioritize_screen(saved_entries, screen_terms);
             match crate::dictation::vocabulary::bias_for_with_screen(&entries, screen_terms, boost)
@@ -1120,6 +1128,23 @@ mod tests {
             }
             other => panic!("expected Parakeet vocabulary bias, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn boost_off_disables_parakeet_bias_even_with_saved_and_screen_terms() {
+        let saved = vec![entry("Cappuccino")];
+        let screen = vec!["Qdrant".to_string()];
+        let options = transcribe_cpp::RunOptions::default();
+        let effective = vocabulary_options(
+            &options,
+            VocabularySlot::Bias,
+            &screen,
+            true,
+            &saved,
+            VocabularyBoost::Off,
+        );
+        assert!(effective.vocabulary.is_empty());
+        assert!(effective.family.is_none());
     }
 
     #[test]
