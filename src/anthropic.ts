@@ -119,7 +119,7 @@ export async function chatCompletionAnthropic(options: ChatCallOptions): Promise
     const converted = convertMessages(messages);
     const body: Record<string, unknown> = {
       model: config.model,
-      max_tokens: 1024,
+      max_tokens: options.maxTokens ?? 1024,
       messages: converted.messages,
     };
     if (converted.system) body.system = converted.system;

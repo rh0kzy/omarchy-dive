@@ -50,7 +50,7 @@ export async function chatCompletionOpenAI(options: ChatCallOptions): Promise<Ch
       messages,
       tools,
       tool_choice: "auto",
-      max_tokens: 1024,
+      max_tokens: options.maxTokens ?? 1024,
     };
     if (config.provider === "opencode") body.reasoning_effort = config.reasoningEffort;
     let response: Response;

@@ -50,6 +50,7 @@ export interface ChatCallOptions {
   sessionId: string;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  maxTokens?: number;
 }
 
 export interface ChatResult {

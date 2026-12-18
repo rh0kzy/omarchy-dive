@@ -66,6 +66,24 @@ describe("chatCompletion", () => {
     expect(result.finishReason).toBe("tool_calls");
   });
 
+  test("uses custom maxTokens when provided", async () => {
+    let seenBody: any = null;
+    const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
+      seenBody = JSON.parse(String(init?.body));
+      return jsonResponse({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "ok" } }] });
+    }) as typeof fetch;
+    await chatCompletionOpenAI({
+      config: defaultConfig(),
+      token: "t",
+      sessionId: "s",
+      messages: [{ role: "user", content: "hi" }],
+      tools: [],
+      fetchImpl,
+      maxTokens: 2048,
+    });
+    expect(seenBody.max_tokens).toBe(2048);
+  });
+
   test("non-2xx responses throw ModelApiError with server message", async () => {
     const fetchImpl = (async () => jsonResponse({ error: { type: "MissingSessionID", message: "missing header" } }, 400)) as typeof fetch;
     await expect(

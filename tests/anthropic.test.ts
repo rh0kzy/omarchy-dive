@@ -73,6 +73,24 @@ describe("anthropic adapter", () => {
     expect(result).toMatchObject({ content: "Hello", toolCalls: [], finishReason: "end_turn" });
   });
 
+  test("uses custom maxTokens when provided", async () => {
+    let seenBody: any = null;
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      seenBody = JSON.parse(String(init.body));
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" }), { status: 200 });
+    }) as unknown as typeof fetch;
+    await chatCompletionAnthropic({
+      config: cfg,
+      token: "ak",
+      messages: [{ role: "user", content: "hi" }],
+      tools: [],
+      sessionId: "s",
+      fetchImpl,
+      maxTokens: 2048,
+    });
+    expect(seenBody.max_tokens).toBe(2048);
+  });
+
   test("converts tool_use/tool_result and merges adjacent user blocks", async () => {
     let seenBody: any = null;
     const fetchImpl = (async (_url: string, init: RequestInit) => {
