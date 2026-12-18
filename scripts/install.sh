@@ -187,6 +187,11 @@ for unit in omarchy-dive.service; do
 done
 sed -e "s|@VOICE_BIN@|$VOICE_DEST|g" -e "s|@HOME@|$HOME|g" "$REPO_DIR/systemd/omarchy-dive-voice.service.in" > "$UNIT_DIR/omarchy-dive-voice.service"
 
+# Import existing Hex settings, vocabulary, history and models before the voice service starts.
+if ! "$BIN_DIR/omarchy-dive" voice migrate-hex; then
+  echo "Warning: Hex voice migration did not complete; rerun: omarchy-dive voice migrate-hex"
+fi
+
 systemctl --user daemon-reload
 if systemctl --user enable --now omarchy-dive-voice.service; then
   echo "omarchy-dive-voice.service enabled"
@@ -195,11 +200,6 @@ else
 fi
 systemctl --user enable --now omarchy-dive.service
 sleep 1
-
-# Import existing Hex settings, vocabulary, history and models without modifying Hex files.
-if ! "$BIN_DIR/omarchy-dive" voice migrate-hex; then
-  echo "Warning: Hex voice migration did not complete; rerun: omarchy-dive voice migrate-hex"
-fi
 
 echo "Omarchy Dive sends screenshots + transcripts to your configured AI provider."
 echo "Use a local provider (ollama / openai-compatible on 127.0.0.1) to keep data on this machine."

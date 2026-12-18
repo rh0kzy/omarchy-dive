@@ -54,6 +54,16 @@ describe("installer migration", () => {
       const systemctlLog = join(base, "systemctl.log");
       const voiceStub = join(base, "stubs", "omarchy-dive-voice");
       writeExec(voiceStub, "#!/usr/bin/env bash\nexit 0\n");
+      // Stub bun so the CLI wrapper's migrate-hex call is logged, not executed.
+      writeExec(
+        join(home, ".local", "bin", "bun"),
+        `#!/usr/bin/env bash
+if [[ -n \${SYSTEMCTL_LOG:-} ]]; then
+  printf 'cli %s\\n' "$*" >> "$SYSTEMCTL_LOG"
+fi
+exit 0
+`,
+      );
       mkdirSync(join(configHome, "opendive"), { recursive: true });
       writeFileSync(join(configHome, "opendive", "config.json"), JSON.stringify({ provider: "opencode", maxSteps: 12 }));
       mkdirSync(join(home, ".config", "systemd", "user"), { recursive: true });
@@ -140,11 +150,14 @@ describe("installer migration", () => {
 
       const log = readFileSync(systemctlLog, "utf8").split("\n");
       expect(log).toContain("--user daemon-reload");
+      const migrate = log.findIndex((line) => line.startsWith("cli ") && line.includes("src/cli.ts voice migrate-hex"));
+      const reload = log.indexOf("--user daemon-reload");
       const voiceEnable = log.indexOf("--user enable --now omarchy-dive-voice.service");
       const daemonEnable = log.indexOf("--user enable --now omarchy-dive.service");
-      expect(voiceEnable).toBeGreaterThanOrEqual(0);
-      expect(daemonEnable).toBeGreaterThanOrEqual(0);
-      expect(voiceEnable).toBeLessThan(daemonEnable);
+      expect(migrate).toBeGreaterThanOrEqual(0);
+      expect(reload).toBeGreaterThan(migrate);
+      expect(voiceEnable).toBeGreaterThan(reload);
+      expect(daemonEnable).toBeGreaterThan(voiceEnable);
 
       expect(readFileSync(hexSettingsPath, "utf8")).toBe(hexSettings);
       expect(readFileSync(hexHistoryPath, "utf8")).toBe(hexHistory);
@@ -342,9 +355,7 @@ exit 0
       const { repo } = fakeEngineRepo(base);
       const isolatedBin = join(base, "only-cmake");
       mkdirSync(isolatedBin, { recursive: true });
-      const cmakePath = Bun.which("cmake");
-      expect(cmakePath).not.toBeNull();
-      symlinkSync(cmakePath!, join(isolatedBin, "cmake"));
+      writeExec(join(isolatedBin, "cmake"), "#!/usr/bin/env bash\nexit 0\n");
       for (const cmd of ["cat", "dirname", "readlink"]) {
         const resolved = Bun.which(cmd);
         expect(resolved).not.toBeNull();
@@ -352,9 +363,13 @@ exit 0
       }
       const bashPath = Bun.which("bash");
       expect(bashPath).not.toBeNull();
+      const env = { ...process.env, PATH: isolatedBin, HOME: base };
+      delete env.OMARCHY_DIVE_VOICE_BIN;
+      delete env.OMARCHY_DIVE_ENGINE_SKIP_BUILD;
+      delete env.OMARCHY_DIVE_ENGINE_CPU_ONLY;
       const result = Bun.spawnSync([bashPath!, join(repo, "scripts", "build-engine.sh")], {
         cwd: repo,
-        env: { ...process.env, PATH: isolatedBin, HOME: base },
+        env,
       });
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr.toString()).toContain("cargo");

@@ -9,7 +9,7 @@ print_prerequisites() {
 Install the Arch Linux build prerequisites:
   sudo pacman -S --needed rust cmake clang vulkan-headers shaderc
 CPU-only build (skips Vulkan): OMARCHY_DIVE_ENGINE_CPU_ONLY=1 scripts/build-engine.sh
-Or use an existing binary: OMARCHY_DIVE_VOICE_BIN=/path/to/omarchy-dive-voice omarchy-dive install
+Or use an existing binary: OMARCHY_DIVE_VOICE_BIN=/path/to/omarchy-dive-voice bash scripts/install.sh
 EOF
 }
 
