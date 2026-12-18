@@ -182,7 +182,7 @@ export async function captureScreen(options: CaptureOptions): Promise<Screenshot
   const dir = options.tmpDir ?? tmpdir();
   mkdirSync(dir, { recursive: true });
   shotCounter += 1;
-  const path = join(dir, (options.filePrefix ?? "opendive-shot-") + String(process.pid) + "-" + String(Date.now()) + "-" + String(shotCounter) + ".jpg");
+  const path = join(dir, (options.filePrefix ?? "omarchy-dive-shot-") + String(process.pid) + "-" + String(Date.now()) + "-" + String(shotCounter) + ".jpg");
   grimArgs.push(path);
   try {
     const result = await run("grim", grimArgs, { timeoutMs: options.timeoutMs ?? 5000 });

@@ -29,7 +29,7 @@ describe("mcp server", () => {
     expect(response.id).toBe(1);
     expect(response.result.protocolVersion).toBe(LATEST_PROTOCOL_VERSION);
     expect(response.result.capabilities).toEqual({ tools: {} });
-    expect(response.result.serverInfo.name).toBe("opendive");
+    expect(response.result.serverInfo.name).toBe("omarchy-dive");
   });
 
   test("unknown requested protocol versions fall back to the latest", async () => {

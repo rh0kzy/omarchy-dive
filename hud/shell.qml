@@ -6,7 +6,7 @@ import Quickshell.Wayland
 ShellRoot {
   id: root
 
-  readonly property string statePath: Quickshell.env("OPENDIVE_STATE_PATH") || ((Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/opendive/state.json")
+  readonly property string statePath: Quickshell.env("OMARCHY_DIVE_STATE_PATH") || ((Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/omarchy-dive/state.json")
   readonly property string uiFont: "Inter"
   readonly property int orbSize: 96
   readonly property int pillTop: 80
@@ -80,7 +80,7 @@ ShellRoot {
     if (root.phase === "error") return root.error !== "" ? root.error : "Error"
     if (root.message !== "") return root.message
     if (root.transcript !== "") return root.transcript
-    return "OpenDive"
+    return "Omarchy Dive"
   }
 
   readonly property string statusLabel: computeStatus()
@@ -228,7 +228,7 @@ ShellRoot {
       color: "transparent"
       exclusionMode: ExclusionMode.Ignore
       WlrLayershell.layer: WlrLayer.Overlay
-      WlrLayershell.namespace: "opendive-hud"
+      WlrLayershell.namespace: "omarchy-dive-hud"
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
       mask: Region { item: pill }
 
@@ -342,7 +342,7 @@ ShellRoot {
               MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: Quickshell.execDetached(["opendive", "confirm", root.confirmationId])
+                onClicked: Quickshell.execDetached(["omarchy-dive", "confirm", root.confirmationId])
               }
             }
 
@@ -368,7 +368,7 @@ ShellRoot {
               MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: Quickshell.execDetached(["opendive", "deny", root.confirmationId])
+                onClicked: Quickshell.execDetached(["omarchy-dive", "deny", root.confirmationId])
               }
             }
           }
@@ -396,7 +396,7 @@ ShellRoot {
               id: stopArea
               anchors.fill: parent
               cursorShape: Qt.PointingHandCursor
-              onClicked: Quickshell.execDetached(["opendive", "stop"])
+              onClicked: Quickshell.execDetached(["omarchy-dive", "stop"])
             }
           }
         }
@@ -416,7 +416,7 @@ ShellRoot {
       color: "transparent"
       exclusionMode: ExclusionMode.Ignore
       WlrLayershell.layer: WlrLayer.Overlay
-      WlrLayershell.namespace: "opendive-annotations"
+      WlrLayershell.namespace: "omarchy-dive-annotations"
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
       mask: Region {}
 

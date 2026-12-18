@@ -20,7 +20,7 @@ function frameRms(frame: Buffer): number {
 
 /**
  * Adaptive end-of-speech detector fed with signed 16-bit mono PCM.
- * It ignores leading silence (so OpenDive waits for the user to start talking),
+ * It ignores leading silence (so Omarchy Dive waits for the user to start talking),
  * starts speech after two loud frames, and trips once the user has been silent
  * for silenceMs after speech was detected.
  */

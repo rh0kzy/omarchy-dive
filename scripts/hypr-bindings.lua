@@ -1,5 +1,5 @@
--- OpenDive Hyprland bindings.
+-- Omarchy Dive Hyprland bindings.
 -- Add these lines to ~/.config/hypr/bindings.lua (or a Lua file it imports),
 -- then run: hyprctl reload && hyprctl configerrors
-o.bind("SUPER + ALT + SPACE", "OpenDive listen", "opendive listen")
-o.bind("SUPER + ALT + X", "OpenDive stop", "opendive stop")
+o.bind("SUPER + ALT + SPACE", "Omarchy Dive listen", "omarchy-dive listen")
+o.bind("SUPER + ALT + X", "Omarchy Dive stop", "omarchy-dive stop")

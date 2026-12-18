@@ -4,12 +4,12 @@ import { formatDoctor, runDoctor } from "./doctor";
 import { sendControlCommand } from "./state";
 
 const HELP = [
-  "opendive — open-source real-time voice computer-use assistant for Omarchy",
+  "omarchy-dive — open-source real-time voice computer-use assistant for Omarchy",
   "",
   "Commands:",
-  "  daemon            Run the OpenDive daemon in the foreground",
-  "  listen            Toggle Hex dictation to give OpenDive an instruction",
-  "  ask <text>        Give OpenDive a typed instruction (same as voice transcript)",
+  "  daemon            Run the Omarchy Dive daemon in the foreground",
+  "  listen            Toggle Hex dictation to give Omarchy Dive an instruction",
+  "  ask <text>        Give Omarchy Dive a typed instruction (same as voice transcript)",
   "  confirm [id]      Approve a pending risky task/action",
   "  deny [id]         Deny a pending risky task/action",
   "  stop              Stop the current task / cancel listening",
@@ -42,7 +42,7 @@ async function main(argv: string[]): Promise<number> {
         else console.log("phase=" + String((result as { phase?: string }).phase ?? "unknown"));
         return 0;
       } catch {
-        console.error("OpenDive daemon is not running");
+        console.error("Omarchy Dive daemon is not running");
         return 1;
       }
     }
@@ -54,7 +54,7 @@ async function main(argv: string[]): Promise<number> {
         else console.log((result as { message?: string }).message ?? command + ": ok");
         return 0;
       } catch (error) {
-        console.error("Could not reach OpenDive daemon: " + (error instanceof Error ? error.message : String(error)));
+        console.error("Could not reach Omarchy Dive daemon: " + (error instanceof Error ? error.message : String(error)));
         return 1;
       }
     }
@@ -71,14 +71,14 @@ async function main(argv: string[]): Promise<number> {
         if (!flags.has("--json")) console.log(result.message ?? command + ": ok");
         return 0;
       } catch (error) {
-        console.error("Could not reach OpenDive daemon: " + (error instanceof Error ? error.message : String(error)));
+        console.error("Could not reach Omarchy Dive daemon: " + (error instanceof Error ? error.message : String(error)));
         return 1;
       }
     }
     if (command === "ask") {
       const text = args.filter((a) => !a.startsWith("--")).join(" ").trim();
       if (!text) {
-        console.error("Usage: opendive ask <text>");
+        console.error("Usage: omarchy-dive ask <text>");
         return 2;
       }
       const paths = getPaths();
@@ -91,7 +91,7 @@ async function main(argv: string[]): Promise<number> {
         console.log(result.message ?? "Thinking...");
         return 0;
       } catch (error) {
-        console.error("Could not reach OpenDive daemon: " + (error instanceof Error ? error.message : String(error)));
+        console.error("Could not reach Omarchy Dive daemon: " + (error instanceof Error ? error.message : String(error)));
         return 1;
       }
     }

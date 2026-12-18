@@ -1,12 +1,12 @@
 [Unit]
-Description=OpenDive daemon (voice computer-use assistant)
+Description=Omarchy Dive daemon (voice computer-use assistant)
 PartOf=graphical-session.target
 After=graphical-session.target ydotool.service
 Wants=ydotool.service
 
 [Service]
 Type=simple
-ExecStart=@HOME@/.local/bin/opendive daemon
+ExecStart=@HOME@/.local/bin/omarchy-dive daemon
 Restart=on-failure
 RestartSec=2
 Environment=PATH=@HOME@/.local/share/mise/shims:@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin

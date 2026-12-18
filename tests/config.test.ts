@@ -31,11 +31,22 @@ describe("config", () => {
     expect(cfg.voice).toEqual({ autoStopOnSilence: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 });
   });
 
-  test("paths honor env overrides", () => {
+  test("paths use Omarchy Dive config and runtime names", () => {
     const paths = getPaths({ HOME: "/home/u", XDG_CONFIG_HOME: "/cfg", XDG_RUNTIME_DIR: "/run/u" });
-    expect(paths.configPath).toBe("/cfg/opendive/config.json");
-    expect(paths.statePath).toBe("/run/u/opendive/state.json");
-    expect(paths.controlSocket).toBe("/run/u/opendive/control.sock");
+    expect(paths.configPath).toBe("/cfg/omarchy/dive.json");
+    expect(paths.statePath).toBe("/run/u/omarchy-dive/state.json");
+    expect(paths.controlSocket).toBe("/run/u/omarchy-dive/control.sock");
+  });
+
+  test("paths honor OMARCHY_DIVE overrides", () => {
+    const paths = getPaths({
+      HOME: "/home/u",
+      OMARCHY_DIVE_CONFIG: "/x/dive.json",
+      OMARCHY_DIVE_RUNTIME_DIR: "/tmp/dive",
+    });
+    expect(paths.configPath).toBe("/x/dive.json");
+    expect(paths.runtimeDir).toBe("/tmp/dive");
+    expect(paths.statePath).toBe("/tmp/dive/state.json");
   });
 
   test("loads file overrides and merges capture/safety/voice", () => {
@@ -47,7 +58,7 @@ describe("config", () => {
         voice: { silenceMs: 900, autoStopOnSilence: false },
       }),
       (path) => {
-        const cfg = loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path });
+        const cfg = loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path });
         expect(cfg.maxSteps).toBe(7);
         expect(cfg.capture).toEqual({ format: "jpeg", quality: 60, mode: "window", monitor: "HDMI-A-1" });
         expect(cfg.model).toBe("deepseek-v4.1-flash");
@@ -60,7 +71,7 @@ describe("config", () => {
 
   test("provider switch applies sensible defaults and allows overrides", () => {
     withConfigFile(JSON.stringify({ provider: "ollama", model: "qwen2.5vl:7b" }), (path) => {
-      const cfg = loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path });
+      const cfg = loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path });
       expect(cfg.provider).toBe("ollama");
       expect(cfg.apiBaseUrl).toBe("http://127.0.0.1:11434/v1");
       expect(cfg.apiKeyEnv).toBe("");
@@ -69,14 +80,14 @@ describe("config", () => {
     withConfigFile(
       JSON.stringify({ provider: "openai-compatible", apiBaseUrl: "http://127.0.0.1:1234/v1/", model: "local-vlm", apiKeyEnv: "LOCAL_KEY" }),
       (path) => {
-        const cfg = loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path });
+        const cfg = loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path });
         expect(cfg.provider).toBe("openai-compatible");
         expect(cfg.apiBaseUrl).toBe("http://127.0.0.1:1234/v1");
         expect(cfg.apiKeyEnv).toBe("LOCAL_KEY");
       },
     );
     withConfigFile(JSON.stringify({ provider: "openai-compatible" }), (path) => {
-      const cfg = loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path });
+      const cfg = loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path });
       expect(cfg.apiBaseUrl).toBe("https://api.openai.com/v1");
       expect(cfg.apiKeyEnv).toBe("OPENAI_API_KEY");
     });
@@ -84,7 +95,7 @@ describe("config", () => {
 
   test("rejects malformed config", () => {
     withConfigFile("{not json", (path) => {
-      expect(() => loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path })).toThrow(ConfigError);
+      expect(() => loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path })).toThrow(ConfigError);
     });
     const invalid = [
       { maxSteps: -1 },
@@ -101,7 +112,7 @@ describe("config", () => {
     ];
     for (const value of invalid) {
       withConfigFile(JSON.stringify(value), (path) => {
-        expect(() => loadConfig({ HOME: "/home/u", OPENDIVE_CONFIG: path })).toThrow(ConfigError);
+        expect(() => loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path })).toThrow(ConfigError);
       });
     }
   });

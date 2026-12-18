@@ -33,7 +33,7 @@ export async function runMcpServer(options: McpServerOptions = {}): Promise<void
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
   const tools = options.tools ?? MCP_TOOL_DEFINITIONS;
-  const serverInfo = options.serverInfo ?? { name: "opendive", version: "0.1.0" };
+  const serverInfo = options.serverInfo ?? { name: "omarchy-dive", version: "0.1.0" };
   const callTool = options.callTool ?? defaultCallTool();
 
   const write = (message: Record<string, unknown>): void => {

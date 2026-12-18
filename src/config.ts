@@ -92,13 +92,13 @@ export function defaultConfig(): Config {
 export function getPaths(env: NodeJS.ProcessEnv = process.env): OpenDivePaths {
   const home = env.HOME || homedir();
   const configRoot = env.XDG_CONFIG_HOME || join(home, ".config");
-  const configDir = join(configRoot, "opendive");
+  const configDir = join(configRoot, "omarchy");
   const runtimeRoot =
-    env.OPENDIVE_RUNTIME_DIR ||
-    join(env.XDG_RUNTIME_DIR || join(tmpdir(), "opendive-" + String(process.getuid?.() ?? 0)), "opendive");
+    env.OMARCHY_DIVE_RUNTIME_DIR ||
+    join(env.XDG_RUNTIME_DIR || join(tmpdir(), "omarchy-dive-" + String(process.getuid?.() ?? 0)), "omarchy-dive");
   return {
     configDir,
-    configPath: join(configDir, "config.json"),
+    configPath: env.OMARCHY_DIVE_CONFIG || join(configDir, "dive.json"),
     runtimeDir: runtimeRoot,
     statePath: join(runtimeRoot, "state.json"),
     controlSocket: join(runtimeRoot, "control.sock"),
@@ -213,7 +213,7 @@ function applyConfigFile(base: Config, raw: unknown): Config {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const base = defaultConfig();
-  const path = env.OPENDIVE_CONFIG || getPaths(env).configPath;
+  const path = env.OMARCHY_DIVE_CONFIG || getPaths(env).configPath;
   if (!existsSync(path)) return base;
   let parsed: unknown;
   try {

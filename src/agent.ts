@@ -29,7 +29,7 @@ export interface AgentResult {
 }
 
 const SYSTEM_PROMPT = [
-  "You are OpenDive, a voice-controlled computer-use assistant on Omarchy Linux (Hyprland/Wayland).",
+  "You are Omarchy Dive, a voice-controlled computer-use assistant on Omarchy Linux (Hyprland/Wayland).",
   "You see screenshots of the user's desktop and control the real mouse and keyboard through tools.",
   "Coordinates passed to click, move_mouse, drag and annotate are pixels in the screenshot attached to the latest user message: (0,0) is the top-left, x grows right, y grows down.",
   "The screenshot may show annotations or a small HUD; never click your own HUD or annotations.",
@@ -38,7 +38,7 @@ const SYSTEM_PROMPT = [
   "Before sending a message or email, deleting, paying, submitting an order/form, entering credentials, or doing anything irreversible, you MUST call request_approval with a short description of the action. If the user denies, do not perform the action and call finish explaining that the user declined. Never bypass this.",
   "If the user must do something manually or you need clarification, call finish with a clear message.",
   "When the task succeeds, call finish with a concise description of what you did. Do not claim success without seeing the result.",
-  "Never modify the OpenDive settings, API credentials, or files unless the user explicitly asked.",
+  "Never modify the Omarchy Dive settings, API credentials, or files unless the user explicitly asked.",
 ].join("\n");
 
 function defaultSleep(ms: number): Promise<void> {
@@ -84,7 +84,7 @@ export class Agent {
     this.config = deps.config;
     this.actuator = deps.actuator;
     this.token = deps.token;
-    this.sessionId = deps.sessionId ?? ("opendive-" + crypto.randomUUID());
+    this.sessionId = deps.sessionId ?? ("omarchy-dive-" + crypto.randomUUID());
     this.captureFn = deps.capture ?? ((config) => captureScreen({ config: config.capture, maxBytes: config.maxScreenshotBytes }));
     this.chatFn = deps.chat ?? chatCompletion;
     this.sleepFn = deps.sleep ?? defaultSleep;

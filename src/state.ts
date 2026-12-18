@@ -181,7 +181,7 @@ export function sendControlCommand(
       if (settled) return;
       settled = true;
       socket.destroy();
-      reject(new Error("timed out waiting for OpenDive daemon"));
+      reject(new Error("timed out waiting for Omarchy Dive daemon"));
     }, timeoutMs);
     const finish = (error: Error | null, response?: ControlResponse) => {
       if (settled) return;

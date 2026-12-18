@@ -109,7 +109,7 @@ export class OpenDiveDaemon {
     try {
       this.writeStateFn(this.paths.statePath, this.state);
     } catch (error) {
-      console.error("opendive: failed to write state: " + (error instanceof Error ? error.message : String(error)));
+      console.error("omarchy-dive: failed to write state: " + (error instanceof Error ? error.message : String(error)));
     }
   }
 
@@ -496,7 +496,7 @@ export async function runDaemon(options: Partial<DaemonOptions> = {}): Promise<O
   const config = options.config ?? loadConfig(options.env ?? process.env);
   const daemon = new OpenDiveDaemon({ ...options, config });
   await daemon.start();
-  console.log("opendive daemon listening on " + daemon.paths.controlSocket);
+  console.log("omarchy-dive daemon listening on " + daemon.paths.controlSocket);
   await new Promise<void>((resolve) => {
     const stop = () => {
       process.off("SIGINT", stop);

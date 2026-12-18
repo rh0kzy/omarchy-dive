@@ -1,10 +1,10 @@
 {
-  "name": "opendive",
+  "name": "omarchy-dive",
   "version": "0.1.0",
-  "description": "Open-source real-time voice computer-use assistant for Omarchy",
+  "description": "Voice computer-use assistant for Omarchy",
   "license": "MIT",
   "type": "module",
-  "bin": { "opendive": "./bin/opendive" },
+  "bin": { "omarchy-dive": "./bin/omarchy-dive" },
   "scripts": {
     "test": "bun test",
     "doctor": "bun run src/cli.ts doctor",

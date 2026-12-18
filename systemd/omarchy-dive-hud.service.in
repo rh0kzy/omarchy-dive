@@ -1,7 +1,7 @@
 [Unit]
-Description=OpenDive Quickshell HUD
+Description=Omarchy Dive Quickshell HUD
 PartOf=graphical-session.target
-After=graphical-session.target opendive.service
+After=graphical-session.target omarchy-dive.service
 
 [Service]
 Type=simple
