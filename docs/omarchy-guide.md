@@ -1,6 +1,6 @@
 # Omarchy 4.6 — how it works, its skills, what it can and cannot do
 
-Verified on this machine on 2026-12-18: Omarchy `4.6.0.r9510.g94e09f0-1`, Hyprland/Wayland, Quickshell shell (`omarchy-shell`), Bun not shipped by Omarchy (present via mise; `bun` is in Arch `extra`), Hex as the configured dictation backend, `opencode` as the configured default agent.
+Verified on this machine on 2026-12-18: Omarchy `4.6.0.r9510.g94e09f0-1`, Hyprland/Wayland, Quickshell shell (`omarchy-shell`), Bun not shipped by Omarchy (present via mise; `bun` is in Arch `extra`), Hex as the configured dictation backend at verification time (Omarchy Dive now ships its own local voice engine and no longer requires Hex), `opencode` as the configured default agent.
 
 ## 1. What Omarchy is
 
@@ -52,6 +52,8 @@ Omarchy 4.6 ships its own full-duplex voice mode: local audio stack (PipeWire AE
 ### Dictation
 
 `omarchy dictation start|stop|toggle` runs the backend selected with `omarchy default dictation` (`hex`, `superwhisper`, `voxtype`). The Hex adapter (`omarchy-dictation-hex`) uses `hex dictation stop --print` to get text and pastes it through `omarchy-clipboard-paste-text --universal` (Ctrl+Shift+V in terminals). Superwhisper/Voxtype adapters simply trigger the apps (they type/paste themselves).
+
+Omarchy Dive does not use this path: it ships its own local voice engine (`omarchy-dive-voice`, extracted from Hex) for microphone capture, Silero VAD, transcription, cleanup and history, and does not require Omarchy's dictation default to point at any particular backend.
 
 ## 3. Bundled agent skills
 
@@ -112,14 +114,14 @@ All bar widgets, notifications, menus, overlays, panels and services run inside 
 
 ## 6. Where Omarchy Dive fits today (gap audit)
 
-Omarchy Dive already is Omarchy/Hyprland-only in practice: `hyprctl`, `grim`, `ydotool`, Quickshell, Hex, `wl-clipboard`, systemd user units, Hyprland bindings. The gaps for a truly Omarchy-native plugin are:
+Omarchy Dive already is Omarchy/Hyprland-only in practice: `hyprctl`, `grim`, `ydotool`, Quickshell, `wl-clipboard`, a local Rust voice engine (`omarchy-dive-voice`, extracted from Hex), systemd user units, Hyprland bindings. The gaps for a truly Omarchy-native plugin are:
 
 | Area | Today | Omarchy-native target |
 |---|---|---|
 | Identity | `opendive` package/bin/desktop/service/config `~/.config/opendive/` | Omarchy-branded name, `~/.config/omarchy/dive.json`, `$XDG_RUNTIME_DIR/omarchy-dive/`, plugin id `rh0kzy.dive` (upstream `omarchy.dive`) |
 | HUD | standalone Quickshell config (`qs -p hud`) + `opendive-hud.service`, fixed Skydive palette | Omarchy shell `panel` plugin (`keepLoaded: true`) rendering inside `omarchy-shell`, `Commons` theme tokens, `Translations` i18n, `ShellIpc`, validated by `omarchy plugin validate` and visually checked |
 | AI providers | `opencode` (OpenCode Go), `openai-compatible`, `ollama`; key from env or OpenCode account | OpenAI-compatible presets + native Anthropic Messages adapter; credentials discovered from env, Omarchy voice keyring (`secret-tool service omarchy-voice`), `~/.config/omarchy/agents/*.json`, OpenCode auth export, config `apiKeyEnv`; `provider list/use/test` CLI |
-| Voice/dictation | raw `hex` commands + `parec` VAD auto-stop | keep Hex (Omarchy's default backend), check `omarchy default dictation` == `hex` in doctor; document that Superwhisper/Voxtype adapters don't return text |
+| Voice/dictation | raw `hex` commands + external VAD watcher | local Rust voice engine (`omarchy-dive-voice`, extracted from Hex) with Silero VAD, local STT/Cleanup Tagger, vocabulary, history and API; required engine/service/model checks in doctor; no Hex backend or external VAD helper dependency; migrates Hex models/settings/history/transforms non-destructively |
 | Installer | links bin, systemd services, desktop entry, dock pin, asks user to edit bindings | installs shell plugin into `~/.config/omarchy/plugins/rh0kzy.dive/`, enables via `omarchy plugin enable`, migrates old config, removes old HUD service, keeps user editing bindings snippet |
 | Safety/privacy | keyword gate + model `request_approval` + Stop | keep, document alongside Omarchy Voice's destructive-action confirmations; one consent UX in HUD |
 | MCP | `opendive mcp` stdio server | rename to `omarchy-dive mcp`, update docs/wiring |
