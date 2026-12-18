@@ -5,6 +5,8 @@ import { checkProvider } from "./provider";
 import { formatProviderList, listProviders, useProvider } from "./provider-cli";
 import { formatDoctor, runDoctor } from "./doctor";
 import { sendControlCommand } from "./state";
+import { createDefaultVoiceCliDeps, runVoiceCli, voiceHelpText } from "./voice-cli";
+import type { VoiceCliDeps } from "./voice-cli";
 
 const HELP = [
   "omarchy-dive — open-source real-time voice computer-use assistant for Omarchy",
@@ -24,15 +26,22 @@ const HELP = [
   "  provider list     List AI providers and detected credentials",
   "  provider use <provider> [model]  Switch provider/model in the config file",
   "  provider test     Check the current provider credentials and /models endpoint",
+  "  voice <command>   Manage local voice dictation, models, vocabulary, history and settings",
+  "  voice status      Show local voice engine status",
+  "  voice dictate     Start, stop, toggle or cancel dictation",
+  "  voice transcribe <file>  Transcribe an audio file locally",
   "  help              Show this help",
   "",
 ].join("\n");
 
-async function main(argv: string[]): Promise<number> {
+export async function main(
+  argv: string[],
+  voiceDepsFactory?: () => Promise<VoiceCliDeps> | VoiceCliDeps,
+): Promise<number> {
   const [command = "help", ...args] = argv;
   const flags = new Set(args.filter((a) => a.startsWith("--")));
   try {
-    if (command === "help" || flags.has("--help") || command === "-h") {
+    if (command === "help" || command === "-h" || (flags.has("--help") && command !== "voice")) {
       console.log(HELP);
       return 0;
     }
@@ -141,6 +150,21 @@ async function main(argv: string[]): Promise<number> {
         }
       }
       return 0;
+    }
+    if (command === "voice") {
+      const isVoiceHelp =
+        args.length > 0 &&
+        (args[0] === "help" ||
+          args[0] === "--help" ||
+          args[0] === "-h" ||
+          args.includes("--help") ||
+          args.includes("-h"));
+      if (isVoiceHelp) {
+        console.log(voiceHelpText());
+        return 0;
+      }
+      const deps = await (voiceDepsFactory ? voiceDepsFactory() : createDefaultVoiceCliDeps());
+      return await runVoiceCli(args, deps);
     }
     if (command === "provider") {
       const [sub = "list", ...rest] = args;
