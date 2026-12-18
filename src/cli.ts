@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { readAudit } from "./audit";
 import { loadConfig, ConfigError, getPaths, ProviderName } from "./config";
 import { checkProvider } from "./provider";
 import { formatProviderList, listProviders, useProvider } from "./provider-cli";
@@ -15,6 +16,7 @@ const HELP = [
   "  confirm [id]      Approve a pending risky task/action",
   "  deny [id]         Deny a pending risky task/action",
   "  quick [--rewrite] [--raw]  Dictate cleaned text at the cursor (--rewrite rewrites selected/copied text)",
+  "  history [--limit N]  Show the local tool-call audit log",
   "  stop              Stop the current task / cancel listening",
   "  status [--json]   Show daemon state",
   "  doctor [--json]   Check required tools and configuration",
@@ -118,6 +120,27 @@ async function main(argv: string[]): Promise<number> {
         console.error("Could not reach Omarchy Dive daemon: " + (error instanceof Error ? error.message : String(error)));
         return 1;
       }
+    }
+    if (command === "history") {
+      const limitArg = args.find((a) => !a.startsWith("--"));
+      let limit = 20;
+      if (limitArg !== undefined) {
+        const parsed = Number(limitArg);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 500) {
+          console.error("Usage: omarchy-dive history [--limit N] [--json]");
+          return 2;
+        }
+        limit = parsed;
+      }
+      const paths = getPaths();
+      const entries = readAudit(paths.auditPath, limit);
+      if (flags.has("--json")) console.log(JSON.stringify(entries, null, 2));
+      else {
+        for (const entry of entries) {
+          console.log(entry.time + " " + entry.name + (entry.detail ? " " + entry.detail : ""));
+        }
+      }
+      return 0;
     }
     if (command === "provider") {
       const [sub = "list", ...rest] = args;

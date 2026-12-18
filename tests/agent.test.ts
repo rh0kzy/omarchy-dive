@@ -240,3 +240,26 @@ describe("Agent safety gate", () => {
     expect(system).not.toContain("request_approval");
   });
 });
+
+test("forwards each tool call to onToolCall hook", async () => {
+  const seen: ToolCall[] = [];
+  const fakeActuator = {
+    click: async () => {},
+  } as unknown as Actuator;
+  const responses = [
+    toolResult(call("click", { x: 10, y: 10 })),
+    toolResult(call("finish", { message: "done" }, "c2")),
+  ];
+  const agent = new Agent({
+    config: defaultConfig(),
+    token: "t",
+    actuator: fakeActuator,
+    capture: async () => shot("data:image/jpeg;base64,A"),
+    chat: (async () => responses.shift()) as any,
+    sleep: async () => {},
+  });
+  await agent.run("click it", new AbortController().signal, {
+    onToolCall: (toolCall) => seen.push(toolCall),
+  });
+  expect(seen.map((toolCall) => toolCall.function.name)).toEqual(["click", "finish"]);
+});

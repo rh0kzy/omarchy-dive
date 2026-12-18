@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { appendAudit, type AuditEntry, summarizeToolCall } from "./audit";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { Agent, AgentHooks, AgentResult } from "./agent";
 import { Actuator } from "./actuator";
@@ -48,6 +49,7 @@ export interface DaemonOptions {
   readSelection?: () => Promise<string>;
   typeText?: (text: string) => Promise<void>;
   createQuickRunner?: (config: Config, env: NodeJS.ProcessEnv) => DaemonQuickRunner;
+  appendAudit?: (entry: AuditEntry) => void;
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -107,6 +109,7 @@ export class DiveDaemon {
   private readSelectionFn: () => Promise<string>;
   private typeTextFn: (text: string) => Promise<void>;
   private createQuickRunnerFn: (config: Config, env: NodeJS.ProcessEnv) => DaemonQuickRunner;
+  private appendAuditFn: (entry: AuditEntry) => void;
 
   constructor(options: DaemonOptions) {
     this.config = options.config;
@@ -121,6 +124,16 @@ export class DiveDaemon {
     this.readSelectionFn = options.readSelection ?? readSelectionText;
     this.typeTextFn = options.typeText ?? ((text) => new Actuator().type(text));
     this.createQuickRunnerFn = options.createQuickRunner ?? defaultCreateQuickRunner;
+    this.appendAuditFn =
+      options.appendAudit ??
+      ((entry) => {
+        if (!this.paths.auditPath) return;
+        try {
+          appendAudit(this.paths.auditPath, entry);
+        } catch {
+          // best effort audit; never break a task
+        }
+      });
     this.reloadConfigFn =
       options.reloadConfig ??
       (() => {
@@ -675,6 +688,16 @@ export class DiveDaemon {
           if (mySeq === this.seq) this.setState({ hideHud: false });
         },
         onRequestApproval: (request) => this.waitForApproval(request, mySeq, controller.signal),
+        onToolCall: (call) => {
+          if (mySeq !== this.seq) return;
+          const summary = summarizeToolCall(call);
+          this.appendAuditFn({
+            time: new Date().toISOString(),
+            kind: "tool",
+            name: summary.name,
+            detail: summary.detail,
+          });
+        },
       };
       const result = await runner(transcript, controller.signal, hooks);
       if (mySeq !== this.seq) return;

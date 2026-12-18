@@ -18,6 +18,8 @@ function makePaths() {
       runtimeDir: join(dir, "run"),
       statePath: join(dir, "run", "state.json"),
       controlSocket: join(dir, "run", "control.sock"),
+      stateDir: join(dir, "state"),
+      auditPath: join(dir, "state", "audit.jsonl"),
     },
   };
 }
@@ -1176,6 +1178,43 @@ describe("DiveDaemon", () => {
       expect(asked.ok).toBe(true);
       expect(asked.message).not.toBe("Waiting for confirmation...");
       await waitFor(() => seen === "click the button" && daemon.getState().phase === "idle" && daemon.getState().message === "done");
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("tool calls are audited with redacted summaries", async () => {
+    const { dir, paths } = makePaths();
+    const { hex } = makeHex();
+    const entries: unknown[] = [];
+    let seen = "";
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      appendAudit: (entry) => {
+        entries.push(entry);
+      },
+      createRunner: () => async (transcript: string, _signal: AbortSignal, hooks: AgentHooks) => {
+        seen = transcript;
+        hooks.onToolCall?.({
+          id: "1",
+          type: "function",
+          function: { name: "type_text", arguments: JSON.stringify({ text: "hunter2" }) },
+        });
+        return { finalMessage: "done", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "click the button" });
+      await waitFor(() => seen === "click the button" && daemon.getState().phase === "idle");
+      expect(entries.length).toBe(1);
+      expect(entries[0]).toMatchObject({ kind: "tool", name: "type_text", detail: "chars=7" });
+      expect(typeof (entries[0] as { time?: unknown }).time).toBe("string");
+      expect(JSON.stringify(entries)).not.toContain("hunter2");
     } finally {
       await daemon.close();
       rmSync(dir, { recursive: true, force: true });

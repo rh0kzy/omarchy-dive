@@ -21,6 +21,7 @@ export interface AgentHooks {
   onBeforeCapture?: () => Promise<void> | void;
   onAfterCapture?: () => Promise<void> | void;
   onRequestApproval?: (request: { action: string; detail: string }) => Promise<boolean>;
+  onToolCall?: (call: ToolCall) => void;
 }
 
 export interface AgentResult {
@@ -163,6 +164,7 @@ export class Agent {
             ? (action, detail) => hooks.onRequestApproval!({ action, detail })
             : async () => !this.config.safety.requireConfirmation,
         };
+        hooks.onToolCall?.(call);
         const execution = await executeToolCall(call, ctx);
         messages.push({ role: "tool", tool_call_id: call.id, content: execution.output });
         if (execution.finished) {

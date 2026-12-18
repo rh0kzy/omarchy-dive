@@ -86,10 +86,14 @@ describe("config", () => {
   });
 
   test("paths use Omarchy Dive config and runtime names", () => {
-    const paths = getPaths({ HOME: "/home/u", XDG_CONFIG_HOME: "/cfg", XDG_RUNTIME_DIR: "/run/u" });
+    const paths = getPaths({ HOME: "/home/u", XDG_CONFIG_HOME: "/cfg", XDG_RUNTIME_DIR: "/run/u", XDG_STATE_HOME: "/state" });
     expect(paths.configPath).toBe("/cfg/omarchy/dive.json");
     expect(paths.statePath).toBe("/run/u/omarchy-dive/state.json");
     expect(paths.controlSocket).toBe("/run/u/omarchy-dive/control.sock");
+    expect(paths.stateDir).toBe("/state/omarchy-dive");
+    expect(paths.auditPath).toBe("/state/omarchy-dive/audit.jsonl");
+    const overridden = getPaths({ HOME: "/home/u", OMARCHY_DIVE_AUDIT_PATH: "/tmp/a.jsonl" });
+    expect(overridden.auditPath).toBe("/tmp/a.jsonl");
   });
 
   test("paths honor OMARCHY_DIVE overrides", () => {

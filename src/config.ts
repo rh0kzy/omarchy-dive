@@ -69,6 +69,8 @@ export interface DivePaths {
   runtimeDir: string;
   statePath: string;
   controlSocket: string;
+  stateDir: string;
+  auditPath: string;
 }
 
 export class ConfigError extends Error {
@@ -174,12 +176,16 @@ export function getPaths(env: NodeJS.ProcessEnv = process.env): DivePaths {
   const runtimeRoot =
     env.OMARCHY_DIVE_RUNTIME_DIR ||
     join(env.XDG_RUNTIME_DIR || join(tmpdir(), "omarchy-dive-" + String(process.getuid?.() ?? 0)), "omarchy-dive");
+  const stateRoot = env.XDG_STATE_HOME || join(home, ".local", "state");
+  const stateDir = join(stateRoot, "omarchy-dive");
   return {
     configDir,
     configPath: env.OMARCHY_DIVE_CONFIG || join(configDir, "dive.json"),
     runtimeDir: runtimeRoot,
     statePath: join(runtimeRoot, "state.json"),
     controlSocket: join(runtimeRoot, "control.sock"),
+    stateDir,
+    auditPath: env.OMARCHY_DIVE_AUDIT_PATH || join(stateDir, "audit.jsonl"),
   };
 }
 
