@@ -14,6 +14,7 @@ const HELP = [
   "  ask <text>        Give Omarchy Dive a typed instruction (same as voice transcript)",
   "  confirm [id]      Approve a pending risky task/action",
   "  deny [id]         Deny a pending risky task/action",
+  "  quick [--rewrite] [--raw]  Dictate cleaned text at the cursor (--rewrite rewrites selected/copied text)",
   "  stop              Stop the current task / cancel listening",
   "  status [--json]   Show daemon state",
   "  doctor [--json]   Check required tools and configuration",
@@ -94,6 +95,24 @@ async function main(argv: string[]): Promise<number> {
           return 1;
         }
         console.log(result.message ?? "Thinking...");
+        return 0;
+      } catch (error) {
+        console.error("Could not reach Omarchy Dive daemon: " + (error instanceof Error ? error.message : String(error)));
+        return 1;
+      }
+    }
+    if (command === "quick") {
+      const paths = getPaths();
+      const mode: "dictate" | "rewrite" = flags.has("--rewrite") ? "rewrite" : "dictate";
+      const raw = flags.has("--raw");
+      try {
+        const result = await sendControlCommand(paths.controlSocket, { cmd: "quick", mode, raw });
+        if (flags.has("--json")) console.log(JSON.stringify(result));
+        if (!result.ok) {
+          console.error(result.error ?? "quick failed");
+          return 1;
+        }
+        if (!flags.has("--json")) console.log(result.message ?? "Quick write...");
         return 0;
       } catch (error) {
         console.error("Could not reach Omarchy Dive daemon: " + (error instanceof Error ? error.message : String(error)));
