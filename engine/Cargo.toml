@@ -1,0 +1,19 @@
+[package]
+name = "omarchy-dive-voice"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Local voice engine for Omarchy Dive"
+
+[lib]
+name = "omarchy_dive_voice"
+path = "src/lib.rs"
+
+[[bin]]
+name = "omarchy-dive-voice"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"

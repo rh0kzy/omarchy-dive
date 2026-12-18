@@ -1,0 +1,6 @@
+pub mod compat;
+pub mod config;
+pub mod models;
+pub mod paths;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

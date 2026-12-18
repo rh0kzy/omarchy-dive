@@ -17,6 +17,9 @@ dist/
 # Agent workspace (local mission state, not product)
 .opencode/
 
+# Rust build output
+engine/target/
+
 # Local test artifacts
 tmp/
 coverage/
