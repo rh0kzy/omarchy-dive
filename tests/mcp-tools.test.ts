@@ -1,0 +1,116 @@
+import { describe, expect, test } from "bun:test";
+import { callMcpTool, MCP_TOOL_DEFINITIONS } from "../src/mcp-tools";
+import type { McpToolDeps, McpToolSession } from "../src/mcp-tools";
+import type { Actuator } from "../src/actuator";
+import { defaultConfig } from "../src/config";
+import type { RunCommand } from "../src/exec";
+import type { Monitor, Screenshot } from "../src/screen";
+
+const monitor: Monitor = { name: "eDP-1", width: 1920, height: 1080, scale: 1.25, x: 0, y: 0, focused: true };
+
+function fakeActuator(calls: unknown[][], fail = false): Actuator {
+  const record = (name: string) => async (...args: unknown[]) => {
+    if (fail) throw new Error(name + " exploded");
+    calls.push([name, ...args]);
+  };
+  return {
+    click: record("click"),
+    moveTo: record("moveTo"),
+    type: record("type"),
+    key: record("key"),
+    scroll: record("scroll"),
+    drag: record("drag"),
+    openApp: record("openApp"),
+  } as unknown as Actuator;
+}
+
+function monitorsRun(list: Monitor[] = [monitor]): RunCommand {
+  return async () => ({ code: 0, stdout: JSON.stringify(list), stderr: "", timedOut: false });
+}
+
+function deps(overrides: Partial<McpToolDeps> = {}): McpToolDeps {
+  return {
+    actuator: fakeActuator([]),
+    config: defaultConfig(),
+    run: monitorsRun(),
+    sleep: async () => {},
+    session: {},
+    ...overrides,
+  };
+}
+
+const shot: Screenshot = {
+  dataUrl: "data:image/jpeg;base64,AAAA",
+  mime: "image/jpeg",
+  width: 1920,
+  height: 1080,
+  bytes: 3,
+  monitor,
+};
+
+describe("mcp-tools", () => {
+  test("definitions expose screenshot plus computer-use actions only", () => {
+    const names = MCP_TOOL_DEFINITIONS.map((t) => t.name);
+    expect(names).toEqual(["screenshot", "click", "move_mouse", "type_text", "press_key", "scroll", "drag", "open_app", "wait"]);
+    for (const excluded of ["finish", "annotate", "clear_annotations", "request_approval"]) {
+      expect(names).not.toContain(excluded);
+    }
+    for (const tool of MCP_TOOL_DEFINITIONS) {
+      expect(tool.description.length).toBeGreaterThan(0);
+      expect(tool.inputSchema.type).toBe("object");
+    }
+  });
+
+  test("click maps screenshot pixels through the last screenshot monitor", async () => {
+    const calls: unknown[][] = [];
+    const session: McpToolSession = { monitor, screenshotWidth: 1920, screenshotHeight: 1080 };
+    const result = await callMcpTool("click", { x: 960, y: 540, button: "left" }, deps({ actuator: fakeActuator(calls), session }));
+    expect(result.isError).toBeUndefined();
+    expect(calls[0]).toEqual(["click", 768, 432, "left"]);
+    expect(result.content[0]).toEqual({ type: "text", text: "Clicked left at screenshot (960,540), layout (768,432)" });
+  });
+
+  test("click resolves the focused monitor when no screenshot was taken yet", async () => {
+    const calls: unknown[][] = [];
+    const result = await callMcpTool("move_mouse", { x: 960, y: 540 }, deps({ actuator: fakeActuator(calls) }));
+    expect(result.isError).toBeUndefined();
+    expect(calls[0]).toEqual(["moveTo", 768, 432]);
+  });
+
+  test("window capture dimensions from the last screenshot are honored", async () => {
+    const calls: unknown[][] = [];
+    const windowMonitor: Monitor = { name: "window", width: 1175, height: 1315, scale: 1.25, x: 768, y: 22, focused: true };
+    const session: McpToolSession = { monitor: windowMonitor, screenshotWidth: 1175, screenshotHeight: 1315 };
+    await callMcpTool("click", { x: 500, y: 500 }, deps({ actuator: fakeActuator(calls), session }));
+    expect(calls[0]).toEqual(["click", 1168, 422, "left"]);
+  });
+
+  test("screenshot returns image content and updates the session", async () => {
+    const session: McpToolSession = {};
+    const result = await callMcpTool("screenshot", {}, deps({ session, capture: async () => shot }));
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0]).toEqual({ type: "image", data: "AAAA", mimeType: "image/jpeg" });
+    expect(result.content[1]).toEqual({ type: "text", text: "Monitor eDP-1 1920x1080 scale 1.25" });
+    expect(session).toEqual({ monitor, screenshotWidth: 1920, screenshotHeight: 1080 });
+  });
+
+  test("capture failure becomes an isError result, not a throw", async () => {
+    const result = await callMcpTool("screenshot", {}, deps({ capture: async () => { throw new Error("grim screenshot failed"); } }));
+    expect(result.isError).toBe(true);
+    expect(result.content[0]).toEqual({ type: "text", text: "Error: grim screenshot failed" });
+  });
+
+  test("actuator failure becomes an isError result", async () => {
+    const result = await callMcpTool("type_text", { text: "hello" }, deps({ actuator: fakeActuator([], true) }));
+    expect(result.isError).toBe(true);
+    expect((result.content[0] as { text: string }).text).toContain("Error: type exploded");
+  });
+
+  test("unknown or non-exposed tools are rejected", async () => {
+    for (const name of ["finish", "annotate", "request_approval", "nope"]) {
+      const result = await callMcpTool(name, {}, deps());
+      expect(result.isError).toBe(true);
+      expect((result.content[0] as { text: string }).text).toContain("unknown tool");
+    }
+  });
+});
