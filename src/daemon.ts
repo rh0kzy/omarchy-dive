@@ -115,6 +115,7 @@ export class DiveDaemon {
   async close(): Promise<void> {
     this.seq += 1;
     this.listening = false;
+    this.disarmBargeIn();
     this.stopVoiceWatcher();
     this.pendingTask = null;
     this.resolvePendingApproval(false);
@@ -301,6 +302,7 @@ export class DiveDaemon {
     this.pendingTask = null;
     this.resolvePendingApproval(false);
     this.abortTask();
+    this.disarmBargeIn();
     this.stopVoiceWatcher();
     try {
       await this.queueHex(() => this.hex.start());
@@ -517,13 +519,15 @@ export class DiveDaemon {
 
   private stopAll(): ControlResponse {
     const wasListening = this.listening;
+    const wasBargeArmed = this.bargeArmed;
     this.listening = false;
+    this.bargeArmed = false;
     this.stopVoiceWatcher();
     this.seq += 1;
     this.pendingTask = null;
     this.resolvePendingApproval(false);
     this.abortTask();
-    if (wasListening) void this.queueHex(() => this.hex.cancel()).catch(() => {});
+    if (wasListening || wasBargeArmed) void this.queueHex(() => this.hex.cancel()).catch(() => {});
     this.setState({
       phase: "idle",
       message: "Stopped.",
@@ -548,6 +552,7 @@ export class DiveDaemon {
     this.pendingTask = null;
     this.resolvePendingApproval(false);
     this.abortTask();
+    this.disarmBargeIn();
     const result = this.requestTask(text.trim());
     return { ok: true, message: result === "confirming" ? "Waiting for confirmation..." : "Thinking..." };
   }

@@ -23,20 +23,23 @@ function makePaths() {
 }
 
 function makeHex() {
-  const state = { starts: 0, stops: 0, cancels: 0, next: { status: "ok", transcript: "hello" } as HexStopResult, failStart: false };
+  const state = { starts: 0, stops: 0, cancels: 0, ops: [] as string[], next: { status: "ok", transcript: "hello" } as HexStopResult, failStart: false };
   return {
     state,
     hex: {
       start: async () => {
         state.starts += 1;
+        state.ops.push("start");
         if (state.failStart) throw new Error("hex broke");
       },
       stopAndTranscribe: async () => {
         state.stops += 1;
+        state.ops.push("stop");
         return state.next;
       },
       cancel: async () => {
         state.cancels += 1;
+        state.ops.push("cancel");
       },
     },
   };
@@ -739,6 +742,132 @@ describe("DiveDaemon", () => {
       await sendControlCommand(paths.controlSocket, "listen");
       await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Stopped.");
       expect(runs).toBe(0);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("stop while a task is armed cancels Hex and stops the watcher", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    hexState.next = { status: "ok", transcript: "first task" };
+    const mic = makeControlledWatcher();
+    let signal1: AbortSignal | null = null;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: defaultConfig(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () =>
+        async (_transcript: string, signal: AbortSignal) => {
+          signal1 = signal;
+          return new Promise<AgentResult>((_resolve, reject) => {
+            signal.addEventListener("abort", () => {
+              const error = new Error("Aborted");
+              error.name = "AbortError";
+              reject(error);
+            });
+          });
+        },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, "listen");
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "working" && hexState.starts === 2 && mic.hasSpeech());
+      await sendControlCommand(paths.controlSocket, "stop");
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Stopped.");
+      await waitFor(() => hexState.ops.includes("cancel"));
+      expect(signal1!.aborted).toBe(true);
+      expect(hexState.ops.lastIndexOf("start")).toBeLessThan(hexState.ops.lastIndexOf("cancel"));
+      expect(mic.stops()).toBeGreaterThanOrEqual(1);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("listen while working and armed cancels armed Hex before starting fresh dictation", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    hexState.next = { status: "ok", transcript: "first task" };
+    const mic = makeControlledWatcher();
+    let signal1: AbortSignal | null = null;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: defaultConfig(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () =>
+        async (_transcript: string, signal: AbortSignal) => {
+          signal1 = signal;
+          return new Promise<AgentResult>((_resolve, reject) => {
+            signal.addEventListener("abort", () => {
+              const error = new Error("Aborted");
+              error.name = "AbortError";
+              reject(error);
+            });
+          });
+        },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, "listen");
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "working" && hexState.starts === 2 && mic.hasSpeech());
+      const listen = await sendControlCommand(paths.controlSocket, "listen");
+      expect(listen.ok).toBe(true);
+      await waitFor(() => daemon.getState().phase === "listening" && hexState.starts === 3);
+      expect(hexState.ops.slice(-2)).toEqual(["cancel", "start"]);
+      expect(signal1!.aborted).toBe(true);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("ask while armed cancels the armed recording before starting the new task", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    hexState.next = { status: "ok", transcript: "first task" };
+    const mic = makeControlledWatcher();
+    let seen = "";
+    let signal1: AbortSignal | null = null;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: defaultConfig(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () =>
+        async (transcript: string, signal: AbortSignal) => {
+          if (transcript === "first task") {
+            signal1 = signal;
+            return new Promise<AgentResult>((_resolve, reject) => {
+              signal.addEventListener("abort", () => {
+                const error = new Error("Aborted");
+                error.name = "AbortError";
+                reject(error);
+              });
+            });
+          }
+          seen = transcript;
+          return { finalMessage: "done", steps: 1 };
+        },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, "listen");
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "working" && hexState.starts === 2 && mic.hasSpeech());
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "click it" });
+      await waitFor(() => seen === "click it");
+      await waitFor(() => hexState.cancels >= 1);
+      expect(signal1!.aborted).toBe(true);
+      const armedStart = hexState.ops.indexOf("start", hexState.ops.indexOf("start") + 1);
+      expect(hexState.ops.indexOf("cancel")).toBeGreaterThan(armedStart);
     } finally {
       await daemon.close();
       rmSync(dir, { recursive: true, force: true });
