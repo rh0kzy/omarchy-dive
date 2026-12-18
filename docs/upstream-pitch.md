@@ -14,7 +14,7 @@ Suggestions (https://github.com/omacom/omarchy/discussions/categories/suggestion
 
 > Hi Omarchy team,
 >
-> I built **Omarchy Dive** (formerly OpenDive), an Omarchy-only voice computer-use assistant, and would like to offer it for first-party inclusion in a future Omarchy update.
+> I built **Omarchy Dive**, an Omarchy-only voice computer-use assistant, and would like to offer it for first-party inclusion in a future Omarchy update.
 >
 > **What it does**
 > - Press Super+Alt+Space, speak (Hex dictation), and an AI model sees screenshots of your desktop and drives the mouse/keyboard (click, type, keys, scroll, drag, launch apps), annotates the screen, and carries out the whole task end-to-end with full access (no per-task Allow/Deny prompt by default; an optional opt-in safety gate remains available).
@@ -39,7 +39,7 @@ Suggestions (https://github.com/omacom/omarchy/discussions/categories/suggestion
 
 ## Pre-post checklist (all require Aymen's approval)
 
-- [x] Rename GitHub repo `rh0kzy/OpenDive` → `rh0kzy/omarchy-dive` (2026-12-18), local remote updated; **still private** — make public only when approved.
+- [x] Rename GitHub repo to `rh0kzy/omarchy-dive` (2026-12-18), local remote updated; **still private** — make public only when approved.
 - [ ] Tag/release v0.2.0; attach demo GIF/screenshot of HUD + a safe provider switch test.
 - [ ] Package for Arch/Omarchy (AUR `omarchy-dive` or omarchy-pkgs recipe; depends `bun`, `ydotool`, `wl-clipboard`, `grim`; optional `pulseaudio-utils`/`pipewire-pulse` tools for `parec`).
 - [ ] Verify `bash scripts/install.sh` live on Omarchy 4.6 (plugin enabled, HUD renders with state fixtures/live listen, Stop and optional Allow/Deny click through, doctor green).

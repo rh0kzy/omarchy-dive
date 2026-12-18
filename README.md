@@ -25,7 +25,7 @@
   <img alt="Plugin rh0kzy.dive" src="https://img.shields.io/badge/plugin-rh0kzy.dive-7d82d9?style=flat-square">
 </p>
 
-> **Status:** independent third-party Omarchy shell plugin (`rh0kzy.dive`) + Bun daemon/CLI. This repository was renamed from **OpenDive** to **omarchy-dive**; it is **not** an official Omarchy component. If accepted upstream it would become `omarchy.dive` / `omarchy dive` — see [`docs/upstream-pitch.md`](docs/upstream-pitch.md).
+> **Status:** independent third-party Omarchy shell plugin (`rh0kzy.dive`) + Bun daemon/CLI. This repository is **omarchy-dive**; it is **not** an official Omarchy component. If accepted upstream it would become `omarchy.dive` / `omarchy dive` — see [`docs/upstream-pitch.md`](docs/upstream-pitch.md).
 
 ---
 
@@ -362,12 +362,12 @@ tests/                        117 offline tests (config, provider, adapters, age
 
 - **Omarchy logo assets** (`docs/assets/omarchy-logo-light.svg`, `omarchy-logo-dark.svg`, `omarchy-icon.png`) come from `/usr/share/omarchy/` and are included to identify the target OS. Omarchy and its marks belong to the Omarchy project; Omarchy Dive is an independent third-party plugin, not officially endorsed (yet).
 - **Omarchy Dive mark** (`plugin/assets/omarchy-dive.svg`, `docs/assets/omarchy-dive.svg`) is a tall transparent pixel D drawn on Omarchy's 15-unit wordmark grid (3-unit strokes, 1-unit stepped right corners), shaded with five accent bands from Omarchy's `Logo.qml` and a diagonal sheen sweep inspired by `omarchy-branding-about-animation` and the screensaver's `ttfx` effects; the theme template uses Omarchy’s `{{ icon_main }}` → `{{ icon_main_end }}` accent gradient (the same tokens the Papercraft icons draw from).
-- Built on [Quickshell](https://quickshell.org/), [Hyprland](https://hyprland.org/), [Hex](https://hex.run/), [Omarchy](https://omarchy.org/), Bun, and the Omarchy Voice/agent conventions. OpenDive was the project’s former name.
+- Built on [Quickshell](https://quickshell.org/), [Hyprland](https://hyprland.org/), [Hex](https://hex.run/), [Omarchy](https://omarchy.org/), Bun, and the Omarchy Voice/agent conventions.
 - **License:** [MIT](LICENSE).
 
 ## Documentation
 
-- [`docs/omarchy-guide.md`](docs/omarchy-guide.md) — how Omarchy 4.6 works: command groups, plugin system, AI/voice/models layer, bundled skills, capabilities and limits, OpenDive compatibility audit.
+- [`docs/omarchy-guide.md`](docs/omarchy-guide.md) — how Omarchy 4.6 works: command groups, plugin system, AI/voice/models layer, bundled skills, capabilities and limits, Omarchy Dive compatibility audit.
 - [`docs/e2e.md`](docs/e2e.md) — end-to-end verification log (unit tests, live install, HUD render/Stop/Allow-Deny, theme logo, full-access mode).
 - [`docs/superpowers/specs/2026-12-18-omarchy-dive-design.md`](docs/superpowers/specs/2026-12-18-omarchy-dive-design.md) — design spec.
 - [`docs/superpowers/plans/2026-12-18-omarchy-dive.md`](docs/superpowers/plans/2026-12-18-omarchy-dive.md) — implementation plan.

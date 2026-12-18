@@ -107,12 +107,12 @@ All bar widgets, notifications, menus, overlays, panels and services run inside 
 - **Omarchy Voice is not a general computer-use agent.** Cloud API brains are limited (no `use_computer`; only local safe endpoints get desktop control); brain choices are local, three CLI agent subscriptions, or four OpenAI-compatible API providers; no native Anthropic Messages/Gemini APIs; no multi-step screenshot-vision tool loop beyond its local computer tools.
 - **`omarchy agent computer` is not a vision model.** It is an accessibility-tree + pointer automation CLI. Many apps expose no controls (XWayland, terminals, Chromium without accessibility flag); it cannot read notifications/launcher; it has no sandbox; destructive-action safety is policy/confirmation, not kernel enforcement.
 - **Omarchy models need capable hardware.** Local model recipes depend on GPU/RAM; sharing across machines needs Tailscale pairing. Cloud providers receive screenshots/prompts.
-- **No streaming video computer-use** (no Skydive-style continuous WebRTC video + audio-in loop) in Omarchy or OpenDive today.
+- **No streaming video computer-use** (no Skydive-style continuous WebRTC video + audio-in loop) in Omarchy or Omarchy Dive today.
 - **Omarchy manages no arbitrary user commands or aliases** beyond `~/.bashrc`/terminal config; hooks only fire for fixed events (`theme-set`, `font-set`, `post-boot`, `post-update`, `battery-low`, `pre-refresh-pacman`).
 
-## 6. Where OpenDive fits today (gap audit)
+## 6. Where Omarchy Dive fits today (gap audit)
 
-OpenDive already is Omarchy/Hyprland-only in practice: `hyprctl`, `grim`, `ydotool`, Quickshell, Hex, `wl-clipboard`, systemd user units, Hyprland bindings. The gaps for a truly Omarchy-native plugin are:
+Omarchy Dive already is Omarchy/Hyprland-only in practice: `hyprctl`, `grim`, `ydotool`, Quickshell, Hex, `wl-clipboard`, systemd user units, Hyprland bindings. The gaps for a truly Omarchy-native plugin are:
 
 | Area | Today | Omarchy-native target |
 |---|---|---|
