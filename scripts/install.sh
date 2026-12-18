@@ -6,13 +6,35 @@ BIN_DIR="$HOME/.local/bin"
 UNIT_DIR="$HOME/.config/systemd/user"
 DESKTOP_DIR="$HOME/.local/share/applications"
 ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
+PLUGIN_DIR="$HOME/.config/omarchy/plugins/rh0kzy.dive"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/dive"
+
+if ! command -v omarchy >/dev/null 2>&1; then
+  echo "omarchy-dive: Omarchy is required (omarchy CLI not found)" >&2
+  exit 1
+fi
 
 mkdir -p "$BIN_DIR" "$UNIT_DIR" "$DESKTOP_DIR" "$ICON_DIR"
 chmod +x "$REPO_DIR/bin/omarchy-dive" "$REPO_DIR/scripts/install.sh" "$REPO_DIR/scripts/uninstall.sh" 2>/dev/null || true
 ln -sf "$REPO_DIR/bin/omarchy-dive" "$BIN_DIR/omarchy-dive"
+rm -f "$BIN_DIR/opendive"
 
-# Desktop entry + app icon (Skydive-style orb); clicking the dock icon toggles Hex listening.
-cp -f "$REPO_DIR/hud/skydive-orb.svg" "$ICON_DIR/omarchy-dive.svg"
+# Migrate the legacy OpenDive config to the Omarchy-style path.
+OLD_CONFIG="$HOME/.config/opendive/config.json"
+NEW_CONFIG="$HOME/.config/omarchy/dive.json"
+if [[ -f $OLD_CONFIG && ! -f $NEW_CONFIG ]]; then
+  mkdir -p "$HOME/.config/omarchy"
+  cp -f "$OLD_CONFIG" "$NEW_CONFIG"
+  chmod 600 "$NEW_CONFIG" 2>/dev/null || true
+  echo "Migrated config: $OLD_CONFIG -> $NEW_CONFIG"
+fi
+
+# Remove legacy user services.
+systemctl --user disable --now opendive.service opendive-hud.service >/dev/null 2>&1 || true
+rm -f "$UNIT_DIR/opendive.service" "$UNIT_DIR/opendive-hud.service"
+
+# Desktop entry + app icon; clicking the dock icon toggles Hex listening.
+cp -f "$REPO_DIR/plugin/assets/dive-orb.svg" "$ICON_DIR/omarchy-dive.svg"
 cat > "$DESKTOP_DIR/omarchy-dive.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -27,12 +49,51 @@ Categories=Utility;Accessibility;
 Keywords=voice;assistant;ai;computer-use;
 StartupNotify=false
 EOF
+rm -f "$DESKTOP_DIR/opendive.desktop" "$ICON_DIR/opendive.svg"
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
 fi
 if command -v omarchy-dock >/dev/null 2>&1; then
+  omarchy-dock unpin opendive >/dev/null 2>&1 || true
   omarchy-dock pin omarchy-dive >/dev/null 2>&1 || true
 fi
+
+# Install the Omarchy shell plugin HUD.
+if ! omarchy plugin validate "$REPO_DIR"; then
+  echo "omarchy-dive: plugin validation failed for $REPO_DIR" >&2
+  exit 1
+fi
+if [[ -d $PLUGIN_DIR ]]; then
+  backup="$STATE_DIR/plugin-backup-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$backup"
+  cp -R "$PLUGIN_DIR/." "$backup/" 2>/dev/null || true
+fi
+rm -rf "$PLUGIN_DIR"
+mkdir -p "$PLUGIN_DIR"
+cp -f "$REPO_DIR/manifest.json" "$PLUGIN_DIR/manifest.json"
+cp -R "$REPO_DIR/plugin" "$PLUGIN_DIR/plugin"
+
+omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
+discovered=0
+for _ in $(seq 1 40); do
+  if omarchy plugin list --json 2>/dev/null | jq -e 'any(.[]; .id == "rh0kzy.dive")' >/dev/null 2>&1; then
+    discovered=1
+    break
+  fi
+  sleep 0.05
+done
+if (( discovered == 1 )); then
+  if omarchy plugin list --json 2>/dev/null | jq -e 'any(.[]; .id == "rh0kzy.dive" and .enabled == true)' >/dev/null 2>&1; then
+    echo "Plugin rh0kzy.dive already enabled"
+  elif omarchy plugin enable rh0kzy.dive >/dev/null 2>&1; then
+    echo "Plugin rh0kzy.dive enabled"
+  else
+    echo "Warning: could not enable plugin rh0kzy.dive; run: omarchy plugin enable rh0kzy.dive"
+  fi
+else
+  echo "Warning: plugin rh0kzy.dive was not discovered by the running shell"
+fi
+echo "If the HUD does not appear, run: omarchy restart shell"
 
 if systemctl --user list-unit-files ydotool.service >/dev/null 2>&1; then
   if systemctl --user enable --now ydotool.service; then
@@ -42,19 +103,19 @@ if systemctl --user list-unit-files ydotool.service >/dev/null 2>&1; then
   fi
 fi
 
-for unit in omarchy-dive.service omarchy-dive-hud.service; do
+for unit in omarchy-dive.service; do
   sed -e "s|@REPO_DIR@|$REPO_DIR|g" -e "s|@HOME@|$HOME|g" "$REPO_DIR/systemd/$unit.in" > "$UNIT_DIR/$unit"
 done
 
 systemctl --user daemon-reload
-systemctl --user enable --now omarchy-dive.service omarchy-dive-hud.service
+systemctl --user enable --now omarchy-dive.service
 sleep 1
 
 echo
 echo "Omarchy Dive installed from $REPO_DIR"
-echo "  CLI:  $BIN_DIR/omarchy-dive (scaffold wrapper)"
-echo "  App:  $DESKTOP_DIR/omarchy-dive.desktop (pinned to dock when omarchy-dock is available)"
-echo "  HUD:  systemctl --user status omarchy-dive-hud.service"
+echo "  CLI:    $BIN_DIR/omarchy-dive (scaffold wrapper)"
+echo "  App:    $DESKTOP_DIR/omarchy-dive.desktop (pinned to dock when omarchy-dock is available)"
+echo "  Plugin: $PLUGIN_DIR (HUD inside omarchy-shell; restart the shell if it does not appear)"
 echo "  Daemon: systemctl --user status omarchy-dive.service"
 echo
 echo "Add these bindings to $HOME/.config/hypr/bindings.lua, then run 'hyprctl reload':"
