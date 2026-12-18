@@ -7,6 +7,7 @@ pub mod net;
 pub mod paths;
 pub mod rewrite;
 pub mod transcription;
+pub mod transforms;
 
 #[allow(unused_imports)]
 use cpal as _;

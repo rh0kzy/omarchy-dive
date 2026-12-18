@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::compat::{NoopTransformClient, ProcessingObservation, TransformClient};
+use crate::compat::{ProcessingObservation, TransformClient};
 use crate::config::{
     DictationMode, DictationPostProcessing as PostProcessingSettings, DictationProcessingSettings,
     DictationStyle, LabsSettings, VocabularyEntry,
@@ -94,7 +94,7 @@ impl Default for PipelineDeps {
             labs: LabsSettings::default(),
             clean_up_what_i_say: false,
             rewrite: RewriteClient::default(),
-            transformations: Arc::new(NoopTransformClient),
+            transformations: Arc::new(crate::transforms::TransformationClient::default()),
         }
     }
 }
@@ -109,7 +109,7 @@ impl PipelineDeps {
             labs: config.labs.clone(),
             clean_up_what_i_say: config.clean_up_what_i_say,
             rewrite: RewriteClient::default(),
-            transformations: Arc::new(NoopTransformClient),
+            transformations: Arc::new(crate::transforms::TransformationClient::from_env()),
         }
     }
 }
