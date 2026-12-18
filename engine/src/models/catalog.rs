@@ -6,6 +6,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::custom::{self, CustomModelId};
 use super::definitions::{GgufArtifact, MODELS, ModelDefinition, ModelRef, ModelRuntime};
 
 /// A catalog model, or one imported or found on this computer.
@@ -35,6 +36,7 @@ pub enum TranscriptionModelId {
     KbWhisperMedium,
     GraniteSpeech5,
     AppleSpeech,
+    Custom(CustomModelId),
 }
 
 /// The error returned when a name does not name a known model.
@@ -80,7 +82,12 @@ impl TranscriptionModelId {
             Self::KbWhisperMedium => "kb_whisper_medium",
             Self::GraniteSpeech5 => "granite_speech_5",
             Self::AppleSpeech => "apple_speech",
+            Self::Custom(id) => id.as_str(),
         }
+    }
+
+    pub const fn is_custom(self) -> bool {
+        matches!(self, Self::Custom(_))
     }
 }
 
@@ -111,12 +118,17 @@ impl FromStr for TranscriptionModelId {
             "kb_whisper_medium" => Ok(Self::KbWhisperMedium),
             "granite_speech_5" => Ok(Self::GraniteSpeech5),
             "apple_speech" => Ok(Self::AppleSpeech),
-            _ => Err(UnknownModelId(value.to_owned())),
+            _ => CustomModelId::parse(value)
+                .map(Self::Custom)
+                .ok_or_else(|| UnknownModelId(value.to_owned())),
         }
     }
 }
 
 pub fn definition(id: TranscriptionModelId) -> ModelRef {
+    if let TranscriptionModelId::Custom(id) = id {
+        return custom::placeholder_definition(id);
+    }
     ModelRef::Static(
         MODELS
             .iter()
