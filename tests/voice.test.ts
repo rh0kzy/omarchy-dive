@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { SilenceDetector } from "../src/voice";
+import { isStopPhrase, SilenceDetector } from "../src/voice";
 
 function frame(amplitude: number, samples = 800): Buffer {
   const buffer = Buffer.alloc(samples * 2);
@@ -84,6 +84,15 @@ describe("SilenceDetector", () => {
     let triggered = false;
     for (let i = 0; i < 20; i++) triggered = detector.feed(frame(300)) || triggered;
     expect(triggered).toBe(false);
+  });
+
+  test("isStopPhrase detects stop intents only", () => {
+    for (const phrase of ["stop", "Stop!", "CANCEL that.", "never mind", "Arrête-toi.", "para", "olvídalo"]) {
+      expect(isStopPhrase(phrase)).toBe(true);
+    }
+    for (const phrase of ["", "   ", "stop the music", "cancel my appointment", "delete the draft"]) {
+      expect(isStopPhrase(phrase)).toBe(false);
+    }
   });
 
   test("handles arbitrary chunk boundaries", () => {
