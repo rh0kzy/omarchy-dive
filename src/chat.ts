@@ -61,9 +61,10 @@ export interface ChatResult {
 }
 
 export async function chatCompletion(options: ChatCallOptions): Promise<ChatResult> {
-  const { chatCompletionOpenAI } = await import("./openai");
   if (options.config.provider === "anthropic") {
-    throw new ModelApiError("Anthropic adapter unavailable for this request");
+    const { chatCompletionAnthropic } = await import("./anthropic");
+    return chatCompletionAnthropic(options);
   }
+  const { chatCompletionOpenAI } = await import("./openai");
   return chatCompletionOpenAI(options);
 }

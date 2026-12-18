@@ -25,10 +25,24 @@ describe("chat dispatcher", () => {
     expect(result.content).toBe("ok");
   });
 
-  test("anthropic provider does not fall through to the OpenAI adapter", async () => {
+  test("routes anthropic providers to the Anthropic adapter", async () => {
     const cfg = { ...defaultConfig(), provider: "anthropic" as const, apiBaseUrl: "https://api.anthropic.com/v1", model: "claude-test" };
-    await expect(
-      chatCompletion({ config: cfg, token: "k", messages: [], tools: [], sessionId: "s" }),
-    ).rejects.toBeInstanceOf(ModelApiError);
+    let seenUrl = "";
+    const fetchImpl = (async (url: string) => {
+      seenUrl = String(url);
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" }), {
+        status: 200,
+      });
+    }) as unknown as typeof fetch;
+    const result = await chatCompletion({
+      config: cfg,
+      token: "k",
+      messages: [{ role: "user", content: "hi" }],
+      tools: [],
+      sessionId: "s",
+      fetchImpl,
+    });
+    expect(seenUrl).toBe("https://api.anthropic.com/v1/messages");
+    expect(result.content).toBe("ok");
   });
 });
