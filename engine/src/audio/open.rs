@@ -38,6 +38,11 @@ impl CpalAudioInput {
     /// listed falls back to the system default; when the saved microphone is
     /// listed but refuses to open, the default stands in once.
     pub fn open(&self) -> Result<Box<dyn AudioStream>, AudioError> {
+        self.open_with(&self.config)
+    }
+
+    /// Opens using `config` rather than the settings stored at construction.
+    pub fn open_with(&self, config: &CaptureConfig) -> Result<Box<dyn AudioStream>, AudioError> {
         let (devices, _) = enumerate_input_devices();
         if devices.is_empty() {
             if let Some(default) = cpal::default_host().default_input_device() {
@@ -46,12 +51,11 @@ impl CpalAudioInput {
             return Err(AudioError::NoDevice);
         }
         let infos: Vec<AudioDevice> = devices.iter().map(|(_, info)| info.clone()).collect();
-        let chosen = resolve_input_index(&infos, &self.config).ok_or(AudioError::NoDevice)?;
+        let chosen = resolve_input_index(&infos, config).ok_or(AudioError::NoDevice)?;
         match stream_from_device(&devices[chosen].0) {
             Ok(stream) => Ok(stream),
             Err(error) => {
-                let fallback = self
-                    .config
+                let fallback = config
                     .microphone
                     .as_deref()
                     .is_some()
@@ -78,6 +82,13 @@ impl CpalAudioInput {
 impl AudioInput for CpalAudioInput {
     fn start(&self) -> Result<Box<dyn AudioStream>, AudioError> {
         self.open()
+    }
+
+    fn start_with_config(
+        &self,
+        config: &CaptureConfig,
+    ) -> Result<Box<dyn AudioStream>, AudioError> {
+        self.open_with(config)
     }
 
     fn devices(&self) -> Vec<AudioDevice> {

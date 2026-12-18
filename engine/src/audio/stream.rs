@@ -12,6 +12,7 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{SampleFormat, SizedSample, StreamConfig, SupportedStreamConfig};
 use thiserror::Error;
 
+use super::capture::CaptureConfig;
 use super::devices::AudioDevice;
 use super::resampler::MonoResampler;
 
@@ -151,6 +152,16 @@ pub trait AudioInput: Send + Sync {
     /// Opens and starts a 16 kHz mono capture stream.
     fn start(&self) -> Result<Box<dyn AudioStream>, AudioError>;
 
+    /// Opens a stream for an explicit capture configuration, overriding the
+    /// one the input was constructed with. The controller resolves this from
+    /// the latest config snapshot on every start so `set_config` takes effect.
+    fn start_with_config(
+        &self,
+        _config: &CaptureConfig,
+    ) -> Result<Box<dyn AudioStream>, AudioError> {
+        self.start()
+    }
+
     /// Lists available input devices.
     fn devices(&self) -> Vec<AudioDevice>;
 }
@@ -158,6 +169,13 @@ pub trait AudioInput: Send + Sync {
 impl<T: AudioInput + ?Sized> AudioInput for std::sync::Arc<T> {
     fn start(&self) -> Result<Box<dyn AudioStream>, AudioError> {
         (**self).start()
+    }
+
+    fn start_with_config(
+        &self,
+        config: &CaptureConfig,
+    ) -> Result<Box<dyn AudioStream>, AudioError> {
+        (**self).start_with_config(config)
     }
 
     fn devices(&self) -> Vec<AudioDevice> {
@@ -168,6 +186,13 @@ impl<T: AudioInput + ?Sized> AudioInput for std::sync::Arc<T> {
 impl<T: AudioInput + ?Sized> AudioInput for Box<T> {
     fn start(&self) -> Result<Box<dyn AudioStream>, AudioError> {
         (**self).start()
+    }
+
+    fn start_with_config(
+        &self,
+        config: &CaptureConfig,
+    ) -> Result<Box<dyn AudioStream>, AudioError> {
+        (**self).start_with_config(config)
     }
 
     fn devices(&self) -> Vec<AudioDevice> {

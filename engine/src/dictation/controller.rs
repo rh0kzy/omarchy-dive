@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::audio::capture::RELEASE_TAIL;
+use crate::audio::capture::{CaptureConfig, RELEASE_TAIL};
 use crate::audio::{AudioInput, AudioStream, AudioStreamEvent, SilenceAutoStop};
 use crate::compat::{NoopTransformClient, ProcessingObservation, TransformClient};
 use crate::config::EngineConfig;
@@ -229,15 +229,32 @@ impl<T: Transcriber + ?Sized> Transcriber for Box<T> {
 /// Production transcriber over the shared [`TranscriptionEngine`].
 pub struct EngineTranscriber {
     engine: Arc<TranscriptionEngine>,
+    live_text: bool,
 }
 
 impl EngineTranscriber {
+    /// Wraps an engine whose live-text setting is the caller's responsibility
+    /// (use [`Self::from_engine`] when the engine is not already configured).
     pub fn new(engine: Arc<TranscriptionEngine>) -> Self {
-        Self { engine }
+        Self {
+            engine,
+            live_text: false,
+        }
     }
 
-    /// Starts a parked engine for `config`'s selected model/device. The model
-    /// loads and warms lazily on the first prewarm/transcription command.
+    /// Wraps `engine` with live-text partials enabled, so streaming dictation
+    /// publishes partials and the stop-phrase detector can fire.
+    pub fn from_engine(engine: TranscriptionEngine) -> Self {
+        let engine = engine.with_live_text();
+        Self {
+            engine: Arc::new(engine),
+            live_text: true,
+        }
+    }
+
+    /// Starts a parked engine for `config`'s selected model/device with live
+    /// text enabled. The model loads and warms lazily on the first
+    /// prewarm/transcription command.
     pub fn from_paths(paths: &EnginePaths, config: &EngineConfig) -> Result<Self, DictationError> {
         let engine = TranscriptionEngine::start_parked_with(
             paths.clone(),
@@ -250,11 +267,16 @@ impl EngineTranscriber {
                 format!("could not start the transcription engine: {error:#}"),
             )
         })?;
-        Ok(Self::new(Arc::new(engine)))
+        Ok(Self::from_engine(engine))
     }
 
     pub fn engine(&self) -> &Arc<TranscriptionEngine> {
         &self.engine
+    }
+
+    /// Whether this transcriber enables live-text partials on its engine.
+    pub fn live_text_enabled(&self) -> bool {
+        self.live_text
     }
 
     fn transcribe_clip(
@@ -505,6 +527,7 @@ struct Run {
     id: String,
     request: StartRequest,
     stop_phrase: Option<String>,
+    capture_config: CaptureConfig,
     started_at: Instant,
     shared: Mutex<RunState>,
     cv: Condvar,
@@ -756,10 +779,12 @@ impl DictationController {
             )
         });
         let auto_stop = request.auto_stop;
+        let capture_config = CaptureConfig::from_settings(&config.audio);
         let run = Arc::new(Run {
             id: id.clone(),
             request,
             stop_phrase: phrase,
+            capture_config,
             started_at: Instant::now(),
             shared: Mutex::new(RunState::new(auto_stop)),
             cv: Condvar::new(),
@@ -830,8 +855,10 @@ impl DictationController {
                 (None, state.last_outcome.take())
             }
         };
-        if let Some((id, outcome)) = previous {
-            self.inner.slot.release(&id);
+        if let Some((_id, outcome)) = previous {
+            // The completion worker already released the slot atomically
+            // before publishing the cached outcome; never release here, or a
+            // pushed-audio dictation that reused the id would lose its slot.
             return Ok(outcome);
         }
         let Some(run) = run else {
@@ -887,7 +914,8 @@ impl DictationController {
     }
 
     /// Cancels the active dictation and discards its audio and partial work.
-    /// No history entry or outcome is kept.
+    /// No history entry or outcome is kept. A cached stop-phrase outcome is
+    /// cleared too, so a later `stop` reports no active dictation.
     pub fn cancel(&self) {
         let run = {
             let mut state = self
@@ -895,16 +923,20 @@ impl DictationController {
                 .state
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            state.active.take()
+            let run = state.active.take();
+            state.last_outcome = None;
+            if let Some(run) = &run {
+                {
+                    let mut st = run.shared.lock().unwrap_or_else(|error| error.into_inner());
+                    st.cancelled = true;
+                    st.stop_requested = true;
+                    run.cv.notify_all();
+                }
+                self.inner.slot.release(&run.id);
+            }
+            run
         };
         if let Some(run) = run {
-            self.inner.slot.release(&run.id);
-            {
-                let mut st = run.shared.lock().unwrap_or_else(|error| error.into_inner());
-                st.cancelled = true;
-                st.stop_requested = true;
-                run.cv.notify_all();
-            }
             self.inner
                 .emit_state(DictationState::Idle, Some(run.id.clone()));
         }
@@ -921,7 +953,7 @@ fn capture_worker(inner: Arc<Inner>, run: Arc<Run>) {
         finish_capture(&run, None);
         return;
     }
-    let stream = inner.input.start();
+    let stream = inner.input.start_with_config(&run.capture_config);
     let mut stream: Box<dyn AudioStream> = match stream {
         Ok(stream) => stream,
         Err(error) => {
@@ -1052,7 +1084,7 @@ fn capture_worker(inner: Arc<Inner>, run: Arc<Run>) {
                 if stop_now || cancelled_now {
                     break;
                 }
-                match inner.input.start() {
+                match inner.input.start_with_config(&run.capture_config) {
                     Ok(reopened) => {
                         tracing::warn!(
                             error = %message,
@@ -1080,7 +1112,7 @@ fn capture_worker(inner: Arc<Inner>, run: Arc<Run>) {
                 if stop_now || cancelled_now {
                     break;
                 }
-                match inner.input.start() {
+                match inner.input.start_with_config(&run.capture_config) {
                     Ok(reopened) => {
                         tracing::warn!("microphone disconnected; reopened the input");
                         stream = reopened;
@@ -1102,11 +1134,16 @@ fn capture_worker(inner: Arc<Inner>, run: Arc<Run>) {
                     let st = run.shared.lock().unwrap_or_else(|error| error.into_inner());
                     (st.cancelled, st.stop_requested)
                 };
-                if stop_now || cancelled_now {
+                if cancelled_now {
                     break;
                 }
+                if stop_now {
+                    // Keep draining the release tail until the top-of-loop
+                    // deadline expires; a 20 ms poll timeout must not end it.
+                    continue;
+                }
                 if last_delivery.elapsed() >= STREAM_STALL_TIMEOUT {
-                    match inner.input.start() {
+                    match inner.input.start_with_config(&run.capture_config) {
                         Ok(reopened) => {
                             tracing::warn!(
                                 "microphone stopped delivering audio; reopened the input"
@@ -1151,6 +1188,23 @@ fn finish_capture(run: &Run, session: Option<Box<dyn TranscriptionSession>>) {
     run.cv.notify_all();
 }
 
+enum PendingOutcome {
+    Ok {
+        transcript: String,
+        raw_transcript: String,
+        duration_ms: u64,
+        processing: Option<ProcessingObservation>,
+        model: Option<String>,
+        inference_ms: u64,
+    },
+    NoSpeech,
+    Error {
+        code: String,
+        message: String,
+        emit_error: bool,
+    },
+}
+
 fn completion_worker(inner: Arc<Inner>, run: Arc<Run>) {
     let mut st = run.shared.lock().unwrap_or_else(|error| error.into_inner());
     loop {
@@ -1173,18 +1227,40 @@ fn completion_worker(inner: Arc<Inner>, run: Arc<Run>) {
     let stop_phrase_hit = st.stop_phrase_hit;
     st.transcribing_started = true;
     drop(st);
-    inner.emit_state(DictationState::Transcribing, Some(run.id.clone()));
+
+    // Linearize the transcribing transition with cancel: either cancel wins
+    // (no transcribing event) or this completion does (cancel's idle comes
+    // after).
+    {
+        let state = inner
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let active = state
+            .active
+            .as_ref()
+            .is_some_and(|active| active.id == run.id);
+        let cancelled = run
+            .shared
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .cancelled;
+        if !active || cancelled {
+            return;
+        }
+        inner.emit_state(DictationState::Transcribing, Some(run.id.clone()));
+    }
 
     let config = inner.config_snapshot();
     let request = &run.request;
-    let mut error_event_pending = false;
-    let outcome = if let Some(error) = capture_error {
-        DictationOutcome::Error {
+    let pending = if let Some(error) = capture_error {
+        PendingOutcome::Error {
             code: error.code,
             message: error.message,
+            emit_error: false,
         }
     } else if has_no_speech {
-        DictationOutcome::NoSpeech
+        PendingOutcome::NoSpeech
     } else {
         let started = Instant::now();
         let streamed = session.and_then(|session| match session.finish(samples.clone()) {
@@ -1203,17 +1279,18 @@ fn completion_worker(inner: Arc<Inner>, run: Arc<Run>) {
         };
         let inference_ms = started.elapsed().as_millis() as u64;
         match transcribed {
-            Err(message) => {
-                error_event_pending = true;
-                DictationOutcome::error("transcription-failed", message)
-            }
+            Err(message) => PendingOutcome::Error {
+                code: "transcription-failed".into(),
+                message,
+                emit_error: true,
+            },
             Ok(result) => {
                 let mut raw_text = result.text;
                 if stop_phrase_hit && let Some(phrase) = &run.stop_phrase {
                     raw_text = stop_phrase::strip_finished(raw_text, Some(phrase));
                 }
                 if raw_text.trim().is_empty() {
-                    DictationOutcome::NoSpeech
+                    PendingOutcome::NoSpeech
                 } else {
                     let (final_text, processing) = if request.raw {
                         (raw_text.clone(), None)
@@ -1226,70 +1303,92 @@ fn completion_worker(inner: Arc<Inner>, run: Arc<Run>) {
                         );
                         (processed.text, processed.observation)
                     };
-                    if run
-                        .shared
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .cancelled
-                    {
-                        return;
-                    }
-                    let kind = if request.print {
-                        HistoryKind::Printed
-                    } else {
-                        HistoryKind::Dictation
-                    };
-                    let total_ms = run.started_at.elapsed().as_millis() as u64;
-                    let draft = HistoryDraft {
-                        kind,
-                        raw_text: raw_text.clone(),
-                        final_text: final_text.clone(),
-                        ocr_prompt: None,
-                        application: request.context.application.clone(),
-                        processing: processing.clone(),
-                        audio_ms: duration_ms,
-                        inference_ms,
-                        total_ms,
-                        model: result.model.clone(),
-                    };
-                    let entry_id = match inner.history.record(draft) {
-                        Ok(id) => id,
-                        Err(error) => {
-                            tracing::warn!(%error, "could not record dictation history");
-                            None
-                        }
-                    };
-                    DictationOutcome::Ok {
+                    PendingOutcome::Ok {
                         transcript: final_text,
                         raw_transcript: raw_text,
                         duration_ms,
-                        entry_id,
                         processing,
+                        model: result.model,
+                        inference_ms,
                     }
                 }
             }
         }
     };
 
-    if run
-        .shared
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .cancelled
-    {
-        return;
-    }
-    let still_active = inner
+    // Finalize atomically under the controller state lock: cancellation and
+    // history recording are linearized before any result/idle event or
+    // outcome is published, and the slot is released before last_outcome is
+    // visible to a later stop.
+    let mut state = inner
         .state
         .lock()
-        .unwrap_or_else(|error| error.into_inner())
+        .unwrap_or_else(|error| error.into_inner());
+    let active = state
         .active
         .as_ref()
         .is_some_and(|active| active.id == run.id);
-    if !still_active {
+    let cancelled = run
+        .shared
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .cancelled;
+    if !active || cancelled {
         return;
     }
-
+    let mut emit_error = false;
+    let outcome = match pending {
+        PendingOutcome::Ok {
+            transcript,
+            raw_transcript,
+            duration_ms,
+            processing,
+            model,
+            inference_ms,
+        } => {
+            let kind = if run.request.print {
+                HistoryKind::Printed
+            } else {
+                HistoryKind::Dictation
+            };
+            let total_ms = run.started_at.elapsed().as_millis() as u64;
+            let draft = HistoryDraft {
+                kind,
+                raw_text: raw_transcript.clone(),
+                final_text: transcript.clone(),
+                ocr_prompt: None,
+                application: run.request.context.application.clone(),
+                processing: processing.clone(),
+                audio_ms: duration_ms,
+                inference_ms,
+                total_ms,
+                model,
+            };
+            let entry_id = match inner.history.record(draft) {
+                Ok(id) => id,
+                Err(error) => {
+                    tracing::warn!(%error, "could not record dictation history");
+                    None
+                }
+            };
+            DictationOutcome::Ok {
+                transcript,
+                raw_transcript,
+                duration_ms,
+                entry_id,
+                processing,
+            }
+        }
+        PendingOutcome::NoSpeech => DictationOutcome::NoSpeech,
+        PendingOutcome::Error {
+            code,
+            message,
+            emit_error: should_emit,
+        } => {
+            emit_error = should_emit;
+            DictationOutcome::Error { code, message }
+        }
+    };
     match &outcome {
         DictationOutcome::Ok {
             transcript,
@@ -1307,45 +1406,27 @@ fn completion_worker(inner: Arc<Inner>, run: Arc<Run>) {
                 processing.clone(),
             ));
         }
-        DictationOutcome::Error { code, message } => {
-            if error_event_pending {
-                inner.emit(VoiceEvent::error(
-                    code.clone(),
-                    message.clone(),
-                    Some(run.id.clone()),
-                ));
-            }
+        DictationOutcome::Error { code, message } if emit_error => {
+            inner.emit(VoiceEvent::error(
+                code.clone(),
+                message.clone(),
+                Some(run.id.clone()),
+            ));
         }
-        DictationOutcome::NoSpeech => {}
+        _ => {}
     }
     inner.emit_state(DictationState::Idle, Some(run.id.clone()));
-
-    let finalized = {
-        let mut state = inner
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if state
-            .active
-            .as_ref()
-            .is_some_and(|active| active.id == run.id)
-        {
-            state.active = None;
-            state.last_outcome = Some((run.id.clone(), outcome.clone()));
-            true
-        } else {
-            false
-        }
-    };
-    if !finalized {
-        return;
-    }
+    state.active = None;
     inner.slot.release(&run.id);
-    let mut st = run.shared.lock().unwrap_or_else(|error| error.into_inner());
-    if !st.cancelled {
-        st.outcome = Some(outcome);
+    state.last_outcome = Some((run.id.clone(), outcome.clone()));
+    {
+        let mut st = run.shared.lock().unwrap_or_else(|error| error.into_inner());
+        if !st.cancelled {
+            st.outcome = Some(outcome);
+        }
+        run.cv.notify_all();
     }
-    run.cv.notify_all();
+    drop(state);
 }
 
 impl fmt::Debug for DictationController {
@@ -1366,10 +1447,13 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::audio::{AudioDevice, AudioError, AudioStream, AudioStreamEvent, CaptureInstant};
-    use crate::config::{EngineConfig, TextReplacement};
+    use crate::audio::{
+        AudioDevice, AudioError, AudioStream, AudioStreamEvent, CaptureConfig, CaptureInstant,
+    };
+    use crate::config::{AudioSettings, EngineConfig, TextReplacement};
     use crate::dictation::events::{DictationState, DictationStatus, VoiceEvent};
     use crate::dictation::processor::{Processed, Source};
+    use crate::transcription::engine::{Command, Partial};
 
     struct TempDir(std::path::PathBuf);
 
@@ -1409,11 +1493,13 @@ mod tests {
     #[derive(Default)]
     struct FakeShared {
         pending: VecDeque<AudioStreamEvent>,
-        latest: Option<std::sync::mpsc::Sender<AudioStreamEvent>>,
+        latest: Option<(u64, std::sync::mpsc::Sender<AudioStreamEvent>)>,
+        next_stream_id: u64,
         delivered: usize,
         start_error: Option<AudioError>,
         start_calls: usize,
         drop_count: usize,
+        configs: Vec<CaptureConfig>,
     }
 
     #[derive(Clone, Default)]
@@ -1438,8 +1524,11 @@ mod tests {
 
         fn push_event(&self, event: AudioStreamEvent) {
             let mut shared = self.shared.lock().unwrap();
-            if let Some(sender) = &shared.latest {
-                let _ = sender.send(event);
+            if let Some((id, sender)) = shared.latest.take() {
+                match sender.send(event) {
+                    Ok(()) => shared.latest = Some((id, sender)),
+                    Err(error) => shared.pending.push_back(error.0),
+                }
             } else {
                 shared.pending.push_back(event);
             }
@@ -1460,6 +1549,14 @@ mod tests {
             self.shared.lock().unwrap().drop_count
         }
 
+        fn has_open_stream(&self) -> bool {
+            self.shared.lock().unwrap().latest.is_some()
+        }
+
+        fn wait_open_stream(&self) -> bool {
+            wait_for(|| self.has_open_stream(), Duration::from_millis(500))
+        }
+
         fn delivered(&self) -> usize {
             self.shared.lock().unwrap().delivered
         }
@@ -1467,9 +1564,14 @@ mod tests {
         fn wait_delivered(&self, count: usize) -> bool {
             wait_for(|| self.delivered() >= count, Duration::from_millis(500))
         }
+
+        fn configs(&self) -> Vec<CaptureConfig> {
+            self.shared.lock().unwrap().configs.clone()
+        }
     }
 
     struct FakeStream {
+        id: u64,
         receiver: Receiver<AudioStreamEvent>,
         shared: Arc<Mutex<FakeShared>>,
     }
@@ -1491,25 +1593,40 @@ mod tests {
 
     impl Drop for FakeStream {
         fn drop(&mut self) {
-            self.shared.lock().unwrap().drop_count += 1;
+            let mut shared = self.shared.lock().unwrap();
+            if shared.latest.as_ref().is_some_and(|(id, _)| *id == self.id) {
+                shared.latest = None;
+            }
+            shared.drop_count += 1;
         }
     }
 
     impl AudioInput for FakeCapture {
         fn start(&self) -> Result<Box<dyn AudioStream>, AudioError> {
+            self.start_with_config(&CaptureConfig::default())
+        }
+
+        fn start_with_config(
+            &self,
+            config: &CaptureConfig,
+        ) -> Result<Box<dyn AudioStream>, AudioError> {
             let mut shared = self.shared.lock().unwrap();
             shared.start_calls += 1;
+            shared.configs.push(config.clone());
             if let Some(error) = shared.start_error.clone() {
                 return Err(error);
             }
+            shared.next_stream_id += 1;
+            let id = shared.next_stream_id;
             let (sender, receiver) = std::sync::mpsc::channel();
             let pending: Vec<_> = shared.pending.drain(..).collect();
-            shared.latest = Some(sender.clone());
+            shared.latest = Some((id, sender.clone()));
             drop(shared);
             for event in pending {
                 let _ = sender.send(event);
             }
             Ok(Box::new(FakeStream {
+                id,
                 receiver,
                 shared: Arc::clone(&self.shared),
             }))
@@ -2040,14 +2157,40 @@ mod tests {
         let quiet_tone: Vec<f32> = (0..8_000)
             .map(|index| if index % 2 == 0 { 0.001 } else { -0.001 })
             .collect();
-        controller.start(StartRequest::new()).unwrap();
+        let second = controller.start(StartRequest::new()).unwrap();
         capture.push_chunk(&quiet_tone);
         assert_eq!(
             controller.stop(Duration::from_secs(2)).unwrap(),
             DictationOutcome::NoSpeech
         );
         assert_eq!(transcriber.transcribe_calls(), 0);
+        assert!(
+            transcriber.clips().is_empty(),
+            "neither near-silent clip reached the transcriber"
+        );
         assert!(controller.history().search("").is_empty());
+        assert_eq!(controller.status().state, DictationState::Idle);
+        assert!(!controller.slot().is_busy());
+        let second_seen = receive_until(&events, Duration::from_millis(500), |event| {
+            matches!(
+                event,
+                VoiceEvent::State {
+                    state: DictationState::Idle,
+                    ..
+                }
+            ) && event.id() == Some(second.id.as_str())
+        });
+        assert!(
+            !second_seen
+                .iter()
+                .any(|event| matches!(event, VoiceEvent::Result { .. } | VoiceEvent::Error { .. })),
+            "no inconsistent result/error event for near-silence: {second_seen:?}"
+        );
+        assert!(
+            second_seen
+                .iter()
+                .all(|event| event.id() == Some(second.id.as_str()) || event.id().is_none())
+        );
     }
 
     #[test]
@@ -2068,12 +2211,13 @@ mod tests {
         assert_eq!(error.code, "no-active-dictation");
 
         // A new dictation after cancel works and is the only one recorded.
-        let next = controller.start(StartRequest::new()).unwrap();
-        assert_ne!(next.id, started.id);
         assert!(wait_for(
-            || capture.start_calls() >= 2,
+            || capture.drop_count() >= 1,
             Duration::from_millis(500)
         ));
+        let next = controller.start(StartRequest::new()).unwrap();
+        assert_ne!(next.id, started.id);
+        assert!(capture.wait_open_stream());
         capture.push_chunk(&tone(250, 0.25));
         let outcome = controller.stop(Duration::from_secs(2)).unwrap();
         assert!(matches!(outcome, DictationOutcome::Ok { .. }));
@@ -2359,7 +2503,7 @@ mod tests {
         capture.push_chunk(&tone(250, 0.25));
         capture.push_event(AudioStreamEvent::StreamFailed("device glitch".into()));
         assert!(wait_for(
-            || capture.start_calls() >= 2,
+            || capture.start_calls() >= 2 && capture.has_open_stream(),
             Duration::from_millis(500)
         ));
         capture.push_chunk(&tone(250, 0.25));
@@ -2390,10 +2534,7 @@ mod tests {
         let events = controller.subscribe();
         let started = controller.start(StartRequest::new()).unwrap();
         // Wait until the capture stream is open before failing it.
-        assert!(wait_for(
-            || capture.start_calls() == 1,
-            Duration::from_millis(500)
-        ));
+        assert!(capture.wait_open_stream());
         capture.set_start_error(Some(AudioError::Open("unplugged".into())));
         capture.push_event(AudioStreamEvent::StreamFailed("device gone".into()));
         let seen = receive_until(&events, Duration::from_millis(500), |event| {
@@ -2458,20 +2599,61 @@ mod tests {
         let transcriber = FakeTranscriber::new("hello");
         let (controller, _dir) = controller(EngineConfig::default(), &capture, &transcriber);
         let first = controller.start(StartRequest::new()).unwrap();
+        assert_eq!(
+            controller.slot().holder().as_deref(),
+            Some(first.id.as_str())
+        );
+        assert_eq!(
+            controller.status(),
+            DictationStatus {
+                state: DictationState::Listening,
+                id: Some(first.id.clone())
+            }
+        );
         capture.push_chunk(&tone(250, 0.25));
-        assert!(matches!(
-            controller.stop(Duration::from_secs(2)).unwrap(),
-            DictationOutcome::Ok { .. }
-        ));
+        assert!(capture.wait_delivered(1));
+        let first_outcome = controller.stop(Duration::from_secs(2)).unwrap();
+        let DictationOutcome::Ok {
+            raw_transcript,
+            duration_ms,
+            entry_id,
+            ..
+        } = first_outcome
+        else {
+            panic!("expected ok, got {first_outcome:?}");
+        };
+        assert_eq!(raw_transcript, "hello");
+        assert_eq!(duration_ms, 250);
+        assert!(entry_id.is_some());
+        assert_eq!(controller.status().state, DictationState::Idle);
         assert!(!controller.slot().is_busy());
+        assert_eq!(controller.history().search("").len(), 1);
+
         let second = controller.start(StartRequest::new()).unwrap();
         assert_ne!(first.id, second.id);
+        assert_eq!(
+            controller.slot().holder().as_deref(),
+            Some(second.id.as_str())
+        );
         capture.push_chunk(&tone(250, 0.25));
-        assert!(matches!(
-            controller.stop(Duration::from_secs(2)).unwrap(),
-            DictationOutcome::Ok { .. }
-        ));
-        assert_eq!(controller.history().search("").len(), 2);
+        assert!(capture.wait_delivered(2));
+        let second_outcome = controller.stop(Duration::from_secs(2)).unwrap();
+        let DictationOutcome::Ok {
+            raw_transcript,
+            entry_id,
+            ..
+        } = second_outcome
+        else {
+            panic!("expected ok, got {second_outcome:?}");
+        };
+        assert_eq!(raw_transcript, "hello");
+        assert!(entry_id.is_some());
+        assert_eq!(controller.status().state, DictationState::Idle);
+        assert!(!controller.slot().is_busy());
+        let history = controller.history().search("");
+        assert_eq!(history.len(), 2);
+        assert!(history.iter().all(|entry| entry.final_text == "hello"));
+        assert_ne!(history[0].id, history[1].id);
     }
 
     #[test]
@@ -2484,11 +2666,14 @@ mod tests {
         controller.cancel();
         assert_eq!(controller.status().state, DictationState::Idle);
         assert!(!controller.slot().is_busy());
-        // A stale cancelled run cannot clear a newer run's slot or state.
+        // Let any in-flight open from the cancelled run settle before
+        // starting the next dictation; the cancelled worker may never open.
+        std::thread::sleep(Duration::from_millis(50));
+        let starts_before = capture.start_calls();
         let next = controller.start(StartRequest::new()).unwrap();
         assert_ne!(started.id, next.id);
         assert!(wait_for(
-            || capture.start_calls() >= 2,
+            || capture.start_calls() > starts_before && capture.has_open_stream(),
             Duration::from_millis(500)
         ));
         capture.push_chunk(&tone(250, 0.25));
@@ -2528,5 +2713,296 @@ mod tests {
         }
         assert!(controller.history().search("").is_empty());
         assert_eq!(transcriber.transcribe_calls(), 0);
+    }
+
+    #[test]
+    fn release_tail_keeps_trailing_chunks_across_stop_poll_timeouts() {
+        let capture = FakeCapture::new();
+        let transcriber = FakeTranscriber::new("tail kept");
+        let (controller, _dir) = controller(EngineConfig::default(), &capture, &transcriber);
+        controller.start(StartRequest::new()).unwrap();
+        assert!(capture.wait_open_stream());
+        capture.push_chunk(&tone(200, 0.25));
+        assert!(capture.wait_delivered(1));
+
+        let stopping = controller.clone();
+        let stop_thread = std::thread::spawn(move || stopping.stop(Duration::from_secs(3)));
+        // Several 20 ms capture poll timeouts elapse while stopping before the
+        // trailing chunk arrives (within the 120 ms release tail).
+        std::thread::sleep(Duration::from_millis(55));
+        capture.push_chunk(&tone(200, 0.25));
+        let outcome = stop_thread.join().unwrap().unwrap();
+        let DictationOutcome::Ok {
+            transcript,
+            duration_ms,
+            ..
+        } = outcome
+        else {
+            panic!("expected ok, got {outcome:?}");
+        };
+        assert_eq!(transcript, "tail kept");
+        assert_eq!(
+            duration_ms, 400,
+            "the trailing chunk after poll timeouts stayed in the clip"
+        );
+    }
+
+    #[test]
+    fn cached_stop_phrase_outcome_does_not_release_a_nested_slot_holder() {
+        let capture = FakeCapture::new();
+        let transcriber = FakeTranscriber::new("unused");
+        transcriber.with_session("ship it stop dictation.", [("ship it stop dictation.", "")]);
+        let config = EngineConfig {
+            clean_up_what_i_say: false,
+            labs: crate::config::LabsSettings {
+                stop_phrase: true,
+                stop_phrase_text: "stop dictation".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let processor = FakeProcessor {
+            calls,
+            transform: Box::new(|text| text.to_owned()),
+        };
+        let (controller, _dir) =
+            controller_with_processor(config, &capture, &transcriber, processor);
+        let started = controller.start(StartRequest::new()).unwrap();
+        assert_eq!(started.id, "1");
+        capture.push_chunk(&tone(250, 0.25));
+        assert!(wait_for(
+            || controller.status().state == DictationState::Idle && !controller.slot().is_busy(),
+            Duration::from_secs(2)
+        ));
+        // A pushed-audio dictation reuses the same id while holding the slot.
+        let slot = controller.slot();
+        assert!(slot.try_acquire(&started.id));
+        let outcome = controller.stop(Duration::from_secs(1)).unwrap();
+        let DictationOutcome::Ok {
+            transcript,
+            raw_transcript,
+            ..
+        } = outcome
+        else {
+            panic!("expected cached ok outcome, got {outcome:?}");
+        };
+        assert_eq!(raw_transcript, "ship it");
+        assert_eq!(transcript, "ship it");
+        assert_eq!(
+            slot.holder().as_deref(),
+            Some(started.id.as_str()),
+            "collecting the cached mic outcome must not release the pushed holder"
+        );
+        assert!(slot.is_busy());
+        assert!(slot.release(&started.id));
+    }
+
+    #[test]
+    fn cancel_clears_cached_stop_phrase_outcome() {
+        let capture = FakeCapture::new();
+        let transcriber = FakeTranscriber::new("unused");
+        transcriber.with_session("ship it stop dictation.", [("ship it stop dictation.", "")]);
+        let config = EngineConfig {
+            clean_up_what_i_say: false,
+            labs: crate::config::LabsSettings {
+                stop_phrase: true,
+                stop_phrase_text: "stop dictation".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let processor = FakeProcessor {
+            calls,
+            transform: Box::new(|text| text.to_owned()),
+        };
+        let (controller, _dir) =
+            controller_with_processor(config, &capture, &transcriber, processor);
+        controller.start(StartRequest::new()).unwrap();
+        capture.push_chunk(&tone(250, 0.25));
+        assert!(wait_for(
+            || controller.status().state == DictationState::Idle && !controller.slot().is_busy(),
+            Duration::from_secs(2)
+        ));
+        controller.cancel();
+        assert_eq!(controller.status().state, DictationState::Idle);
+        assert!(!controller.slot().is_busy());
+        let error = controller.stop(Duration::from_secs(1)).unwrap_err();
+        assert_eq!(error.code, "no-active-dictation");
+    }
+
+    #[test]
+    fn set_config_re_resolves_audio_capture_settings_on_next_start() {
+        let capture = FakeCapture::new();
+        let transcriber = FakeTranscriber::new("hello");
+        let first_config = EngineConfig {
+            audio: AudioSettings {
+                microphone: Some("Mic A".into()),
+                avoid_bluetooth_microphone: true,
+                release_microphone_while_idle: false,
+            },
+            clean_up_what_i_say: false,
+            ..Default::default()
+        };
+        let (controller, _dir) = controller(first_config, &capture, &transcriber);
+        controller.start(StartRequest::new()).unwrap();
+        assert!(capture.wait_open_stream());
+        controller.cancel();
+        assert!(wait_for(
+            || capture.drop_count() >= 1,
+            Duration::from_millis(500)
+        ));
+
+        let second_config = EngineConfig {
+            audio: AudioSettings {
+                microphone: Some("Mic B".into()),
+                avoid_bluetooth_microphone: false,
+                release_microphone_while_idle: false,
+            },
+            clean_up_what_i_say: false,
+            ..Default::default()
+        };
+        controller.set_config(second_config);
+        let starts_before = capture.start_calls();
+        controller.start(StartRequest::new()).unwrap();
+        assert!(wait_for(
+            || capture.start_calls() > starts_before && capture.has_open_stream(),
+            Duration::from_millis(500)
+        ));
+        controller.cancel();
+
+        let configs = capture.configs();
+        assert_eq!(configs.len(), 2);
+        assert_eq!(configs[0].microphone.as_deref(), Some("Mic A"));
+        assert!(configs[0].avoid_bluetooth_microphone);
+        assert_eq!(configs[1].microphone.as_deref(), Some("Mic B"));
+        assert!(!configs[1].avoid_bluetooth_microphone);
+    }
+
+    #[test]
+    fn from_paths_enables_live_text_and_with_engine_starts() {
+        let dir = TempDir::new();
+        let config = EngineConfig::default();
+        let transcriber = EngineTranscriber::from_paths(&dir.paths(), &config).unwrap();
+        assert!(transcriber.live_text_enabled());
+        let controller = DictationController::with_engine(dir.paths(), config).unwrap();
+        assert_eq!(controller.status().state, DictationState::Idle);
+        assert_eq!(controller.status().id, None);
+    }
+
+    #[test]
+    fn engine_transcriber_publishes_live_text_partials_through_session() {
+        let (engine, commands) = TranscriptionEngine::for_test();
+        let transcriber = EngineTranscriber::from_engine(engine);
+        assert!(transcriber.live_text_enabled());
+        let mut session = transcriber
+            .begin(&ContextSnapshot::default())
+            .expect("live stream opens");
+        let Command::Begin { partials, .. } = commands.try_recv().expect("begin command") else {
+            panic!("expected begin command");
+        };
+        let partials = partials.expect("live text partials were enabled");
+        assert!(partials.publish(Partial {
+            stable: "hel".into(),
+            tentative: "lo".into(),
+        }));
+        let partial = session.take_partial().expect("partial was published");
+        assert_eq!(partial.stable, "hel");
+        assert_eq!(partial.tentative, "lo");
+    }
+
+    struct BlockingTranscriber {
+        entered: std::sync::mpsc::Sender<()>,
+        release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        text: String,
+    }
+
+    impl Transcriber for BlockingTranscriber {
+        fn transcribe(
+            &self,
+            _clip: Vec<f32>,
+            _context: &ContextSnapshot,
+        ) -> Result<TranscriptionResult, String> {
+            let _ = self.entered.send(());
+            let (lock, cv) = &*self.release;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = cv.wait(released).unwrap();
+            }
+            Ok(TranscriptionResult {
+                text: self.text.clone(),
+                language: Some("en".into()),
+                model: None,
+            })
+        }
+    }
+
+    #[test]
+    fn cancel_during_transcription_discards_history_and_result_events() {
+        let capture = FakeCapture::new();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let transcriber = BlockingTranscriber {
+            entered: entered_tx,
+            release: Arc::clone(&release),
+            text: "late result".into(),
+        };
+        let dir = TempDir::new();
+        let controller = DictationController::new(
+            dir.paths(),
+            EngineConfig::default(),
+            capture.clone(),
+            transcriber,
+        );
+        let events = controller.subscribe();
+        controller.start(StartRequest::new()).unwrap();
+        capture.push_chunk(&tone(250, 0.25));
+        assert!(capture.wait_delivered(1));
+
+        let stopping = controller.clone();
+        let stop_thread = std::thread::spawn(move || stopping.stop(Duration::from_secs(3)));
+        entered_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("transcription started");
+        controller.cancel();
+        {
+            let (lock, cv) = &*release;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        let stop_result = stop_thread.join().unwrap();
+        assert!(
+            matches!(&stop_result, Err(error) if error.code == "cancelled"),
+            "stop racing cancel returns cancelled: {stop_result:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+
+        assert!(controller.history().search("").is_empty());
+        assert_eq!(controller.status().state, DictationState::Idle);
+        assert!(!controller.slot().is_busy());
+        let drained: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(
+            !drained
+                .iter()
+                .any(|event| matches!(event, VoiceEvent::Result { .. } | VoiceEvent::Error { .. })),
+            "a cancelled completion emits no result/error: {drained:?}"
+        );
+        let idle_events = drained
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    VoiceEvent::State {
+                        state: DictationState::Idle,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(
+            idle_events, 1,
+            "only cancel emits the idle state: {drained:?}"
+        );
     }
 }
