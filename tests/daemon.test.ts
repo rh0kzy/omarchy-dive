@@ -61,6 +61,43 @@ function noBarge(): Config {
   return { ...cfg, voice: { ...cfg.voice, bargeIn: false } };
 }
 
+function makeDeferredHex() {
+  const state = { starts: 0, stops: 0, cancels: 0, ops: [] as string[] };
+  const gates: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  return {
+    state,
+    pending: () => gates.length,
+    resolveNext: () => {
+      const gate = gates.shift();
+      if (!gate) throw new Error("no pending start");
+      gate.resolve();
+    },
+    rejectNext: (message: string) => {
+      const gate = gates.shift();
+      if (!gate) throw new Error("no pending start");
+      gate.reject(new Error(message));
+    },
+    hex: {
+      start: () => {
+        state.starts += 1;
+        state.ops.push("start");
+        return new Promise<void>((resolve, reject) => {
+          gates.push({ resolve, reject });
+        });
+      },
+      stopAndTranscribe: async () => {
+        state.stops += 1;
+        state.ops.push("stop");
+        return { status: "ok" as const, transcript: "hello" };
+      },
+      cancel: async () => {
+        state.cancels += 1;
+        state.ops.push("cancel");
+      },
+    },
+  };
+}
+
 function makeQuickDeps() {
   const typed: string[] = [];
   const requests: QuickRequest[] = [];
@@ -1217,6 +1254,233 @@ describe("DiveDaemon", () => {
       expect(JSON.stringify(entries)).not.toContain("hunter2");
     } finally {
       await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("stop during an in-flight quick start cancels the recording", async () => {
+    const { dir, paths } = makePaths();
+    const deferred = makeDeferredHex();
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      config: noBarge(),
+      paths,
+      hex: deferred.hex,
+      sleep: async () => {},
+      createQuickRunner: () => async () => "unused",
+    });
+    await daemon.start();
+    try {
+      const quickPromise = sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 1);
+      const stop = await sendControlCommand(paths.controlSocket, "stop");
+      expect(stop.ok).toBe(true);
+      deferred.resolveNext();
+      const quickResult = await quickPromise;
+      expect(quickResult.ok).toBe(false);
+      expect(quickResult.error).toBe("Cancelled");
+      await waitFor(() => deferred.state.cancels === 1);
+      expect(deferred.state.ops).toEqual(["start", "cancel"]);
+      expect(daemon.getState().phase).toBe("idle");
+      expect(daemon.getState().message).toBe("Stopped.");
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("stop during an in-flight listen start cancels the recording", async () => {
+    const { dir, paths } = makePaths();
+    const deferred = makeDeferredHex();
+    let watchers = 0;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => {
+        watchers += 1;
+        return { start: () => {}, stop: () => {} };
+      },
+      config: noBarge(),
+      paths,
+      hex: deferred.hex,
+      sleep: async () => {},
+    });
+    await daemon.start();
+    try {
+      const listenPromise = sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 1);
+      const stop = await sendControlCommand(paths.controlSocket, "stop");
+      expect(stop.ok).toBe(true);
+      deferred.resolveNext();
+      const listenResult = await listenPromise;
+      expect(listenResult.ok).toBe(false);
+      expect(listenResult.error).toBe("Cancelled");
+      await waitFor(() => deferred.state.cancels === 1);
+      expect(deferred.state.ops).toEqual(["start", "cancel"]);
+      expect(watchers).toBe(0);
+      expect(daemon.getState().phase).toBe("idle");
+      expect(daemon.getState().message).toBe("Stopped.");
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("stale failed quick start does not clear the newer quick pending", async () => {
+    const { dir, paths } = makePaths();
+    const deferred = makeDeferredHex();
+    const mic = makeControlledWatcher();
+    const typed: string[] = [];
+    const requests: QuickRequest[] = [];
+    let agentRuns = 0;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: noBarge(),
+      paths,
+      hex: deferred.hex,
+      sleep: async () => {},
+      typeText: async (text: string) => {
+        typed.push(text);
+      },
+      createQuickRunner: () => async (request: QuickRequest) => {
+        requests.push(request);
+        return "Quick hello";
+      },
+      createRunner: () => async () => {
+        agentRuns += 1;
+        return { finalMessage: "agent ran", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      const first = sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 1);
+      const second = sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      deferred.rejectNext("hex busy");
+      await waitFor(() => deferred.state.starts === 2 && deferred.pending() === 1);
+      const firstResult = await first;
+      expect(firstResult.ok).toBe(false);
+      deferred.resolveNext();
+      const secondResult = await second;
+      expect(secondResult.ok).toBe(true);
+      await waitFor(() => daemon.getState().phase === "listening" && daemon.getState().message === "Dictating...");
+      mic.silence();
+      await waitFor(() => typed.length === 1 && daemon.getState().phase === "idle");
+      expect(typed).toEqual(["Quick hello"]);
+      expect(requests.length).toBe(1);
+      expect(agentRuns).toBe(0);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("barge-in cancels armed Hex when creating the mic watcher fails", async () => {
+    const { dir, paths } = makePaths();
+    const deferred = makeDeferredHex();
+    let resolveRun: ((result: AgentResult) => void) | null = null;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => {
+        throw new Error("no mic");
+      },
+      config: defaultConfig(),
+      paths,
+      hex: deferred.hex,
+      sleep: async () => {},
+      createRunner: () => async () =>
+        new Promise<AgentResult>((resolve) => {
+          resolveRun = resolve;
+        }),
+    });
+    await daemon.start();
+    try {
+      const ask = await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "click the button" });
+      expect(ask.ok).toBe(true);
+      await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 1);
+      deferred.resolveNext();
+      await waitFor(() => deferred.state.cancels >= 1);
+      expect(deferred.state.ops).toEqual(["start", "cancel"]);
+      resolveRun!({ finalMessage: "done", steps: 1 });
+      await waitFor(() => daemon.getState().phase === "idle");
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("stale barge-in start failure does not disarm the newer task", async () => {
+    const { dir, paths } = makePaths();
+    const deferred = makeDeferredHex();
+    const mic = makeControlledWatcher();
+    let resolveTask2: ((result: AgentResult) => void) | null = null;
+    const transcripts: string[] = [];
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: defaultConfig(),
+      paths,
+      hex: deferred.hex,
+      sleep: async () => {},
+      createRunner: () => async (transcript: string, signal: AbortSignal) => {
+        transcripts.push(transcript);
+        if (transcript === "hello") {
+          return new Promise<AgentResult>((_resolve, reject) => {
+            signal.addEventListener("abort", () => {
+              const error = new Error("Aborted");
+              error.name = "AbortError";
+              reject(error);
+            });
+          });
+        }
+        return new Promise<AgentResult>((resolve) => {
+          resolveTask2 = resolve;
+        });
+      },
+    });
+    await daemon.start();
+    try {
+      const listenPromise = sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 1);
+      deferred.resolveNext();
+      expect((await listenPromise).ok).toBe(true);
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => transcripts.includes("hello"));
+      await waitFor(() => deferred.state.starts === 2 && deferred.pending() === 1);
+      const ask = await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "click the button" });
+      expect(ask.ok).toBe(true);
+      await waitFor(() => transcripts.includes("click the button"));
+      deferred.rejectNext("barge start failed");
+      await waitFor(() => deferred.state.starts === 3 && deferred.pending() === 1);
+      deferred.resolveNext();
+      await waitFor(() => mic.hasSpeech());
+      resolveTask2!({ finalMessage: "done two", steps: 1 });
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "done two");
+      await waitFor(() => deferred.state.ops[deferred.state.ops.length - 1] === "cancel");
+      expect(deferred.state.ops.filter((op) => op === "cancel").length).toBeGreaterThanOrEqual(2);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("close during an in-flight listen start cancels the recording", async () => {
+    const { dir, paths } = makePaths();
+    const deferred = makeDeferredHex();
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      config: noBarge(),
+      paths,
+      hex: deferred.hex,
+      sleep: async () => {},
+    });
+    await daemon.start();
+    try {
+      const listenPromise = sendControlCommand(paths.controlSocket, "listen").catch(() => null);
+      await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 1);
+      const closePromise = daemon.close();
+      deferred.resolveNext();
+      await closePromise;
+      await listenPromise;
+      expect(deferred.state.ops).toEqual(["start", "cancel"]);
+      expect(deferred.state.cancels).toBe(1);
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });

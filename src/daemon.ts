@@ -101,6 +101,7 @@ export class DiveDaemon {
   private listening = false;
   private seq = 0;
   private hexQueue: Promise<unknown> = Promise.resolve();
+  private hexStarting = 0;
   private bargeArmed = false;
   private taskAbort: AbortController | null = null;
   private pendingTask: { transcript: string; request: ConfirmationRequest } | null = null;
@@ -166,14 +167,16 @@ export class DiveDaemon {
   }
 
   async close(): Promise<void> {
+    const wasActive = this.listening || this.bargeArmed || this.hexStarting > 0;
     this.seq += 1;
     this.listening = false;
+    this.bargeArmed = false;
     this.quickPending = null;
-    this.disarmBargeIn();
     this.stopVoiceWatcher();
     this.pendingTask = null;
     this.resolvePendingApproval(false);
     this.abortTask();
+    if (wasActive) await this.queueHex(() => this.hex.cancel()).catch(() => {});
     if (this.server) {
       const server = this.server;
       this.server = null;
@@ -226,6 +229,13 @@ export class DiveDaemon {
     return next;
   }
 
+  private startHex(): Promise<void> {
+    this.hexStarting += 1;
+    return this.queueHex(() => this.hex.start()).finally(() => {
+      this.hexStarting -= 1;
+    });
+  }
+
   private stopVoiceWatcher(): void {
     const watcher = this.voiceWatcher;
     if (!watcher) return;
@@ -242,9 +252,9 @@ export class DiveDaemon {
     if (this.listening || this.bargeArmed) return;
     this.bargeArmed = true;
     try {
-      await this.queueHex(() => this.hex.start());
+      await this.startHex();
     } catch {
-      if (this.bargeArmed) this.bargeArmed = false;
+      if (mySeq === this.seq && this.taskAbort === controller && this.bargeArmed) this.bargeArmed = false;
       return;
     }
     if (!this.bargeArmed || mySeq !== this.seq || this.taskAbort !== controller) return;
@@ -252,6 +262,7 @@ export class DiveDaemon {
     try {
       watcher = this.createMicWatcher(this.config);
     } catch {
+      if (mySeq === this.seq && this.taskAbort === controller) this.disarmBargeIn();
       return;
     }
     this.voiceWatcher = watcher;
@@ -271,6 +282,7 @@ export class DiveDaemon {
       );
     } catch {
       if (this.voiceWatcher === watcher) this.voiceWatcher = null;
+      if (mySeq === this.seq && this.taskAbort === controller) this.disarmBargeIn();
     }
   }
 
@@ -357,6 +369,7 @@ export class DiveDaemon {
     }
     this.refreshConfig();
     const wasListening = this.listening;
+    const hadPendingStart = this.hexStarting > 0;
     this.listening = false;
     this.stopVoiceWatcher();
     this.quickPending = null;
@@ -365,7 +378,7 @@ export class DiveDaemon {
     this.pendingTask = null;
     this.resolvePendingApproval(false);
     this.abortTask();
-    if (wasListening) void this.queueHex(() => this.hex.cancel()).catch(() => {});
+    if (wasListening || hadPendingStart) void this.queueHex(() => this.hex.cancel()).catch(() => {});
     const mySeq = this.seq;
 
     let sourceText = "";
@@ -385,16 +398,17 @@ export class DiveDaemon {
       }
     }
 
-    this.quickPending = {
+    const pending = {
       mode,
       sourceText,
       cleanup: request.raw === true ? false : this.config.quick.cleanup,
     };
+    this.quickPending = pending;
     try {
-      await this.queueHex(() => this.hex.start());
+      await this.startHex();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.quickPending = null;
+      if (mySeq === this.seq && this.quickPending === pending) this.quickPending = null;
       if (mySeq === this.seq) {
         this.setState({ phase: "error", error: message, message: undefined, action: undefined, annotations: [] });
       }
@@ -419,20 +433,26 @@ export class DiveDaemon {
   private async beginListen(): Promise<ControlResponse> {
     if (this.listening) return this.transcribeListening();
 
+    const hadPendingStart = this.hexStarting > 0;
     this.seq += 1;
+    const mySeq = this.seq;
     this.pendingTask = null;
     this.quickPending = null;
     this.resolvePendingApproval(false);
     this.abortTask();
     this.disarmBargeIn();
     this.stopVoiceWatcher();
+    if (hadPendingStart) void this.queueHex(() => this.hex.cancel()).catch(() => {});
     try {
-      await this.queueHex(() => this.hex.start());
+      await this.startHex();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.setState({ phase: "error", error: message, message: undefined, action: undefined, annotations: [] });
+      if (mySeq === this.seq) {
+        this.setState({ phase: "error", error: message, message: undefined, action: undefined, annotations: [] });
+      }
       return { ok: false, error: message };
     }
+    if (mySeq !== this.seq) return { ok: false, error: "Cancelled" };
     this.listening = true;
     this.setState({
       phase: "listening",
@@ -740,6 +760,7 @@ export class DiveDaemon {
   private stopAll(): ControlResponse {
     const wasListening = this.listening;
     const wasBargeArmed = this.bargeArmed;
+    const hadPendingStart = this.hexStarting > 0;
     this.listening = false;
     this.bargeArmed = false;
     this.quickPending = null;
@@ -748,7 +769,9 @@ export class DiveDaemon {
     this.pendingTask = null;
     this.resolvePendingApproval(false);
     this.abortTask();
-    if (wasListening || wasBargeArmed) void this.queueHex(() => this.hex.cancel()).catch(() => {});
+    if (wasListening || wasBargeArmed || hadPendingStart) {
+      void this.queueHex(() => this.hex.cancel()).catch(() => {});
+    }
     this.setState({
       phase: "idle",
       message: "Stopped.",
@@ -764,7 +787,8 @@ export class DiveDaemon {
   private ask(text: string | undefined): ControlResponse {
     if (typeof text !== "string" || !text.trim()) return { ok: false, error: "text is required" };
     if (text.length > 5000) return { ok: false, error: "text too long" };
-    if (this.listening) {
+    const hadPendingStart = this.hexStarting > 0;
+    if (this.listening || hadPendingStart) {
       this.listening = false;
       void this.queueHex(() => this.hex.cancel()).catch(() => {});
     }
