@@ -224,6 +224,56 @@ pub fn install_archive_with_artifact(
     unpack_archive_into_target(artifact, models_dir, &target, archive_path, &is_ready)
 }
 
+/// Starts installing Cleanup Tagger v3.1 in the background unless an install
+/// is already running or failed within the last minute (offline cooldown).
+pub fn start_install() {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    const RETRY_COOLDOWN: Duration = Duration::from_secs(60);
+    static INSTALLING: AtomicBool = AtomicBool::new(false);
+    static LAST_FAILURE: Mutex<Option<Instant>> = Mutex::new(None);
+
+    if LAST_FAILURE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .is_some_and(|at| at.elapsed() < RETRY_COOLDOWN)
+        || INSTALLING.swap(true, std::sync::atomic::Ordering::AcqRel)
+    {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("omarchy-dive-cleanup-model".into())
+        .spawn(|| {
+            let installed = crate::paths::EnginePaths::from_env()
+                .map_err(|error| CleanupError::msg(error.to_string()))
+                .and_then(|paths| {
+                    fetch_and_install_cleanup_bundle(
+                        &paths.models_dir,
+                        super::v2::is_installed,
+                        &AtomicBool::new(false),
+                    )
+                });
+            INSTALLING.store(false, std::sync::atomic::Ordering::Release);
+            match installed {
+                Ok(_) => {
+                    *LAST_FAILURE
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) = None;
+                    super::v2::warm();
+                }
+                Err(_) => {
+                    *LAST_FAILURE
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) = Some(Instant::now());
+                }
+            }
+        });
+    if spawned.is_err() {
+        INSTALLING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// Verifies and installs the pinned cleanup tagger archive.
 pub fn install_cleanup_bundle(
     models_dir: &Path,
