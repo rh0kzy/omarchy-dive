@@ -37,6 +37,26 @@ describe("SilenceDetector", () => {
     expect(detector.feed(frame(300))).toBe(false);
   });
 
+  test("calls onSpeechStart once when speech begins", () => {
+    let starts = 0;
+    const detector = new SilenceDetector({
+      ...base,
+      onSpeechStart: () => {
+        starts += 1;
+      },
+    });
+    detector.feed(frame(2000));
+    expect(starts).toBe(0);
+    detector.feed(frame(2000));
+    expect(starts).toBe(1);
+    detector.feed(frame(2000));
+    detector.feed(frame(2000));
+    expect(starts).toBe(1);
+    let triggered = false;
+    for (let i = 0; i < 4; i++) triggered = detector.feed(frame(300)) || triggered;
+    expect(triggered).toBe(true);
+  });
+
   test("speech resuming resets the silence timer", () => {
     const detector = new SilenceDetector(base);
     detector.feed(frame(2000));

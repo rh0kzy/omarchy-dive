@@ -4,7 +4,7 @@ import { VoiceConfig } from "./config";
 import { SilenceDetector } from "./voice";
 
 export interface MicWatcher {
-  start(onSilence: () => void): void;
+  start(onSilence: () => void, onSpeechStart?: () => void): void;
   stop(): void;
 }
 
@@ -22,13 +22,14 @@ export class ParecMicWatcher implements MicWatcher {
     this.spawnFn = deps.spawnFn ?? spawn;
   }
 
-  start(onSilence: () => void): void {
+  start(onSilence: () => void, onSpeechStart?: () => void): void {
     if (this.child || !this.voice.autoStopOnSilence) return;
     const detector = new SilenceDetector({
       silenceMs: this.voice.silenceMs,
       speechRmsThreshold: this.voice.speechRmsThreshold,
       silenceRmsThreshold: this.voice.silenceRmsThreshold,
       autoStopOnSilence: this.voice.autoStopOnSilence,
+      onSpeechStart,
     });
     let child: ChildProcess;
     try {

@@ -5,6 +5,7 @@ export interface SilenceDetectorOptions {
   autoStopOnSilence?: boolean;
   sampleRate?: number;
   frameMs?: number;
+  onSpeechStart?: () => void;
 }
 
 function frameRms(frame: Buffer): number {
@@ -31,6 +32,7 @@ export class SilenceDetector {
   private readonly autoStop: boolean;
   private readonly frameMs: number;
   private readonly frameBytes: number;
+  private readonly onSpeechStart?: () => void;
   private pending: Buffer = Buffer.alloc(0);
   private noiseFloor = 300;
   private aboveSpeechFrames = 0;
@@ -46,6 +48,7 @@ export class SilenceDetector {
     this.speechThreshold = options.speechRmsThreshold;
     this.silenceThreshold = options.silenceRmsThreshold;
     this.autoStop = options.autoStopOnSilence !== false;
+    this.onSpeechStart = options.onSpeechStart;
   }
 
   get isSpeaking(): boolean {
@@ -78,6 +81,7 @@ export class SilenceDetector {
           this.speaking = true;
           this.aboveSpeechFrames = 0;
           this.silenceFrames = 0;
+          this.onSpeechStart?.();
         }
       } else {
         this.aboveSpeechFrames = 0;

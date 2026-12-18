@@ -26,15 +26,22 @@ describe("ParecMicWatcher", () => {
     const voice = { autoStopOnSilence: true, bargeIn: true, silenceMs: 100, speechRmsThreshold: 700, silenceRmsThreshold: 450 };
     const watcher = new ParecMicWatcher(voice, { spawnFn });
     let silenced = 0;
-    watcher.start(() => {
-      silenced += 1;
-    });
+    let speechStarts = 0;
+    watcher.start(
+      () => {
+        silenced += 1;
+      },
+      () => {
+        speechStarts += 1;
+      },
+    );
     expect(calls[0]).toEqual({
       cmd: "parec",
       args: ["--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=50"],
     });
     stdout.emit("data", frame(2000));
     stdout.emit("data", frame(2000));
+    expect(speechStarts).toBe(1);
     expect(silenced).toBe(0);
     stdout.emit("data", frame(300));
     expect(silenced).toBe(0);
