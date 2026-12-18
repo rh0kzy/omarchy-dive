@@ -3,3 +3,6 @@
 -- then run: hyprctl reload && hyprctl configerrors
 o.bind("SUPER + ALT + SPACE", "Omarchy Dive listen", "omarchy-dive listen")
 o.bind("SUPER + ALT + X", "Omarchy Dive stop", "omarchy-dive stop")
+-- Quick write: dictate / rewrite without screen capture
+o.bind("SUPER + ALT + W", "Omarchy Dive dictate", "omarchy-dive quick")
+o.bind("SUPER + ALT + SHIFT + W", "Omarchy Dive rewrite", "omarchy-dive quick --rewrite")

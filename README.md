@@ -64,6 +64,7 @@
 | Area | What you get |
 |---|---|
 | **Voice** | Hex dictation (`hex dictation start` / `stop --print`), local transcription, `parec` RMS silence detector with adaptive noise floor, auto-stop after `voice.silenceMs` (default 1400 ms) only after speech was detected. Voice barge-in: speaking while a task runs aborts it on the spot and starts listening for a new instruction (spoken stop phrases cancel). |
+| **Quick write** | `omarchy-dive quick` dictates cleaned text at the cursor (Hex + VAD, no screenshots); `--rewrite` edits selected/copied text from a spoken instruction; `--raw` skips the cleanup model; works on Wayland/Hyprland. |
 | **Branding** | Tall pixel D on Omarchy's 15-unit wordmark grid (11×16 cells, 3-unit strokes, stepped right corners), five-band accent shading from Omarchy's `Logo.qml`, animated diagonal sheen while active, and a `{{ icon_main }}` → `{{ icon_main_end }}` icon template for dock/app theming. |
 | **Screen** | `grim` capture of the focused monitor (or pinned `capture.monitor`), optional `capture.mode: "window"` focused-window capture, screenshot pixel → Hyprland logical coordinate mapping for fractional scaling. |
 | **Tools** | `click`, `move_mouse`, `type_text`, `press_key`, `scroll`, `drag`, `open_app`, `annotate` (circle / arrow / text), `clear_annotations`, `wait`, `finish` (plus `request_approval` only when the safety gate is opted in). Up to 30 steps per task. |
@@ -151,6 +152,8 @@ Add the bindings to `~/.config/hypr/bindings.lua` manually if the installer did 
 ```lua
 o.bind("SUPER + ALT + SPACE", "Omarchy Dive listen", "omarchy-dive listen")
 o.bind("SUPER + ALT + X", "Omarchy Dive stop", "omarchy-dive stop")
+o.bind("SUPER + ALT + W", "Omarchy Dive dictate", "omarchy-dive quick")
+o.bind("SUPER + ALT + SHIFT + W", "Omarchy Dive rewrite", "omarchy-dive quick --rewrite")
 ```
 
 ```bash
@@ -173,6 +176,8 @@ omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable
 | **Stop speaking → run task** | Just pause ~1.4 s after speech: auto-stop transcribes and starts the task. Or press **Super+Alt+Space** / click the dock logo again / run `omarchy-dive listen` to stop and submit immediately. |
 | **Cancel / discard** | Press **Super+Alt+X**, click the HUD Stop button, or run `omarchy-dive stop`. |
 | **Interrupt by voice (barge-in)** | Start speaking while the HUD shows a task running: the task aborts on the spot and the HUD switches to Listening; pause to submit the new instruction, or say **stop** / **cancel** / **never mind** to cancel. Requires `voice.bargeIn: true` (default) and `voice.autoStopOnSilence: true`. |
+| **Dictate anywhere** | `omarchy-dive quick` (or **Super+Alt+W**): speak, pause, and cleaned text is pasted at the cursor. `--raw` pastes the raw transcript without calling a model. |
+| **Rewrite selection** | Select or copy text, then `omarchy-dive quick --rewrite` (**Super+Alt+Shift+W**), speak how to change it (e.g. "make it shorter"), and the rewritten plain text is pasted in its place. |
 | **Typed request** | `omarchy-dive ask "open the calculator"` — runs the same agent loop without voice. |
 | **Status / health** | `omarchy-dive status --json` · `omarchy-dive doctor` |
 | **Provider management** | `omarchy-dive provider list [--json]` · `provider use <provider> [model]` · `provider test` |
@@ -243,7 +248,8 @@ Config path: `~/.config/omarchy/dive.json` (override with `OMARCHY_DIVE_CONFIG`)
     "silenceMs": 1400,
     "speechRmsThreshold": 700,
     "silenceRmsThreshold": 450
-  }
+  },
+  "quick": { "cleanup": true }
 }
 ```
 
@@ -252,6 +258,7 @@ Config path: `~/.config/omarchy/dive.json` (override with `OMARCHY_DIVE_CONFIG`)
 - `safety.requireConfirmation`: **default `false` (full access, no Allow/Deny)**. Set `true` to opt into the task keyword gate + `request_approval` tool + HUD Allow/Deny. `safety.riskyKeywords` overrides the keyword list when that gate is enabled.
 - `voice.autoStopOnSilence`: default `true`; `silenceMs` how long silence must last after speech before auto-submitting; raise `speechRmsThreshold` / `silenceRmsThreshold` for noisy rooms. Set `autoStopOnSilence: false` to require an explicit toggle every time.
 - `voice.bargeIn`: default `true`; while a task runs Hex and the VAD watcher stay armed so starting to speak aborts the running task immediately and dictates a new instruction ("stop"/"cancel"/"never mind" cancel it without calling the model). Requires `voice.autoStopOnSilence: true`. Set `false` in noisy rooms where background speech false-triggers.
+- `quick.cleanup`: default `true`; quick-write dictation sends the transcript to the configured provider for punctuation/filler cleanup before typing. Set `false` or pass `--raw` to paste the raw Hex transcript without calling a model. `--rewrite` reads the primary selection (`wl-paste --primary`) with clipboard fallback, records a spoken instruction, then pastes plain text at the cursor via the clipboard-safe actuator.
 
 Local OpenAI-compatible / LM Studio / vLLM example:
 
@@ -285,6 +292,7 @@ Tools exposed: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `s
 
 - **Voice** stays local: Hex transcribes on your machine; only the transcript and screenshots needed for the task are sent to your configured provider.
 - **Screenshots** of your monitor (or focused window with `capture.mode: "window"`) are sent to the configured AI provider. Default OpenCode Go is cloud; use `ollama` / local `openai-compatible` to keep screen data local. Screenshots stay in memory/temp files and are never written to history.
+- **Quick write** sends no screenshots: in cleanup/rewrite mode only the transcript (and selected/copied text for rewrite) goes to the configured provider; `--raw` sends nothing to the model.
 - **Full access is the default:** there is no Allow/Deny prompt and `request_approval` is not exposed to the model. The agent is instructed it has full permission and must complete every step (including sending messages/emails, deleting, paying, submitting forms, entering credentials) without asking. Treat this like handing a model your mouse and keyboard.
 - **Always in control:** press **Super+Alt+X**, click the HUD **Stop** button, or run `omarchy-dive stop` to abort immediately (cancels listening or a running task). Max 30 steps per task; the HUD also closes and stops the task on session lock.
 - **No sandbox, no shell tool:** Omarchy Dive has mouse/keyboard control and can launch apps (`open_app`); launched apps can do anything you can, and prompt-injection from on-screen content is a real risk.
@@ -299,6 +307,7 @@ Tools exposed: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `s
 - **Stepwise screenshots, not video:** non-streaming chat completions with one fresh screenshot per step (not Skydive-style continuous video/audio streaming).
 - **Mic tuning:** voice auto-stop uses `parec` RMS thresholds tuned on a local USB mic; adjust thresholds if your mic is unusually quiet/hot.
 - **Barge-in latency:** partial speech is not streamed — speaking aborts the running task immediately, but the new instruction starts only after you pause (`voice.silenceMs`). Raise `voice.speechRmsThreshold` or set `voice.bargeIn: false` if background audio false-triggers.
+- **Quick-write plain text:** rewrite replaces the selection/copied text as plain text (formatting is lost); terminals and password fields remain the app's responsibility; selection reading requires `wl-paste` (already a runtime requirement).
 - **English HUD strings:** `plugin/i18n/en.json` currently ships English only; Omarchy’s 49 other locales fall back to English.
 - **Third-party identity:** plugin id `rh0kzy.dive`; upstream first-party `omarchy.dive` / `omarchy dive` packaging is pending maintainer acceptance. This repository is currently private.
 - **No permission gate by default:** see [Full access, privacy & safety](#full-access-privacy--safety); Stop is the emergency cancel, and the optional opt-in gate is policy-level only.
