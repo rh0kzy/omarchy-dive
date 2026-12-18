@@ -6,6 +6,7 @@ import { Config, getPaths, loadConfig, DivePaths } from "./config";
 import { HexAdapter, HexStopResult } from "./hex";
 import { MicWatcher, ParecMicWatcher } from "./mic";
 import { resolveProviderToken } from "./provider";
+import { cleanDictation, readSelectionText, rewriteDictation } from "./quick";
 import { detectRiskKeywords } from "./safety";
 import { isStopPhrase } from "./voice";
 import { ConfirmationRequest, ControlRequest, ControlResponse, makeState, DiveState, StatePatch, startControlServer, writeState } from "./state";
@@ -23,6 +24,16 @@ export type DaemonTaskRunner = (
   hooks: AgentHooks,
 ) => Promise<AgentResult>;
 
+export interface QuickRequest {
+  mode: "dictate" | "rewrite";
+  transcript: string;
+  sourceText: string;
+  cleanup: boolean;
+  signal: AbortSignal;
+}
+
+export type DaemonQuickRunner = (request: QuickRequest) => Promise<string>;
+
 export interface DaemonOptions {
   config: Config;
   env?: NodeJS.ProcessEnv;
@@ -34,6 +45,9 @@ export interface DaemonOptions {
   writeStateFn?: typeof writeState;
   notifyPlugin?: (state: DiveState) => void;
   reloadConfig?: () => Config;
+  readSelection?: () => Promise<string>;
+  typeText?: (text: string) => Promise<void>;
+  createQuickRunner?: (config: Config, env: NodeJS.ProcessEnv) => DaemonQuickRunner;
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -46,6 +60,25 @@ function defaultCreateRunner(config: Config, env: NodeJS.ProcessEnv): DaemonTask
     const actuator = new Actuator();
     const agent = new Agent({ config, token, actuator });
     return agent.run(transcript, signal, hooks);
+  };
+}
+
+function defaultCreateQuickRunner(config: Config, env: NodeJS.ProcessEnv): DaemonQuickRunner {
+  return async (request) => {
+    if (request.mode === "dictate") {
+      if (!request.cleanup) return request.transcript.trim();
+      const token = await resolveProviderToken(config, { env });
+      return cleanDictation({ text: request.transcript, config, token, signal: request.signal });
+    }
+    if (!request.sourceText.trim()) throw new Error("No selected or copied text to rewrite.");
+    const token = await resolveProviderToken(config, { env });
+    return rewriteDictation({
+      text: request.sourceText,
+      instruction: request.transcript,
+      config,
+      token,
+      signal: request.signal,
+    });
   };
 }
 
@@ -70,6 +103,10 @@ export class DiveDaemon {
   private taskAbort: AbortController | null = null;
   private pendingTask: { transcript: string; request: ConfirmationRequest } | null = null;
   private pendingApproval: { request: ConfirmationRequest; resolve: (approved: boolean) => void } | null = null;
+  private quickPending: { mode: "dictate" | "rewrite"; sourceText: string; cleanup: boolean } | null = null;
+  private readSelectionFn: () => Promise<string>;
+  private typeTextFn: (text: string) => Promise<void>;
+  private createQuickRunnerFn: (config: Config, env: NodeJS.ProcessEnv) => DaemonQuickRunner;
 
   constructor(options: DaemonOptions) {
     this.config = options.config;
@@ -81,6 +118,9 @@ export class DiveDaemon {
     this.sleep = options.sleep ?? defaultSleep;
     this.writeStateFn = options.writeStateFn ?? writeState;
     this.notifyPlugin = options.notifyPlugin ?? (() => {});
+    this.readSelectionFn = options.readSelection ?? readSelectionText;
+    this.typeTextFn = options.typeText ?? ((text) => new Actuator().type(text));
+    this.createQuickRunnerFn = options.createQuickRunner ?? defaultCreateQuickRunner;
     this.reloadConfigFn =
       options.reloadConfig ??
       (() => {
@@ -115,6 +155,7 @@ export class DiveDaemon {
   async close(): Promise<void> {
     this.seq += 1;
     this.listening = false;
+    this.quickPending = null;
     this.disarmBargeIn();
     this.stopVoiceWatcher();
     this.pendingTask = null;
@@ -292,7 +333,74 @@ export class DiveDaemon {
     if (request.cmd === "ask") return this.ask(request.text);
     if (request.cmd === "confirm") return this.confirm(request.id);
     if (request.cmd === "deny") return this.deny(request.id);
+    if (request.cmd === "quick") return this.beginQuick(request);
     return { ok: false, error: "unknown command" };
+  }
+
+  private async beginQuick(request: ControlRequest): Promise<ControlResponse> {
+    const mode = request.mode ?? "dictate";
+    if (mode !== "dictate" && mode !== "rewrite") {
+      return { ok: false, error: "mode must be dictate or rewrite" };
+    }
+    this.refreshConfig();
+    const wasListening = this.listening;
+    this.listening = false;
+    this.stopVoiceWatcher();
+    this.quickPending = null;
+    this.disarmBargeIn();
+    this.seq += 1;
+    this.pendingTask = null;
+    this.resolvePendingApproval(false);
+    this.abortTask();
+    if (wasListening) void this.queueHex(() => this.hex.cancel()).catch(() => {});
+    const mySeq = this.seq;
+
+    let sourceText = "";
+    if (mode === "rewrite") {
+      sourceText = await this.readSelectionFn();
+      if (mySeq !== this.seq) return { ok: false, error: "Cancelled" };
+      if (!sourceText.trim()) {
+        this.setState({
+          phase: "error",
+          error: "No selected or copied text to rewrite.",
+          message: undefined,
+          action: undefined,
+          annotations: [],
+          hideHud: false,
+        });
+        return { ok: false, error: "No selected or copied text to rewrite." };
+      }
+    }
+
+    this.quickPending = {
+      mode,
+      sourceText,
+      cleanup: request.raw === true ? false : this.config.quick.cleanup,
+    };
+    try {
+      await this.queueHex(() => this.hex.start());
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.quickPending = null;
+      if (mySeq === this.seq) {
+        this.setState({ phase: "error", error: message, message: undefined, action: undefined, annotations: [] });
+      }
+      return { ok: false, error: message };
+    }
+    if (mySeq !== this.seq) return { ok: false, error: "Cancelled" };
+    this.listening = true;
+    const message = mode === "dictate" ? "Dictating..." : "Say how to rewrite it...";
+    this.setState({
+      phase: "listening",
+      transcript: undefined,
+      message,
+      action: undefined,
+      error: undefined,
+      annotations: [],
+      hideHud: false,
+    });
+    this.startVoiceWatcher();
+    return { ok: true, message };
   }
 
   private async beginListen(): Promise<ControlResponse> {
@@ -300,6 +408,7 @@ export class DiveDaemon {
 
     this.seq += 1;
     this.pendingTask = null;
+    this.quickPending = null;
     this.resolvePendingApproval(false);
     this.abortTask();
     this.disarmBargeIn();
@@ -328,8 +437,10 @@ export class DiveDaemon {
   private async finishTranscript(mySeq: number): Promise<void> {
     const result = await this.queueHex(() => this.hex.stopAndTranscribe());
     if (mySeq !== this.seq) return;
+    const quick = this.quickPending;
     if (result.status === "ok") {
       if (isStopPhrase(result.transcript)) {
+        this.quickPending = null;
         this.setState({
           phase: "idle",
           message: "Stopped.",
@@ -341,10 +452,16 @@ export class DiveDaemon {
         });
         return;
       }
+      if (quick) {
+        this.quickPending = null;
+        this.startQuickTask(mySeq, quick, result.transcript);
+        return;
+      }
       this.requestTask(result.transcript);
       return;
     }
     if (result.status === "no-speech") {
+      this.quickPending = null;
       this.setState({
         phase: "idle",
         message: "No speech detected.",
@@ -354,6 +471,7 @@ export class DiveDaemon {
       });
       return;
     }
+    this.quickPending = null;
     this.setState({
       phase: "error",
       error: result.message,
@@ -361,6 +479,85 @@ export class DiveDaemon {
       action: undefined,
       annotations: [],
     });
+  }
+
+  private startQuickTask(
+    mySeq: number,
+    pending: { mode: "dictate" | "rewrite"; sourceText: string; cleanup: boolean },
+    transcript: string,
+  ): void {
+    const action =
+      pending.mode === "rewrite"
+        ? "Rewriting..."
+        : pending.cleanup
+          ? "Cleaning up..."
+          : "Typing...";
+    this.setState({
+      phase: "working",
+      transcript,
+      action,
+      message: undefined,
+      error: undefined,
+      annotations: [],
+      hideHud: false,
+    });
+    const controller = new AbortController();
+    this.taskAbort = controller;
+    void this.executeQuick(mySeq, pending, transcript, controller);
+  }
+
+  private async executeQuick(
+    mySeq: number,
+    pending: { mode: "dictate" | "rewrite"; sourceText: string; cleanup: boolean },
+    transcript: string,
+    controller: AbortController,
+  ): Promise<void> {
+    try {
+      const runner = this.createQuickRunnerFn(this.config, this.env);
+      const output = await runner({
+        mode: pending.mode,
+        transcript,
+        sourceText: pending.sourceText,
+        cleanup: pending.cleanup,
+        signal: controller.signal,
+      });
+      if (mySeq !== this.seq) return;
+      if (!output.trim()) throw new Error("Quick write produced no text");
+      if (this.taskAbort === controller) this.taskAbort = null;
+      await this.typeTextFn(output);
+      if (mySeq !== this.seq) return;
+      this.setState({
+        phase: "idle",
+        message: pending.mode === "dictate" ? "Typed." : "Replaced.",
+        action: undefined,
+        error: undefined,
+        annotations: [],
+        hideHud: false,
+      });
+    } catch (error) {
+      if (mySeq !== this.seq) return;
+      if (this.taskAbort === controller) this.taskAbort = null;
+      const err = error instanceof Error ? error : new Error(String(error));
+      if (err.name === "AbortError" || controller.signal.aborted) {
+        this.setState({
+          phase: "idle",
+          message: "Stopped.",
+          action: undefined,
+          error: undefined,
+          annotations: [],
+          hideHud: false,
+        });
+        return;
+      }
+      this.setState({
+        phase: "error",
+        error: err.message,
+        message: undefined,
+        action: undefined,
+        annotations: [],
+        hideHud: false,
+      });
+    }
   }
 
   private refreshConfig(): void {
@@ -522,6 +719,7 @@ export class DiveDaemon {
     const wasBargeArmed = this.bargeArmed;
     this.listening = false;
     this.bargeArmed = false;
+    this.quickPending = null;
     this.stopVoiceWatcher();
     this.seq += 1;
     this.pendingTask = null;
@@ -550,6 +748,7 @@ export class DiveDaemon {
     this.stopVoiceWatcher();
     this.seq += 1;
     this.pendingTask = null;
+    this.quickPending = null;
     this.resolvePendingApproval(false);
     this.abortTask();
     this.disarmBargeIn();

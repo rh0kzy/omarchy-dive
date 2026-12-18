@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig, type Config } from "../src/config";
-import { DiveDaemon } from "../src/daemon";
+import { DiveDaemon, type QuickRequest } from "../src/daemon";
 import type { AgentHooks, AgentResult } from "../src/agent";
 import type { HexStopResult } from "../src/hex";
 import { readState, sendControlCommand } from "../src/state";
@@ -57,6 +57,22 @@ async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
 function noBarge(): Config {
   const cfg = defaultConfig();
   return { ...cfg, voice: { ...cfg.voice, bargeIn: false } };
+}
+
+function makeQuickDeps() {
+  const typed: string[] = [];
+  const requests: QuickRequest[] = [];
+  return {
+    typed,
+    requests,
+    typeText: async (text: string) => {
+      typed.push(text);
+    },
+    createQuickRunner: () => async (request: QuickRequest) => {
+      requests.push(request);
+      return request.mode === "dictate" ? "Hello world." : "Rewritten.";
+    },
+  };
 }
 
 function makeControlledWatcher() {
@@ -868,6 +884,238 @@ describe("DiveDaemon", () => {
       expect(signal1!.aborted).toBe(true);
       const armedStart = hexState.ops.indexOf("start", hexState.ops.indexOf("start") + 1);
       expect(hexState.ops.indexOf("cancel")).toBeGreaterThan(armedStart);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("quick dictate cleans up and types text without running the agent", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    const mic = makeControlledWatcher();
+    const quick = makeQuickDeps();
+    let agentRuns = 0;
+    hexState.next = { status: "ok", transcript: "hello world" };
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      typeText: quick.typeText,
+      createQuickRunner: quick.createQuickRunner,
+      createRunner: () => async () => {
+        agentRuns += 1;
+        return { finalMessage: "unexpected", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      const res = await sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      expect(res.ok).toBe(true);
+      expect(daemon.getState().phase).toBe("listening");
+      expect(daemon.getState().message).toBe("Dictating...");
+      expect(hexState.starts).toBe(1);
+      mic.silence();
+      await waitFor(() => quick.typed.length === 1 && daemon.getState().phase === "idle");
+      expect(quick.typed).toEqual(["Hello world."]);
+      expect(quick.requests.length).toBe(1);
+      expect(quick.requests[0]).toMatchObject({ mode: "dictate", transcript: "hello world", cleanup: true, sourceText: "" });
+      expect(daemon.getState().message).toBe("Typed.");
+      expect(agentRuns).toBe(0);
+      expect(hexState.ops).toEqual(["start", "stop"]);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("quick raw skips cleanup", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    const mic = makeControlledWatcher();
+    const quick = makeQuickDeps();
+    hexState.next = { status: "ok", transcript: "hello world" };
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      typeText: quick.typeText,
+      createQuickRunner: quick.createQuickRunner,
+    });
+    await daemon.start();
+    try {
+      const res = await sendControlCommand(paths.controlSocket, { cmd: "quick", raw: true });
+      expect(res.ok).toBe(true);
+      mic.silence();
+      await waitFor(() => quick.typed.length === 1 && daemon.getState().phase === "idle");
+      expect(quick.requests[0]).toMatchObject({ mode: "dictate", cleanup: false, transcript: "hello world" });
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("quick rewrite reads selection, records instruction and types rewritten text", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    const mic = makeControlledWatcher();
+    const quick = makeQuickDeps();
+    hexState.next = { status: "ok", transcript: "make it shorter" };
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      readSelection: async () => "original text",
+      typeText: quick.typeText,
+      createQuickRunner: quick.createQuickRunner,
+    });
+    await daemon.start();
+    try {
+      const res = await sendControlCommand(paths.controlSocket, { cmd: "quick", mode: "rewrite" });
+      expect(res.ok).toBe(true);
+      expect(daemon.getState().phase).toBe("listening");
+      expect(daemon.getState().message).toBe("Say how to rewrite it...");
+      mic.silence();
+      await waitFor(() => quick.typed.length === 1 && daemon.getState().phase === "idle");
+      expect(quick.typed).toEqual(["Rewritten."]);
+      expect(quick.requests[0]).toMatchObject({
+        mode: "rewrite",
+        transcript: "make it shorter",
+        sourceText: "original text",
+        cleanup: true,
+      });
+      expect(daemon.getState().message).toBe("Replaced.");
+      expect(hexState.ops).toEqual(["start", "stop"]);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("quick rewrite without selected text fails before opening the mic", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    const quick = makeQuickDeps();
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      readSelection: async () => "   ",
+      typeText: quick.typeText,
+      createQuickRunner: quick.createQuickRunner,
+    });
+    await daemon.start();
+    try {
+      const res = await sendControlCommand(paths.controlSocket, { cmd: "quick", mode: "rewrite" });
+      expect(res.ok).toBe(false);
+      expect(res.error).toBe("No selected or copied text to rewrite.");
+      expect(daemon.getState().phase).toBe("error");
+      expect(hexState.starts).toBe(0);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("stop cancels quick write before typing", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    const mic = makeControlledWatcher();
+    const quick = makeQuickDeps();
+    let quickSignal: AbortSignal | null = null;
+    hexState.next = { status: "ok", transcript: "hello" };
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      typeText: quick.typeText,
+      createQuickRunner: () => async (request: QuickRequest) => {
+        quickSignal = request.signal;
+        return new Promise<string>((_resolve, reject) => {
+          request.signal.addEventListener("abort", () => {
+            const error = new Error("Aborted");
+            error.name = "AbortError";
+            reject(error);
+          });
+        });
+      },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      mic.silence();
+      await waitFor(() => daemon.getState().phase === "working" && quickSignal !== null);
+      await sendControlCommand(paths.controlSocket, "stop");
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Stopped.");
+      expect(quickSignal!.aborted).toBe(true);
+      expect(quick.typed).toEqual([]);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("quick stops without typing on a stop phrase", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    const mic = makeControlledWatcher();
+    const quick = makeQuickDeps();
+    hexState.next = { status: "ok", transcript: "cancel" };
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      typeText: quick.typeText,
+      createQuickRunner: quick.createQuickRunner,
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      mic.silence();
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Stopped.");
+      expect(quick.requests).toEqual([]);
+      expect(quick.typed).toEqual([]);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("quick surfaces model errors without typing", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    const mic = makeControlledWatcher();
+    const quick = makeQuickDeps();
+    hexState.next = { status: "ok", transcript: "hello" };
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      typeText: quick.typeText,
+      createQuickRunner: () => async () => {
+        throw new Error("model down");
+      },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      mic.silence();
+      await waitFor(() => daemon.getState().phase === "error");
+      expect(daemon.getState().error).toContain("model down");
+      expect(quick.typed).toEqual([]);
     } finally {
       await daemon.close();
       rmSync(dir, { recursive: true, force: true });
