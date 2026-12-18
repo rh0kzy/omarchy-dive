@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { defaultConfig, PROVIDER_DEFAULTS } from "../src/config";
 import type { ProviderName } from "../src/config";
 import type { RunCommand } from "../src/exec";
-import { ProviderAuthError, inspectProviderCredentials, resolveProviderToken } from "../src/provider";
+import { ProviderAuthError, checkProvider, inspectProviderCredentials, resolveProviderToken } from "../src/provider";
 
 function failRun(): RunCommand {
   return async () => ({ code: 1, stdout: "", stderr: "", timedOut: false });
@@ -109,5 +109,65 @@ describe("provider tokens", () => {
     expect(message).toContain("anthropic");
     expect(message).not.toContain("supersecret");
     expect(message).not.toContain("secret-in-stderr");
+  });
+});
+
+describe("checkProvider", () => {
+  test("openai-compatible sends bearer token and reports listed model", async () => {
+    let seenHeaders: Record<string, string> = {};
+    let seenUrl = "";
+    const cfg = cfgFor("openai", "gpt-test");
+    const result = await checkProvider(cfg, {
+      env: { OPENAI_API_KEY: "ok-key" },
+      run: failRun(),
+      readFile: () => {
+        throw new Error("no");
+      },
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        seenUrl = String(url);
+        seenHeaders = init.headers as Record<string, string>;
+        return new Response(JSON.stringify({ data: [{ id: "gpt-test", name: "GPT Test" }] }), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    expect(seenUrl).toBe("https://api.openai.com/v1/models");
+    expect(seenHeaders.Authorization).toBe("Bearer ok-key");
+    expect(result).toEqual({ ok: true, detail: "provider=openai, model=gpt-test (GPT Test)" });
+  });
+
+  test("anthropic sends x-api-key and anthropic-version and accepts display_name", async () => {
+    let seenHeaders: Record<string, string> = {};
+    const cfg = cfgFor("anthropic", "claude-test");
+    const result = await checkProvider(cfg, {
+      env: { ANTHROPIC_API_KEY: "ak" },
+      run: failRun(),
+      readFile: () => {
+        throw new Error("no");
+      },
+      fetchImpl: (async (_url: string, init: RequestInit) => {
+        seenHeaders = init.headers as Record<string, string>;
+        return new Response(JSON.stringify({ data: [{ id: "claude-test", display_name: "Claude Test" }] }), {
+          status: 200,
+        });
+      }) as unknown as typeof fetch,
+    });
+    expect(seenHeaders["x-api-key"]).toBe("ak");
+    expect(seenHeaders["anthropic-version"]).toBe("2023-06-01");
+    expect(seenHeaders.Authorization).toBeUndefined();
+    expect(result).toEqual({ ok: true, detail: "provider=anthropic, model=claude-test (Claude Test)" });
+  });
+
+  test("HTTP errors do not leak the token", async () => {
+    const cfg = cfgFor("anthropic", "claude-test");
+    const result = await checkProvider(cfg, {
+      env: { ANTHROPIC_API_KEY: "very-secret-key" },
+      run: failRun(),
+      readFile: () => {
+        throw new Error("no");
+      },
+      fetchImpl: (async () => new Response("nope", { status: 401 })) as unknown as typeof fetch,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain("HTTP 401");
+    expect(result.detail).not.toContain("very-secret-key");
   });
 });

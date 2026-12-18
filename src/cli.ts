@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
-import { loadConfig, ConfigError, getPaths } from "./config";
+import { loadConfig, ConfigError, getPaths, ProviderName } from "./config";
+import { checkProvider } from "./provider";
+import { formatProviderList, listProviders, useProvider } from "./provider-cli";
 import { formatDoctor, runDoctor } from "./doctor";
 import { sendControlCommand } from "./state";
 
@@ -16,6 +18,9 @@ const HELP = [
   "  status [--json]   Show daemon state",
   "  doctor [--json]   Check required tools and configuration",
   "  mcp               Run the MCP server on stdio (for OpenCode and other MCP clients)",
+  "  provider list     List AI providers and detected credentials",
+  "  provider use <provider> [model]  Switch provider/model in the config file",
+  "  provider test     Check the current provider credentials and /models endpoint",
   "  help              Show this help",
   "",
 ].join("\n");
@@ -94,6 +99,36 @@ async function main(argv: string[]): Promise<number> {
         console.error("Could not reach Omarchy Dive daemon: " + (error instanceof Error ? error.message : String(error)));
         return 1;
       }
+    }
+    if (command === "provider") {
+      const [sub = "list", ...rest] = args;
+      if (sub === "list") {
+        const statuses = await listProviders(loadConfig());
+        if (flags.has("--json")) console.log(JSON.stringify(statuses, null, 2));
+        else console.log(formatProviderList(statuses));
+        return 0;
+      }
+      if (sub === "use") {
+        const positionals = rest.filter((arg) => !arg.startsWith("--"));
+        const provider = positionals[0];
+        const model = positionals[1];
+        if (!provider) {
+          console.error("Usage: omarchy-dive provider use <provider> [model]");
+          return 2;
+        }
+        const path = process.env.OMARCHY_DIVE_CONFIG || getPaths().configPath;
+        const config = await useProvider(path, provider as ProviderName, model);
+        console.log("provider set to " + config.provider + (config.model ? " (" + config.model + ")" : ""));
+        return 0;
+      }
+      if (sub === "test") {
+        const result = await checkProvider(loadConfig());
+        if (flags.has("--json")) console.log(JSON.stringify(result, null, 2));
+        else console.log((result.ok ? "ok  " : "FAIL") + " provider " + result.detail);
+        return result.ok ? 0 : 1;
+      }
+      console.error("Usage: omarchy-dive provider <list|use|test> [args]");
+      return 2;
     }
     if (command === "mcp") {
       const { runMcpServer } = await import("./mcp");

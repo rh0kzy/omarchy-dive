@@ -1,8 +1,7 @@
 import { accessSync, constants, existsSync } from "node:fs";
 import { loadConfig, getPaths, Config, OpenDivePaths } from "./config";
 import { runCommand, RunCommand } from "./exec";
-import { OpenCodeAuthError } from "./opencode-auth";
-import { ProviderAuthError, resolveProviderToken } from "./provider";
+import { checkProvider } from "./provider";
 
 export interface DoctorCheck {
   name: string;
@@ -125,46 +124,8 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
   }
   add("hex", hexOk, hexDetail);
 
-  let ocOk = false;
-  let ocDetail = "";
-  try {
-    const token = await resolveProviderToken(config, { env, run });
-    const headers: Record<string, string> = {};
-    if (token) headers.Authorization = "Bearer " + token;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    try {
-      const response = await fetchImpl(config.apiBaseUrl + "/models", {
-        headers,
-        signal: controller.signal,
-      });
-      const text = await response.text();
-      if (!response.ok) {
-        ocOk = false;
-        ocDetail = config.provider + " models request failed: HTTP " + response.status;
-      } else {
-        const parsed = JSON.parse(text) as {
-          data?: Array<{ id?: string; name?: string }>;
-          models?: Array<{ id?: string; name?: string; model?: string }>;
-        };
-        const list = parsed.data ?? parsed.models?.map((m) => ({ id: m.id ?? m.name ?? m.model, name: m.name ?? m.id ?? m.model })) ?? [];
-        const model = list.find((m) => m.id === config.model);
-        ocOk = Boolean(model);
-        ocDetail = model
-          ? "provider=" + config.provider + ", model=" + model.id + " (" + (model.name ?? "unknown name") + ")"
-          : "provider=" + config.provider + ", model=" + config.model + " not listed";
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-  } catch (error) {
-    ocOk = false;
-    ocDetail =
-      error instanceof OpenCodeAuthError || error instanceof ProviderAuthError
-        ? error.message
-        : "Provider check failed: " + (error instanceof Error ? error.message : String(error));
-  }
-  add("provider", ocOk, ocDetail);
+  const providerResult = await checkProvider(config, { env, run, fetchImpl });
+  add("provider", providerResult.ok, providerResult.detail);
 
   const grim = which("grim");
   add("grim", Boolean(grim), grim ? "found " + grim : "grim not found (install grim)");
