@@ -298,6 +298,8 @@ Tools exposed: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `s
 - **No sandbox, no shell tool:** Omarchy Dive has mouse/keyboard control and can launch apps (`open_app`); launched apps can do anything you can, and prompt-injection from on-screen content is a real risk.
 - **Policy-level gate:** the keyword/approval gate (`omarchy-dive confirm` / `deny` or HUD buttons) and `request_approval` are policy-level/model-mediated, not a kernel sandbox.
 - **Credentials** are never written to logs or state. `secret-tool` receives only fixed lookup arguments; provider keys are read from the sources above at runtime.
+- **Local audit log:** each tool call is appended to `$XDG_STATE_HOME/omarchy-dive/audit.jsonl` as a redacted summary (tool name + coordinates/counts — never typed text, final messages, transcripts or credentials); inspect it with `omarchy-dive history [--limit N] [--json]`.
+- **Know where data goes:** `omarchy-dive doctor` prints a `data-flow` check naming the configured provider endpoint and whether it is local (`localhost` / `127.0.0.1`) or cloud; the installer prints the same notice.
 
 ## Limitations
 

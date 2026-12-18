@@ -12,6 +12,15 @@ export class ProviderAuthError extends Error {
   }
 }
 
+export function isLocalApiBaseUrl(value: string): boolean {
+  try {
+    const host = new URL(value).hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
 export type ProviderProtocol = "openai-compatible" | "anthropic";
 
 export interface ProviderPreset {

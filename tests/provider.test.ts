@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { defaultConfig, PROVIDER_DEFAULTS } from "../src/config";
 import type { ProviderName } from "../src/config";
 import type { RunCommand } from "../src/exec";
-import { ProviderAuthError, checkProvider, inspectProviderCredentials, resolveProviderToken } from "../src/provider";
+import { ProviderAuthError, checkProvider, inspectProviderCredentials, isLocalApiBaseUrl, resolveProviderToken } from "../src/provider";
 
 function failRun(): RunCommand {
   return async () => ({ code: 1, stdout: "", stderr: "", timedOut: false });
@@ -206,4 +206,12 @@ describe("review fixes", () => {
       }),
     ).rejects.toBeInstanceOf(ProviderAuthError);
   });
+});
+
+test("isLocalApiBaseUrl detects local hosts only", () => {
+  expect(isLocalApiBaseUrl("http://127.0.0.1:1234/v1")).toBe(true);
+  expect(isLocalApiBaseUrl("http://localhost:11434/v1")).toBe(true);
+  expect(isLocalApiBaseUrl("http://[::1]:8080/v1")).toBe(true);
+  expect(isLocalApiBaseUrl("https://api.openai.com/v1")).toBe(false);
+  expect(isLocalApiBaseUrl("not a url")).toBe(false);
 });

@@ -119,3 +119,16 @@ describe("doctor Omarchy checks", () => {
     expect(plugin?.detail).toContain("scripts/install.sh");
   });
 });
+
+test("reports local vs cloud data flow", async () => {
+  const cloud = await runDoctor(doctorEnv());
+  const cloudCheck = cloud.find((c) => c.name === "data-flow");
+  expect(cloudCheck?.ok).toBe(true);
+  expect(cloudCheck?.required).toBe(false);
+  expect(cloudCheck?.detail).toContain("cloud: screenshots, transcripts and quick-write text go to this provider");
+  const local = await runDoctor({
+    ...doctorEnv(),
+    config: { ...defaultConfig(), provider: "ollama", apiBaseUrl: "http://127.0.0.1:11434/v1" },
+  });
+  expect(local.find((c) => c.name === "data-flow")?.detail).toContain("local: screenshots/transcripts stay on this machine");
+});

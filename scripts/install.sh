@@ -171,6 +171,9 @@ systemctl --user daemon-reload
 systemctl --user enable --now omarchy-dive.service
 sleep 1
 
+echo "Omarchy Dive sends screenshots + transcripts to your configured AI provider."
+echo "Use a local provider (ollama / openai-compatible on 127.0.0.1) to keep data on this machine."
+echo "Check data flow any time: omarchy-dive doctor"
 echo
 echo "Omarchy Dive installed from $REPO_DIR"
 echo "  CLI:    $BIN_DIR/omarchy-dive (scaffold wrapper)"

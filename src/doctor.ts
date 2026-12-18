@@ -1,7 +1,7 @@
 import { accessSync, constants, existsSync } from "node:fs";
 import { loadConfig, getPaths, Config, DivePaths } from "./config";
 import { runCommand, RunCommand } from "./exec";
-import { checkProvider } from "./provider";
+import { checkProvider, isLocalApiBaseUrl } from "./provider";
 
 export interface DoctorCheck {
   name: string;
@@ -126,6 +126,17 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
 
   const providerResult = await checkProvider(config, { env, run, fetchImpl });
   add("provider", providerResult.ok, providerResult.detail);
+
+  const local = isLocalApiBaseUrl(config.apiBaseUrl);
+  add(
+    "data-flow",
+    true,
+    "provider=" + config.provider + " -> " + config.apiBaseUrl +
+      (local
+        ? " (local: screenshots/transcripts stay on this machine)"
+        : " (cloud: screenshots, transcripts and quick-write text go to this provider)"),
+    false,
+  );
 
   const grim = which("grim");
   add("grim", Boolean(grim), grim ? "found " + grim : "grim not found (install grim)");

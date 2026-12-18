@@ -58,6 +58,7 @@ describe("installer migration", () => {
         },
       });
       expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(result.stdout.toString()).toContain("Omarchy Dive sends screenshots + transcripts to your configured AI provider.");
       const migrated = JSON.parse(readFileSync(join(configHome, "omarchy", "dive.json"), "utf8"));
       expect(migrated.maxSteps).toBe(12);
       const mcpText = readFileSync(opencodeCfg, "utf8");
