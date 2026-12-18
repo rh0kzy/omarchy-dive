@@ -87,3 +87,13 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
 - Problem: HUD used `shortLabel()` (32-char ellipsis) for final messages/errors/transcripts and capped pill width at 260px single-line, so final replies like "I'm doing great, thanks for..." were cut off.
 - Fix in `hud/shell.qml`: status text for idle message, errors, transcripts and confirmation details is no longer shortened; Text uses `TextMetrics` + `wrapMode: Text.Wrap` up to 620px logical width, pill height grows with wrapped text (`displayedPillHeight`), radius caps at 22, window/hud height follows the pill, and state text caps raised to 8000 chars. Idle message display time scales with text length (6.5s..20s).
 - Verified with a long idle-message fixture: full ~250-char message rendered across 5 wrapped lines in the glass pill with orb/stop button intact; separate `qs -p hud` log had no QML errors; `opendive-hud.service` restarted active. `bun test` 69 pass, 0 fail. Commit/push HUD fix.
+
+## MCP server (OpenCode) (2026-12-18)
+
+- Stdio smoke test:
+  `printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | opendive mcp`
+  Expected: exactly two JSON lines; `initialize` returns `protocolVersion`, `capabilities.tools`, `serverInfo.name` = `opendive`; `tools/list` returns 9 tools starting with `screenshot`. Nothing else on stdout.
+- Live check (after wiring `"opendive": { "type": "local", "command": ["opendive", "mcp"] }` into `~/.config/opencode/opencode.jsonc` and restarting OpenCode):
+  1. Ask the agent to take a screenshot -> image of the focused monitor comes back.
+  2. `move_mouse` to the screen center, then `hyprctl cursorpos` -> pointer at `round(center / scale)` (e.g. 960,540 on a 1920x1080 scale-1.25 monitor -> `768, 432`).
+  3. Click/type on a harmless target (empty desktop area, or a scratch terminal opened with `open_app`) and confirm the action landed where the screenshot showed.

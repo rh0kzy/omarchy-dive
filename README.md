@@ -51,6 +51,22 @@ Then reload Hyprland (`hyprctl reload`) and check `hyprctl configerrors`.
 4. Watch OpenDive work; the HUD shows the current action and annotations. Press **Super+Alt+X** / `opendive stop` (or the Stop button) to abort immediately.
 5. Typed fallback: `opendive ask "open the calculator"`; state: `opendive status --json`; health: `opendive doctor`.
 
+## MCP server (OpenCode)
+
+`opendive mcp` runs a local MCP server on stdio so an MCP client can drive the desktop through OpenDive's computer-use core. Tools: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `scroll`, `drag`, `open_app`, `wait`. Coordinates are pixels of the last screenshot, so call `screenshot` first and again after actions.
+
+Wire it into OpenCode (`~/.config/opencode/opencode.jsonc`):
+
+```jsonc
+"mcp": {
+  "servers": {
+    "opendive": { "type": "local", "command": ["opendive", "mcp"] }
+  }
+}
+```
+
+These tools control your mouse and keyboard: only connect trusted MCP clients, and keep an eye on what the agent does.
+
 ## Configuration
 
 Optional `~/.config/opendive/config.json` (defaults shown in `src/config.ts`):
