@@ -9,6 +9,15 @@ systemctl --user daemon-reload 2>/dev/null || true
 rm -f "$HOME/.local/bin/omarchy-dive" "$HOME/.local/bin/opendive"
 rm -f "$HOME/.local/share/applications/omarchy-dive.desktop" "$HOME/.local/share/applications/opendive.desktop"
 rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/omarchy-dive.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/opendive.svg"
+for set in papercraft arcade original; do
+  rm -f "$HOME/.config/omarchy/icons/$set/omarchy-dive.svg.tpl"
+  rmdir "$HOME/.config/omarchy/icons/$set" 2>/dev/null || true
+done
+rmdir "$HOME/.config/omarchy/icons" 2>/dev/null || true
+rm -f "$HOME/.local/state/omarchy/current/icons/omarchy-dive.svg"
+if command -v omarchy-theme-set-icons >/dev/null 2>&1; then
+  omarchy-theme-set-icons >/dev/null 2>&1 || true
+fi
 if command -v omarchy-dock >/dev/null 2>&1; then
   omarchy-dock unpin omarchy-dive >/dev/null 2>&1 || true
   omarchy-dock unpin opendive >/dev/null 2>&1 || true

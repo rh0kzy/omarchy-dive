@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -20,6 +21,9 @@ Item {
   readonly property int pillHeight: 38
   readonly property int contentHeight: 118
   readonly property int maxTextWidth: 620
+  readonly property string themeColorsPath: (Quickshell.env("HOME") || "") + "/.local/state/omarchy/current/theme/colors.toml"
+  readonly property string markPath: "M20 30h200v10h-200zM20 40h230v10h-230zM20 50h250v10h-250zM20 60h260v10h-260zM20 70h40v10h-40zM200 70h80v10h-80zM20 80h40v10h-40zM220 80h60v10h-60zM20 90h40v10h-40zM240 90h40v10h-40zM20 100h40v10h-40zM240 100h40v10h-40zM20 110h40v10h-40zM240 110h40v10h-40zM20 120h40v10h-40zM240 120h40v10h-40zM20 130h40v10h-40zM240 130h40v10h-40zM20 140h40v10h-40zM240 140h40v10h-40zM20 150h40v10h-40zM240 150h40v10h-40zM20 160h40v10h-40zM240 160h40v10h-40zM20 170h40v10h-40zM240 170h40v10h-40zM20 180h40v10h-40zM240 180h40v10h-40zM20 190h40v10h-40zM240 190h40v10h-40zM20 200h40v10h-40zM220 200h60v10h-60zM20 210h40v10h-40zM200 210h80v10h-80zM20 220h260v10h-260zM20 230h250v10h-250zM20 240h230v10h-230zM20 250h200v10h-200z"
+  property color themeGreen: "#9ECE6A"
 
   property string phase: "idle"
   property string transcript: ""
@@ -54,6 +58,21 @@ Item {
     var text = String(value || "").replace(/\s+/g, " ").trim()
     if (text.length > 32) return text.slice(0, 31) + "\u2026"
     return text
+  }
+
+  function parseThemeColor(raw, key) {
+    var lines = String(raw || "").split("\n")
+    var re = new RegExp("^\\s*" + key + "\\s*=\\s*\"?(#[0-9a-fA-F]{6})")
+    for (var i = 0; i < lines.length; i++) {
+      var match = re.exec(lines[i])
+      if (match) return match[1]
+    }
+    return ""
+  }
+
+  function applyThemeColors(raw) {
+    var green = root.parseThemeColor(raw, "green")
+    root.themeGreen = green !== "" ? green : "#9ECE6A"
   }
 
   function computeStatus() {
@@ -212,6 +231,16 @@ Item {
     onLoadFailed: root.close()
   }
 
+  FileView {
+    id: themeColorsFile
+    path: root.themeColorsPath
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.applyThemeColors(text())
+    onLoadFailed: root.themeGreen = "#9ECE6A"
+  }
+
   Timer {
     id: hideTimer
     interval: 6500
@@ -303,14 +332,24 @@ Item {
         scale: root.orbScale
         transformOrigin: Item.Center
 
-        Image {
-          id: orbImage
-          anchors.fill: parent
-          source: Qt.resolvedUrl("assets/dive-orb.svg")
-          sourceSize: Qt.size(200, 200)
-          fillMode: Image.PreserveAspectFit
-          smooth: true
-          mipmap: true
+        Item {
+          width: 300
+          height: 300
+          scale: root.orbSize / 300
+          transformOrigin: Item.TopLeft
+
+          Shape {
+            anchors.fill: parent
+
+            ShapePath {
+              fillColor: root.themeGreen
+              strokeColor: "transparent"
+
+              PathSvg {
+                path: root.markPath
+              }
+            }
+          }
         }
       }
 

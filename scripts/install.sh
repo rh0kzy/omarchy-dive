@@ -76,8 +76,24 @@ migrate_opencode_mcp
 systemctl --user disable --now opendive.service opendive-hud.service >/dev/null 2>&1 || true
 rm -f "$UNIT_DIR/opendive.service" "$UNIT_DIR/opendive-hud.service"
 
-# Desktop entry + app icon; clicking the dock icon toggles Hex listening.
-cp -f "$REPO_DIR/plugin/assets/dive-orb.svg" "$ICON_DIR/omarchy-dive.svg"
+# Desktop entry + theme-following app icon; clicking the dock icon toggles Hex listening.
+# Install the Omarchy icon template overlay so omarchy-theme-set-icons draws it
+# in the current theme's green, with a transparent background.
+ICON_TEMPLATE="$REPO_DIR/plugin/assets/omarchy-dive.svg.tpl"
+ICON_FALLBACK="$REPO_DIR/plugin/assets/omarchy-dive.svg"
+for set in papercraft arcade original; do
+  if [[ -d "/usr/share/omarchy/icons/$set" || -d "$HOME/.config/omarchy/icons/$set" || $set == original ]]; then
+    mkdir -p "$HOME/.config/omarchy/icons/$set"
+    cp -f "$ICON_TEMPLATE" "$HOME/.config/omarchy/icons/$set/omarchy-dive.svg.tpl"
+  fi
+done
+rm -f "$ICON_DIR/omarchy-dive.svg"
+if command -v omarchy-theme-set-icons >/dev/null 2>&1; then
+  omarchy-theme-set-icons >/dev/null 2>&1 || true
+fi
+if [[ ! -e $ICON_DIR/omarchy-dive.svg ]]; then
+  cp -f "$ICON_FALLBACK" "$ICON_DIR/omarchy-dive.svg"
+fi
 cat > "$DESKTOP_DIR/omarchy-dive.desktop" <<EOF
 [Desktop Entry]
 Type=Application

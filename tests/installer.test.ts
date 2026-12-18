@@ -24,7 +24,7 @@ case "$1 $2" in
 esac
 `,
   );
-  for (const cmd of ["systemctl", "omarchy-shell", "omarchy-dock", "update-desktop-database"]) {
+  for (const cmd of ["systemctl", "omarchy-shell", "omarchy-dock", "update-desktop-database", "omarchy-theme-set-icons"]) {
     writeExec(join(bin, cmd), "#!/usr/bin/env bash\nexit 0\n");
   }
   return bin;
@@ -74,6 +74,15 @@ describe("installer migration", () => {
       expect(readFileSync(join(home, ".local", "share", "applications", "omarchy-dive.desktop"), "utf8")).toContain(
         "Exec=" + join(home, ".local", "bin", "omarchy-dive") + " listen",
       );
+      const iconTemplate = join(home, ".config", "omarchy", "icons", "papercraft", "omarchy-dive.svg.tpl");
+      expect(existsSync(iconTemplate)).toBe(true);
+      expect(readFileSync(iconTemplate, "utf8")).toContain("{{ green }}");
+      expect(readFileSync(iconTemplate, "utf8")).not.toContain("<rect");
+      const iconPath = join(home, ".local", "share", "icons", "hicolor", "scalable", "apps", "omarchy-dive.svg");
+      expect(existsSync(iconPath)).toBe(true);
+      const fallbackSvg = readFileSync(iconPath, "utf8");
+      expect(fallbackSvg).toContain("#9ECE6A");
+      expect(fallbackSvg).not.toContain("<rect");
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
@@ -98,6 +107,8 @@ describe("installer migration", () => {
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       expect(existsSync(join(configHome, "omarchy", "plugins", "rh0kzy.dive"))).toBe(false);
       expect(existsSync(join(home, ".local", "share", "applications", "omarchy-dive.desktop"))).toBe(false);
+      expect(existsSync(join(home, ".config", "omarchy", "icons", "papercraft", "omarchy-dive.svg.tpl"))).toBe(false);
+      expect(existsSync(join(home, ".local", "share", "icons", "hicolor", "scalable", "apps", "omarchy-dive.svg"))).toBe(false);
       expect(existsSync(join(home, ".config", "systemd", "user", "omarchy-dive.service"))).toBe(false);
     } finally {
       rmSync(base, { recursive: true, force: true });

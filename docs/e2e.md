@@ -136,3 +136,11 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
 - Provider CLI live: `omarchy-dive provider test` → `ok provider provider=opencode, model=deepseek-v4.1-flash (...)`; `OMARCHY_DIVE_CONFIG=/tmp/... omarchy-dive provider use anthropic claude-test` wrote config with provider/model and omitted `apiBaseUrl`/`apiKeyEnv` (defaults resolve to Anthropic). Real inference calls with other providers were not run (no keys supplied).
 - MCP smoke: `omarchy-dive mcp` initialize → `serverInfo.name: "omarchy-dive"`, tools/list → 9 tools, exactly JSON lines on stdout.
 - Known harmless warning: `omarchy-shell` logs `Binding loop detected for property "scaleReady"` from Omarchy's own `OverlayWindow.qml:66` when our overlays open; the same warning occurs for Omarchy's built-in `Menu.qml` OverlayWindow (journal 13:55), so it is not introduced by the plugin. No plugin-specific QML errors/TypeErrors were logged.
+
+## Theme-following transparent green logo (2026-12-18)
+
+- Replaced the green tile/black D with a transparent-background D filled from the Omarchy theme's `green` token:
+  - `plugin/assets/omarchy-dive.svg.tpl` (transparent SVG template with `fill="{{ green }}"`) is installed into `~/.config/omarchy/icons/{papercraft,arcade,original}/omarchy-dive.svg.tpl`; `omarchy-theme-set-icons` redrew `~/.local/state/omarchy/current/icons/omarchy-dive.svg` with current theme green `#92a593` and linked it at `~/.local/share/icons/hicolor/scalable/apps/omarchy-dive.svg` (icon theme follows future theme changes).
+  - `plugin/assets/omarchy-dive.svg` is the transparent `#9ECE6A` fallback when the theme icon pipeline is unavailable.
+  - `plugin/Dive.qml` now draws the pixel-block D as a QML `Shape`/`PathSvg` filled by a watched parse of `~/.local/state/omarchy/current/theme/colors.toml` `green` (fallback `#9ECE6A`), so the HUD follows theme changes live without an image asset.
+- Tests: `bun test` 114 pass (installer test asserts template tokens, no `<rect>` background, uninstall cleanup); `omarchy plugin validate .` ok. Live: ran `scripts/install.sh`, generated themed icon confirmed (`fill="#92a593"`, 0 `<rect>`), `omarchy restart shell` (user-approved) loaded the new QML, HUD screenshot verified transparent sage-green D above the pill; no `Cannot open`/QML errors.
