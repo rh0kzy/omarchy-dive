@@ -15,6 +15,7 @@ pub struct EnginePaths {
     pub config: PathBuf,
     pub data_dir: PathBuf,
     pub models_dir: PathBuf,
+    pub legacy_hex_models_dir: PathBuf,
     pub history: PathBuf,
     pub runtime_dir: PathBuf,
     pub discovery: PathBuf,
@@ -76,6 +77,9 @@ impl EnginePaths {
             .map(PathBuf::from)
             .unwrap_or_else(|| data_root.join("omarchy-dive"));
         let models_dir = data_dir.join("models");
+        // Hex's own model cache under the XDG data root, independent of
+        // `OMARCHY_DIVE_DATA_DIR`; read-only reuse happens here before migration.
+        let legacy_hex_models_dir = data_root.join("hex").join("models");
         let history = data_dir.join("history.json");
         let discovery = get("OMARCHY_DIVE_VOICE_DISCOVERY")
             .map(PathBuf::from)
@@ -86,6 +90,7 @@ impl EnginePaths {
             config,
             data_dir,
             models_dir,
+            legacy_hex_models_dir,
             history,
             runtime_dir,
             discovery,

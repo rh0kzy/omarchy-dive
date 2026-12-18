@@ -591,6 +591,7 @@ pub fn import_custom_cancellable(
     canceled: &AtomicBool,
 ) -> Result<TranscriptionModelId> {
     verify::check_canceled(canceled)?;
+    let requested_name = name.map(valid_name).transpose()?;
     let metadata = fs::metadata(source).map_err(|error| {
         ModelError::msg(format!(
             "{} can't be imported: {error}",
@@ -613,7 +614,14 @@ pub fn import_custom_cancellable(
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos())
     ));
-    let result = copy_and_record(paths, source, &partial, &dir, name, canceled);
+    let result = copy_and_record(
+        paths,
+        source,
+        &partial,
+        &dir,
+        requested_name.as_deref(),
+        canceled,
+    );
     if result.is_err() {
         let _ = fs::remove_file(&partial);
     }
@@ -638,17 +646,16 @@ fn copy_and_record(
             display_name(source)
         ))
     })?;
+    let normalized_name = name.map(str::to_owned);
     let id = CustomModelId::from_sha256(&sha256);
     let file = model_file(paths, id);
     let manifest_path = manifest_file(paths, id);
     let existing = read_manifest(&manifest_path).filter(|manifest| manifest.sha256 == sha256);
     if let Some(existing) = existing.clone().filter(|_| intact(&file, &sha256)) {
-        fs::remove_file(partial)?;
         let updated = Manifest {
-            name: match name {
-                Some(name) => valid_name(name)?,
-                None => existing.name.clone(),
-            },
+            name: normalized_name
+                .clone()
+                .unwrap_or_else(|| existing.name.clone()),
             metadata_name: profile.name,
             architecture: profile.architecture,
             variant: profile.variant,
@@ -658,22 +665,18 @@ fn copy_and_record(
             language_prompt: profile.language_prompt,
             ..existing
         };
+        fs::remove_file(partial)?;
         verify::write_json_atomically(&manifest_path, &updated)?;
         return Ok(id);
     }
-    verify::sync_file(partial)?;
-    fs::rename(partial, &file)?;
-    verify::sync_directory(dir)?;
-    verify::write_json_atomically(
-        &receipt_path(&file),
-        &CustomReceipt::of(&file, sha256.clone())?,
-    )?;
+    let chosen_name = normalized_name.unwrap_or_else(|| {
+        existing
+            .as_ref()
+            .map_or_else(|| profile.name.clone(), |existing| existing.name.clone())
+    });
+    let receipt = CustomReceipt::of(partial, sha256.clone())?;
     let manifest = Manifest {
-        name: match (name, &existing) {
-            (Some(name), _) => valid_name(name)?,
-            (None, Some(existing)) => existing.name.clone(),
-            (None, None) => profile.name.clone(),
-        },
+        name: chosen_name,
         metadata_name: profile.name,
         architecture: profile.architecture,
         variant: profile.variant,
@@ -692,7 +695,20 @@ fn copy_and_record(
         k_quants: profile.k_quants,
         language_prompt: profile.language_prompt,
     };
-    verify::write_json_atomically(&manifest_path, &manifest)?;
+    verify::sync_file(partial)?;
+    fs::rename(partial, &file)?;
+    let written = (|| -> Result<()> {
+        verify::sync_directory(dir)?;
+        verify::write_json_atomically(&receipt_path(&file), &receipt)?;
+        verify::write_json_atomically(&manifest_path, &manifest)?;
+        Ok(())
+    })();
+    if let Err(error) = written {
+        let _ = fs::remove_file(&file);
+        let _ = fs::remove_file(receipt_path(&file));
+        let _ = fs::remove_file(partial);
+        return Err(error);
+    }
     Ok(id)
 }
 
@@ -850,6 +866,7 @@ const MAX_TENSORS: u64 = 1 << 20;
 const MAX_STRING: u64 = 1 << 24;
 const MAX_ARRAY: u64 = 1 << 26;
 const MAX_DIMS: u32 = 8;
+const MAX_METADATA_DEPTH: usize = 32;
 const DEFAULT_ALIGNMENT: u64 = 32;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -970,7 +987,7 @@ impl<R: Read + Seek> Reader<R> {
                         header.string_arrays.insert(key, values);
                     } else {
                         for _ in 0..count {
-                            self.skip_value(item)?;
+                            self.skip_value_at(item, 1)?;
                         }
                     }
                 }
@@ -1008,12 +1025,24 @@ impl<R: Read + Seek> Reader<R> {
             }
         }
         let position = self.inner.stream_position()?;
-        let data_start = position.div_ceil(alignment) * alignment;
-        header.data_end = data_start + extent;
+        let data_start = position
+            .div_ceil(alignment)
+            .checked_mul(alignment)
+            .ok_or_else(|| ModelError::msg("its tensors are out of range"))?;
+        header.data_end = data_start
+            .checked_add(extent)
+            .ok_or_else(|| ModelError::msg("its tensors are out of range"))?;
         Ok(header)
     }
 
     fn skip_value(&mut self, kind: u32) -> Result<()> {
+        self.skip_value_at(kind, 0)
+    }
+
+    fn skip_value_at(&mut self, kind: u32, depth: usize) -> Result<()> {
+        if depth > MAX_METADATA_DEPTH {
+            return Err(ModelError::msg("its metadata nests arrays too deeply"));
+        }
         let width = match kind {
             0 | 1 | 7 => 1,
             2 | 3 => 2,
@@ -1037,7 +1066,7 @@ impl<R: Read + Seek> Reader<R> {
                     ));
                 }
                 for _ in 0..count {
-                    self.skip_value(item)?;
+                    self.skip_value_at(item, depth + 1)?;
                 }
                 return Ok(());
             }
@@ -1153,6 +1182,7 @@ mod tests {
                 config: root.join("config/dive-voice.json"),
                 data_dir: root.join("data/omarchy-dive"),
                 models_dir: root.join("data/omarchy-dive/models"),
+                legacy_hex_models_dir: root.join("data/hex/models"),
                 history: root.join("data/omarchy-dive/history.json"),
                 runtime_dir: root.join("run"),
                 discovery: root.join("run/voice.json"),
@@ -1371,6 +1401,44 @@ mod tests {
         long_array.extend((MAX_ARRAY + 1).to_le_bytes());
         let error = read_header_error(&long_array).unwrap_err();
         assert!(error.contains("too long"), "{error}");
+    }
+
+    #[test]
+    fn overflowing_tensor_extent_and_deeply_nested_arrays_are_refused() {
+        let mut overflow = Vec::new();
+        overflow.extend(b"GGUF");
+        overflow.extend(3_u32.to_le_bytes());
+        overflow.extend(1_u64.to_le_bytes()); // one tensor
+        overflow.extend(0_u64.to_le_bytes()); // no metadata keys
+        overflow.extend(1_u64.to_le_bytes());
+        overflow.extend(b"a");
+        overflow.extend(1_u32.to_le_bytes()); // one dimension
+        overflow.extend((u64::MAX / 4).to_le_bytes());
+        overflow.extend(0_u32.to_le_bytes()); // F32
+        overflow.extend(0_u64.to_le_bytes()); // offset
+        assert_eq!(
+            read_header_error(&overflow).unwrap_err(),
+            "its tensors are out of range"
+        );
+
+        let mut nested = Vec::new();
+        nested.extend(b"GGUF");
+        nested.extend(3_u32.to_le_bytes());
+        nested.extend(0_u64.to_le_bytes()); // no tensors
+        nested.extend(1_u64.to_le_bytes()); // one key
+        nested.extend(1_u64.to_le_bytes());
+        nested.extend(b"k");
+        nested.extend(9_u32.to_le_bytes()); // array metadata
+        nested.extend(9_u32.to_le_bytes()); // of arrays
+        nested.extend(1_u64.to_le_bytes()); // one element
+        for _ in 0..(MAX_METADATA_DEPTH + 4) {
+            nested.extend(9_u32.to_le_bytes());
+            nested.extend(1_u64.to_le_bytes());
+        }
+        assert_eq!(
+            read_header_error(&nested).unwrap_err(),
+            "its metadata nests arrays too deeply"
+        );
     }
 
     fn read_header_error(bytes: &[u8]) -> std::result::Result<GgufHeader, String> {
@@ -1703,6 +1771,49 @@ mod tests {
         let error = import_custom(&paths, &oversized, None).unwrap_err();
         assert!(error.to_string().contains("header is too large"), "{error}");
         assert!(custom_dir_is_empty(&paths));
+
+        let huge = dir.0.join("huge.gguf");
+        let file = fs::File::create(&huge).unwrap();
+        file.set_len(MAX_MODEL_FILE_BYTES + 1).unwrap();
+        drop(file);
+        let error = import_custom(&paths, &huge, None).unwrap_err();
+        assert!(error.to_string().contains("too large to import"), "{error}");
+        assert!(custom_dir_is_empty(&paths));
+    }
+
+    #[test]
+    fn invalid_name_and_manifest_write_failure_leave_no_orphans() {
+        let dir = TempDir::new();
+        let paths = dir.paths();
+        let source = dir.0.join("named.gguf");
+        fs::write(&source, parakeet("Named")).unwrap();
+        let error = import_custom(&paths, &source, Some("   ")).unwrap_err();
+        assert!(error.to_string().contains("name can't be empty"), "{error}");
+        assert!(custom_dir_is_empty(&paths));
+
+        // A directory where the manifest must be written makes the atomic
+        // manifest rename fail after the model copy and receipt exist.
+        let sha = crate::models::verify::sha256_hex(&source, None).unwrap();
+        let id = CustomModelId::from_sha256(&sha);
+        let custom = paths.models_dir.join("custom");
+        let blocked_manifest = custom.join(format!("{}.json", id.digits()));
+        fs::create_dir_all(&blocked_manifest).unwrap();
+        let error = import_custom(&paths, &source, Some("Blocked")).unwrap_err();
+        assert!(!error.to_string().is_empty());
+        let copy = custom.join(format!("{}.gguf", id.digits()));
+        assert!(!copy.exists(), "failed manifest write left model copy");
+        assert!(
+            !receipt_path(&copy).exists(),
+            "failed manifest write left receipt"
+        );
+        let entries: Vec<_> = fs::read_dir(&custom)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert!(blocked_manifest.is_dir());
+        fs::remove_dir_all(&custom).unwrap();
     }
 
     fn custom_dir_is_empty(paths: &EnginePaths) -> bool {

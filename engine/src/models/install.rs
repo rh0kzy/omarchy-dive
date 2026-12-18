@@ -110,8 +110,7 @@ pub fn resolve_model_file(paths: &EnginePaths, model: &ModelDefinition) -> Optio
 
 /// Hex's models folder beside the engine's data folder, when one exists.
 pub fn legacy_hex_models_dir(paths: &EnginePaths) -> Option<PathBuf> {
-    let parent = paths.data_dir.parent()?;
-    Some(parent.join("hex").join("models"))
+    Some(paths.legacy_hex_models_dir.clone())
 }
 
 fn file_valid_for(path: &Path, artifact: &GgufArtifact, allow_hash: bool) -> bool {
@@ -325,6 +324,7 @@ pub fn remove_installed(paths: &EnginePaths, model: &ModelDefinition) -> Result<
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
+    use std::collections::HashMap;
     use std::fs;
     use std::io::Write;
     use std::path::{Path, PathBuf};
@@ -362,6 +362,7 @@ mod tests {
                 config: root.join("config/dive-voice.json"),
                 data_dir: root.join("data/omarchy-dive"),
                 models_dir: root.join("data/omarchy-dive/models"),
+                legacy_hex_models_dir: root.join("data/hex/models"),
                 history: root.join("data/omarchy-dive/history.json"),
                 runtime_dir: root.join("run"),
                 discovery: root.join("run/voice.json"),
@@ -804,5 +805,45 @@ mod tests {
              a9b2d61c20ae4ddf3644edb34969e8185a485448/silero-vad-v6.2-F32.gguf"
         );
         assert_eq!(SPEECH_DETECTOR_ARTIFACT.bytes, 1_241_056);
+    }
+
+    #[test]
+    fn legacy_models_dir_follows_xdg_data_home_when_data_dir_is_overridden() {
+        let dir = TempDir::new();
+        let xdg_data = dir.0.join("xdg-data");
+        let custom_data = dir.0.join("custom-dive-data");
+        let mut env = HashMap::new();
+        env.insert(
+            "HOME".into(),
+            dir.0.join("home").to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "XDG_DATA_HOME".into(),
+            xdg_data.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "OMARCHY_DIVE_DATA_DIR".into(),
+            custom_data.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "XDG_RUNTIME_DIR".into(),
+            dir.0.join("run").to_string_lossy().into_owned(),
+        );
+        let paths = EnginePaths::resolve(&env).unwrap();
+        assert_eq!(
+            paths.legacy_hex_models_dir,
+            xdg_data.join("hex").join("models")
+        );
+        assert_ne!(
+            paths.legacy_hex_models_dir,
+            custom_data.join("hex").join("models")
+        );
+
+        let content = b"legacy XDG bytes";
+        let model = fixture(content);
+        let legacy = paths.legacy_hex_models_dir.join("fixture.gguf");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, content).unwrap();
+        assert_eq!(resolve_model_file(&paths, &model), Some(legacy));
     }
 }
