@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig, type Config } from "../src/config";
 import { DiveDaemon, type DaemonOptions, type QuickRequest } from "../src/daemon";
 import type { AgentHooks, AgentResult } from "../src/agent";
+import { VoiceUnavailableError } from "../src/voice-engine";
 import type { VoiceEvent, VoiceLike, VoiceStopResult } from "../src/voice-engine";
+import type { RewriteCallback, StartRewriteCallbackOptions } from "../src/voice-rewrite";
 import { readState, sendControlCommand } from "../src/state";
 
 function makePaths() {
@@ -34,7 +36,23 @@ function makePaths() {
 }
 
 function createDaemon(options: DaemonOptions): DiveDaemon {
-  return new DiveDaemon({ getContext: async () => ({}), ...options });
+  return new DiveDaemon({
+    getContext: async () => ({}),
+    createRewriteCallback: async () => null,
+    ...options,
+  });
+}
+
+function offlineQuickConfig(): Config {
+  const cfg = noBarge();
+  return {
+    ...cfg,
+    provider: "ollama",
+    model: "local",
+    apiBaseUrl: "http://127.0.0.1:1/v1",
+    apiKeyEnv: "",
+    modelTimeoutMs: 100,
+  };
 }
 
 function makeVoice() {
@@ -1533,6 +1551,335 @@ describe("DiveDaemon", () => {
       await daemon.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("quick dictate types engine transcript without provider token or provider call", async () => {
+    const { dir, paths } = makePaths();
+    const { voice, state: voiceState, emit } = makeVoice();
+    const typed: string[] = [];
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      throw new Error("unexpected provider fetch");
+    }) as unknown as typeof fetch;
+    const daemon = createDaemon({
+      config: offlineQuickConfig(),
+      env: { HOME: "/home/test" },
+      paths,
+      voice,
+      sleep: async () => {},
+      typeText: async (text: string) => {
+        typed.push(text);
+      },
+    });
+    try {
+      await daemon.start();
+      voiceState.next = { status: "ok", transcript: "  Hello, world.  " };
+      const res = await sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      expect(res.ok).toBe(true);
+      expect(voiceState.startsWith[0]).toMatchObject({ raw: false, print: false });
+      emit({ type: "silence" });
+      await waitFor(() => typed.length === 1 && daemon.getState().phase === "idle");
+      expect(typed).toEqual(["Hello, world."]);
+      expect(daemon.getState().message).toBe("Typed.");
+      expect(daemon.getState().error).toBeUndefined();
+      expect(fetchCalls).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("quick raw sends raw:true and types the raw engine transcript", async () => {
+    const { dir, paths } = makePaths();
+    const { voice, state: voiceState, emit } = makeVoice();
+    const typed: string[] = [];
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      throw new Error("unexpected provider fetch");
+    }) as unknown as typeof fetch;
+    const daemon = createDaemon({
+      config: offlineQuickConfig(),
+      env: { HOME: "/home/test" },
+      paths,
+      voice,
+      sleep: async () => {},
+      typeText: async (text: string) => {
+        typed.push(text);
+      },
+    });
+    try {
+      await daemon.start();
+      voiceState.next = { status: "ok", transcript: "  raw  words  " };
+      const res = await sendControlCommand(paths.controlSocket, { cmd: "quick", raw: true });
+      expect(res.ok).toBe(true);
+      expect(voiceState.startsWith[0]).toMatchObject({ raw: true, print: false });
+      emit({ type: "silence" });
+      await waitFor(() => typed.length === 1 && daemon.getState().phase === "idle");
+      expect(typed).toEqual(["raw  words"]);
+      expect(fetchCalls).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("quick rewrite reads selection, sends print, and calls provider rewrite", async () => {
+    const { dir, paths } = makePaths();
+    const { voice, state: voiceState, emit } = makeVoice();
+    const typed: string[] = [];
+    const originalFetch = globalThis.fetch;
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init: init ?? {} });
+      const payload = {
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { role: "assistant", content: "  Shorter text.  " },
+          },
+        ],
+      };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const config: Config = {
+      ...noBarge(),
+      provider: "openai",
+      model: "gpt-test",
+      apiBaseUrl: "http://127.0.0.1:1/v1",
+      apiKeyEnv: "OPENAI_API_KEY",
+    };
+    const daemon = createDaemon({
+      config,
+      env: { HOME: "/home/test", OPENAI_API_KEY: "test-key" },
+      paths,
+      voice,
+      sleep: async () => {},
+      readSelection: async () => "Original long text",
+      typeText: async (text: string) => {
+        typed.push(text);
+      },
+    });
+    try {
+      await daemon.start();
+      voiceState.next = { status: "ok", transcript: "make it shorter" };
+      const res = await sendControlCommand(paths.controlSocket, { cmd: "quick", mode: "rewrite" });
+      expect(res.ok).toBe(true);
+      expect(voiceState.startsWith[0]).toMatchObject({ raw: false, print: true });
+      emit({ type: "silence" });
+      await waitFor(() => typed.length === 1 && daemon.getState().phase === "idle");
+      expect(typed).toEqual(["Shorter text."]);
+      expect(daemon.getState().message).toBe("Replaced.");
+      expect(calls.length).toBe(1);
+      expect(calls[0].url).toBe("http://127.0.0.1:1/v1/chat/completions");
+      const headers = calls[0].init.headers as Record<string, string>;
+      expect(headers.Authorization).toBe("Bearer test-key");
+      const body = JSON.parse(String(calls[0].init.body)) as {
+        model?: string;
+        max_tokens?: number;
+        tools?: unknown[];
+        messages?: Array<{ role?: string; content?: string }>;
+      };
+      expect(body.model).toBe("gpt-test");
+      expect(body.max_tokens).toBe(2048);
+      expect(body.tools).toEqual([]);
+      expect(body.messages?.[1]?.content).toContain("Original long text");
+      expect(body.messages?.[1]?.content).toContain("make it shorter");
+    } finally {
+      globalThis.fetch = originalFetch;
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("voice service unavailable fails listen and quick with a clear error and no provider fallback", async () => {
+    const { dir, paths } = makePaths();
+    const { voice: base } = makeVoice();
+    const voice: VoiceLike = {
+      ...base,
+      start: async () => {
+        throw new VoiceUnavailableError(
+          "Omarchy Dive voice service is not running. Start it with: systemctl --user start omarchy-dive-voice.service",
+        );
+      },
+    };
+    const typed: string[] = [];
+    let runnerRuns = 0;
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      throw new Error("unexpected provider fetch");
+    }) as unknown as typeof fetch;
+    const daemon = createDaemon({
+      config: offlineQuickConfig(),
+      env: { HOME: "/home/test" },
+      paths,
+      voice,
+      sleep: async () => {},
+      typeText: async (text: string) => {
+        typed.push(text);
+      },
+      createRunner: () => async () => {
+        runnerRuns += 1;
+        return { finalMessage: "unexpected", steps: 1 };
+      },
+    });
+    try {
+      await daemon.start();
+      const listen = await sendControlCommand(paths.controlSocket, "listen");
+      expect(listen.ok).toBe(false);
+      expect(daemon.getState().phase).toBe("error");
+      expect(daemon.getState().error).toContain("omarchy-dive-voice.service");
+
+      const quick = await sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      expect(quick.ok).toBe(false);
+      expect(daemon.getState().phase).toBe("error");
+      expect(daemon.getState().error).toContain("omarchy-dive-voice.service");
+      expect(typed).toEqual([]);
+      expect(runnerRuns).toBe(0);
+      expect(fetchCalls).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("quick dictate fails open and types the engine transcript when cleanup model is missing", async () => {
+    const { dir, paths } = makePaths();
+    const { voice, state: voiceState, emit } = makeVoice();
+    const typed: string[] = [];
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      throw new Error("unexpected provider fetch");
+    }) as unknown as typeof fetch;
+    const daemon = createDaemon({
+      config: offlineQuickConfig(),
+      env: { HOME: "/home/test" },
+      paths,
+      voice,
+      sleep: async () => {},
+      typeText: async (text: string) => {
+        typed.push(text);
+      },
+    });
+    try {
+      await daemon.start();
+      voiceState.next = {
+        status: "ok",
+        transcript: "um, hello world",
+        processing: { cleanup: { fallback: "not_installed" } },
+      };
+      const res = await sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      expect(res.ok).toBe(true);
+      emit({ type: "silence" });
+      await waitFor(() => typed.length === 1 && daemon.getState().phase === "idle");
+      expect(typed).toEqual(["um, hello world"]);
+      expect(daemon.getState().message).toBe("Typed.");
+      expect(fetchCalls).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("daemon starts and closes an injected rewrite callback with config and discovery options", async () => {
+    const { dir, paths } = makePaths();
+    const { voice } = makeVoice();
+    let seen: StartRewriteCallbackOptions | null = null;
+    let closes = 0;
+    const callback: RewriteCallback = {
+      url: "http://127.0.0.1:9",
+      token: "tok",
+      handle: async () => new Response(JSON.stringify({ text: "ok" })),
+      close: async () => {
+        closes += 1;
+      },
+    };
+    const daemon = createDaemon({
+      config: noBarge(),
+      paths,
+      voice,
+      sleep: async () => {},
+      createRewriteCallback: async (options) => {
+        seen = options;
+        return callback;
+      },
+    });
+    await daemon.start();
+    try {
+      expect(seen).not.toBeNull();
+      expect(seen!.discoveryPath).toBe(paths.rewriteDiscovery);
+      expect(typeof seen!.config).toBe("function");
+      expect(seen!.config().provider).toBe("opencode");
+      expect(seen!.env).toBeDefined();
+      expect(closes).toBe(0);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(closes).toBe(1);
+  });
+
+  test("daemon tests disabled rewrite callback do not create rewrite discovery", async () => {
+    const { dir, paths } = makePaths();
+    const { voice } = makeVoice();
+    const daemon = createDaemon({
+      config: noBarge(),
+      paths,
+      voice,
+      sleep: async () => {},
+    });
+    await daemon.start();
+    try {
+      expect(existsSync(paths.rewriteDiscovery)).toBe(false);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("daemon production default creates and removes rewrite discovery file", async () => {
+    const { dir, paths } = makePaths();
+    const { voice } = makeVoice();
+    const daemon = new DiveDaemon({
+      config: noBarge(),
+      env: { HOME: "/home/test" },
+      paths,
+      voice,
+      sleep: async () => {},
+      getContext: async () => ({}),
+    });
+    let existsAfterClose = true;
+    await daemon.start();
+    try {
+      expect(existsSync(paths.rewriteDiscovery)).toBe(true);
+      expect(statSync(paths.rewriteDiscovery).mode & 0o777).toBe(0o600);
+      const parsed = JSON.parse(readFileSync(paths.rewriteDiscovery, "utf8")) as {
+        url?: string;
+        token?: string;
+      };
+      expect(parsed.url?.startsWith("http://127.0.0.1:")).toBe(true);
+      expect(typeof parsed.token).toBe("string");
+      expect((parsed.token ?? "").length).toBeGreaterThan(0);
+    } finally {
+      await daemon.close();
+      existsAfterClose = existsSync(paths.rewriteDiscovery);
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(existsAfterClose).toBe(false);
   });
 
   test("close during an in-flight listen start cancels the recording", async () => {

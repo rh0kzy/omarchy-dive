@@ -6,9 +6,10 @@ import { Actuator } from "./actuator";
 import { Config, getPaths, loadConfig, VoiceConfig, DivePaths } from "./config";
 import { activeWindowContext } from "./context";
 import { resolveProviderToken } from "./provider";
-import { cleanDictation, readSelectionText, rewriteDictation } from "./quick";
+import { readSelectionText, rewriteDictation } from "./quick";
 import { detectRiskKeywords } from "./safety";
 import { isStopPhrase } from "./voice";
+import { startRewriteCallback, type RewriteCallback, type StartRewriteCallbackOptions } from "./voice-rewrite";
 import {
   DictationContext,
   StartOptions,
@@ -42,6 +43,7 @@ export interface DaemonOptions {
   paths?: DivePaths;
   voice?: VoiceLike;
   getContext?: () => Promise<DictationContext>;
+  createRewriteCallback?: (options: StartRewriteCallbackOptions) => Promise<RewriteCallback | null>;
   createRunner?: (config: Config, env: NodeJS.ProcessEnv) => DaemonTaskRunner;
   sleep?: (ms: number) => Promise<void>;
   writeStateFn?: typeof writeState;
@@ -78,9 +80,7 @@ function defaultCreateRunner(config: Config, env: NodeJS.ProcessEnv): DaemonTask
 function defaultCreateQuickRunner(config: Config, env: NodeJS.ProcessEnv): DaemonQuickRunner {
   return async (request) => {
     if (request.mode === "dictate") {
-      if (!request.cleanup) return request.transcript.trim();
-      const token = await resolveProviderToken(config, { env });
-      return cleanDictation({ text: request.transcript, config, token, signal: request.signal });
+      return request.transcript.trim();
     }
     if (!request.sourceText.trim()) throw new Error("No selected or copied text to rewrite.");
     const token = await resolveProviderToken(config, { env });
@@ -101,6 +101,8 @@ export class DiveDaemon {
   private voice: VoiceLike;
   private createRunner: (config: Config, env: NodeJS.ProcessEnv) => DaemonTaskRunner;
   private contextProvider: () => Promise<DictationContext>;
+  private createRewriteCallbackFn: (options: StartRewriteCallbackOptions) => Promise<RewriteCallback | null>;
+  private rewriteCallback: RewriteCallback | null = null;
   private sleep: (ms: number) => Promise<void>;
   private writeStateFn: typeof writeState;
   private notifyPlugin: (state: DiveState) => void;
@@ -128,6 +130,7 @@ export class DiveDaemon {
     this.paths = options.paths ?? getPaths(this.env);
     this.voice = options.voice ?? new VoiceEngineClient({ env: this.env, paths: this.paths });
     this.contextProvider = options.getContext ?? (() => activeWindowContext());
+    this.createRewriteCallbackFn = options.createRewriteCallback ?? startRewriteCallback;
     this.createRunner = options.createRunner ?? defaultCreateRunner;
     this.sleep = options.sleep ?? defaultSleep;
     this.writeStateFn = options.writeStateFn ?? writeState;
@@ -184,6 +187,18 @@ export class DiveDaemon {
     }
     this.writeState();
     this.server = await startControlServer(this.paths.controlSocket, (request) => this.handleControl(request));
+    try {
+      this.rewriteCallback = await this.createRewriteCallbackFn({
+        config: () => this.config,
+        env: this.env,
+        discoveryPath: this.paths.rewriteDiscovery,
+      });
+    } catch (error) {
+      this.rewriteCallback = null;
+      console.error(
+        "omarchy-dive: failed to start rewrite callback: " + (error instanceof Error ? error.message : String(error)),
+      );
+    }
   }
 
   async close(): Promise<void> {
@@ -196,6 +211,15 @@ export class DiveDaemon {
     this.resolvePendingApproval(false);
     this.abortTask();
     if (wasActive) await this.queueVoice(() => this.voice.cancel()).catch(() => {});
+    const rewriteCallback = this.rewriteCallback;
+    this.rewriteCallback = null;
+    if (rewriteCallback) {
+      try {
+        await rewriteCallback.close();
+      } catch {
+        // best effort
+      }
+    }
     this.unsubscribeVoiceEvents();
     if (this.server) {
       const server = this.server;
