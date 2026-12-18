@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 pub struct ProcessingObservation {
     pub profile: String,
     pub latency_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
 }
