@@ -139,10 +139,12 @@ pub fn download_and_install(
     if model.id.is_custom() {
         let total = gguf_artifact(model).map_or(0, |artifact| artifact.bytes);
         progress(total, total);
-        return verify_installed(paths, model, canceled);
+        let path = verify_installed(paths, model, canceled)?;
+        crate::transcription::speech_detector::after_model_install(paths);
+        return Ok(path);
     }
     let artifact = gguf_artifact(model);
-    download_and_install_with(
+    let path = download_and_install_with(
         paths,
         model,
         canceled,
@@ -152,7 +154,9 @@ pub fn download_and_install(
             let _ = url;
             super::download::fetch_artifact(artifact, partial, canceled, on_bytes)
         },
-    )
+    )?;
+    crate::transcription::speech_detector::after_model_install(paths);
+    Ok(path)
 }
 
 /// [`download_and_install`] with the network fetch injected, so tests run

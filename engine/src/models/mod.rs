@@ -16,9 +16,9 @@ pub use catalog::{
 };
 pub use custom::{
     CustomModelId, CustomReceipt, CustomStatus, Imported, check as check_custom_model,
-    custom_definition, custom_models, import_custom, import_custom_cancellable, is_registered,
-    remove_custom, remove_model, rename_custom, repair_custom, status as custom_status,
-    verify_custom,
+    custom_definition, custom_models, import_custom, import_custom_cancellable, is_known_language,
+    is_registered, remove_custom, remove_model, rename_custom, repair_custom,
+    status as custom_status, verify_custom,
 };
 pub use definitions::{
     AUTO_LANGUAGE, AutoLanguages, GgufArtifact, MODELS, ModelDefinition, ModelRef, ModelRuntime,
