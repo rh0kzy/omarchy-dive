@@ -149,9 +149,9 @@ What `scripts/install.sh` does (refuses non-Omarchy systems):
 3. Rewrites OpenCode MCP command `["opendive", "mcp"]` → `["omarchy-dive", "mcp"]` with a timestamped backup when found.
 4. Installs `omarchy-dive.desktop`, theme-following icon template overlays, and pins `omarchy-dive` to the dock (`omarchy-dock pin omarchy-dive`).
 5. Copies `manifest.json` + `plugin/` to `~/.config/omarchy/plugins/rh0kzy.dive/`, rescans `omarchy-shell`, and enables `rh0kzy.dive`.
-6. Builds/installs the local voice engine: uses `$OMARCHY_DIVE_VOICE_BIN` when set, an existing `engine/target/release/omarchy-dive-voice`, or runs `scripts/build-engine.sh` (Cargo/CMake build; fails with prerequisite guidance if `rust`, `cmake`, `clang`, `vulkan-headers` or `shaderc` are missing). Copies the binary to `~/.local/bin/omarchy-dive-voice`, installs and enables `omarchy-dive-voice.service`, then installs/enables `omarchy-dive.service`.
-7. Runs the idempotent Hex migration (`omarchy-dive voice migrate-hex`): imports verified Hex models, settings, vocabulary, history and transforms with backups; Hex's files are left untouched.
-8. Enables `ydotool.service` and prints the Hyprland bindings snippet (it does **not** edit your Hyprland config silently).
+6. Builds/installs the local voice engine: uses `$OMARCHY_DIVE_VOICE_BIN` when set, an existing `engine/target/release/omarchy-dive-voice`, or runs `scripts/build-engine.sh` (Cargo/CMake build; fails with prerequisite guidance if `rust`, `cmake`, `clang`, `vulkan-headers` or `shaderc` are missing). Copies the binary to `~/.local/bin/omarchy-dive-voice`.
+7. Enables `ydotool.service` when available, writes the `omarchy-dive.service` and `omarchy-dive-voice.service` units, then runs the idempotent Hex migration (`omarchy-dive voice migrate-hex`) before starting the voice service — imports verified Hex models, settings, vocabulary, history and transforms with backups; Hex's files are left untouched.
+8. Reloads systemd, enables/starts `omarchy-dive-voice.service` then `omarchy-dive.service`, and prints the Hyprland bindings snippet (it does **not** edit your Hyprland config silently).
 
 Add the bindings to `~/.config/hypr/bindings.lua` manually if the installer did not find migrated ones, then reload:
 
@@ -342,7 +342,7 @@ Local OpenAI-compatible / LM Studio / vLLM example:
   "clean_up_what_i_say": true,
   "vocabulary": ["Omarchy", { "term": "Hyprland", "sounds_like": ["hiperland"] }],
   "vocabulary_boost": "normal",
-  "dictation_processing": { "default_mode": "global", "modes": [] },
+  "dictation_processing": { "default_mode": { "name": "Global" }, "modes": [] },
   "history_retention": "week",
   "labs": {
     "spoken_formatting": true,
@@ -362,9 +362,9 @@ Local OpenAI-compatible / LM Studio / vLLM example:
 
 - `transcription.model` defaults to `parakeet_unified_en` (Parakeet Unified English, streaming). Use `omarchy-dive voice model list` for the 21-model catalog and `voice model install <id>` / `voice model use <id>` to switch.
 - `transcription_device`: `"auto"` (default), `"gpu"`, or `"cpu"`; `voice model devices` lists detected devices.
-- `clean_up_what_i_say`: default `true`; runs the local Cleanup Tagger v3 ONNX bundle in `cleanup-v3/` for English. Download on demand via `voice model install`/settings; if unavailable the pipeline keeps the corrected transcript fail-open.
+- `clean_up_what_i_say`: default `true`; runs the local Cleanup Tagger v3 ONNX bundle in `cleanup-v3/` for English. The engine auto-prepares the bundle on demand when cleanup is enabled (or via `POST /models/cleanup-v3/prepare`); `voice model install` manages the 21-model speech catalog. If the bundle is missing or fails, the pipeline keeps the corrected transcript fail-open.
 - `vocabulary`: shared + per-mode terms, each a string or `{ "term": "...", "sounds_like": ["..."] }`; `vocabulary_boost` is `off`, `light`, `normal` (default) or `strong`. Manage with `voice vocabulary ...`.
-- `dictation_processing`: `default_mode` and `modes` define global and per-application/window processing (replacements, vocabulary, styles, rewrite prompt). v1 matches application/window; callers may pass optional `browserHost`/`browserUrl` context, but Hyprland does not auto-detect browser URLs yet.
+- `dictation_processing`: `default_mode` and `modes` are mode objects (e.g. `{ "name": "Global" }`, with extra match fields preserved) that define global and per-application/window processing (replacements, vocabulary, styles, rewrite prompt). v1 matches application/window; callers may pass optional `browserHost`/`browserUrl` context, but Hyprland does not auto-detect browser URLs yet.
 - `history_retention`: `off`, `day` (24h), `week` (7d), `month` (30d) or `forever`. History stores final/raw text and processing metadata, searchable via `voice history`; recording audio is not retained.
 - Supported `labs` switches (Hex names/defaults): `spoken_formatting`, `filler_words`, `tech_words`, `italian_cleanup`, `dictation_style` (+ `dictation_style_choice`), `stop_phrase` (+ `stop_phrase_text`), `skip_short_rewrites`, `voice_prompt` (+ `voice_prompt_phrase`), `unload_idle` (+ `unload_idle_minutes`), `keep_microphone_open` (+ `keep_microphone_open_seconds`), `parakeet_ultra`, `vocabulary_spellings`, `sound_alike_vocabulary`. Unknown Hex labs keys are ignored; macOS/Windows-only, Meetings and Annotate switches are not ported.
 - `audio`: microphone selection (`null` = system default), `avoid_bluetooth_microphone`, `release_microphone_while_idle`, listener/pre-roll options. Dive's silence auto-stop thresholds are sent from `dive.json` `voice` with each dictation start.

@@ -24,6 +24,17 @@ function sourceFiles(dir: string): string[] {
   return files;
 }
 
+function fencedBlocks(markdown: string, language: string): string[] {
+  const blocks: string[] = [];
+  const pattern = new RegExp("```" + language + "\\n([\\s\\S]*?)\\n```", "g");
+  let match: RegExpExecArray | null = pattern.exec(markdown);
+  while (match !== null) {
+    blocks.push(match[1]);
+    match = pattern.exec(markdown);
+  }
+  return blocks;
+}
+
 const OLD_COMMAND_REQUIREMENTS = [
   /\bhex\s+dictation\b/i,
   /\bhex\s+status\b/i,
@@ -69,9 +80,28 @@ describe("voice engine documentation", () => {
     expect(install).not.toMatch(/\b(?:command\s+-v|which|pgrep|pkill)\s+parec\b/);
   });
 
+  test("README JSON examples parse and the dive-voice example uses mode objects", () => {
+    const readme = readRepoFile("README.md");
+    const blocks = fencedBlocks(readme, "json");
+    expect(blocks.length).toBeGreaterThanOrEqual(3);
+    const parsed = blocks.map((block) => JSON.parse(block) as Record<string, unknown>);
+    const voice = parsed.find((entry) => Object.prototype.hasOwnProperty.call(entry, "dictation_processing"));
+    expect(voice).toBeDefined();
+    const processing = voice?.dictation_processing as { default_mode?: unknown; modes?: unknown };
+    expect(processing && typeof processing).toBe("object");
+    expect(Array.isArray(processing.modes)).toBe(true);
+    expect(processing.default_mode !== null && typeof processing.default_mode).toBe("object");
+    const defaultMode = processing.default_mode as { name?: unknown };
+    expect(typeof defaultMode.name).toBe("string");
+    expect(defaultMode.name).toBe("Global");
+    expect(readme).toContain("/models/cleanup-v3/prepare");
+  });
+
   test("THIRD_PARTY_NOTICES covers Hex, transcribe.cpp, Silero, cleanup tagger and model licenses", () => {
     const notices = readRepoFile("THIRD_PARTY_NOTICES.md");
     expect(notices).toContain("Christopher Langton");
+    expect(notices).not.toContain("Upstream license metadata is also shown with each model download");
+    expect(notices).toContain("upstream repository");
     expect(notices).toContain("MIT License");
     expect(notices).toContain("anomalyco/hex");
     expect(notices).toContain("13901d721779c2f3f61764520f1e4f24e94a5374");

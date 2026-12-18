@@ -7,9 +7,8 @@ and [`engine/UPSTREAM.md`](engine/UPSTREAM.md).
 
 Omarchy Dive does **not** ship or commit model weights, engine binaries, or
 native speech-model artifacts. The voice engine downloads models on demand
-under their own licenses listed below, and verifies pinned sizes and SHA-256
-digests before use. Upstream license metadata is also shown with each model
-download.
+under their own licenses listed below and in each model's upstream repository,
+and verifies pinned sizes and SHA-256 digests before use.
 
 ## Hex (voice engine source)
 
