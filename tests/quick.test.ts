@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { type ChatCallOptions, type ChatResult, type chatCompletion } from "../src/chat";
 import { defaultConfig } from "../src/config";
-import { cleanDictation, rewriteDictation } from "../src/quick";
+import type { RunCommand } from "../src/exec";
+import { cleanDictation, readSelectionText, rewriteDictation } from "../src/quick";
 
 function stubChat(content: string, onCall?: (opts: ChatCallOptions) => void): typeof chatCompletion {
   return (async (opts: ChatCallOptions): Promise<ChatResult> => {
@@ -53,6 +54,34 @@ describe("quick helpers", () => {
     expect(user).toContain("original long reply");
     expect(user).toContain("make it shorter");
     expect(user).not.toContain("image_url");
+  });
+
+  test("readSelectionText prefers primary selection", async () => {
+    const calls: string[][] = [];
+    const run = (async (cmd: string, args: string[]) => {
+      calls.push([cmd, ...args]);
+      return { code: 0, stdout: " selected text \n", stderr: "", timedOut: false };
+    }) as RunCommand;
+    expect(await readSelectionText(run)).toBe("selected text");
+    expect(calls[0]).toEqual(["wl-paste", "--primary", "--no-newline"]);
+    expect(calls.length).toBe(1);
+  });
+
+  test("readSelectionText falls back to clipboard and returns empty on failure", async () => {
+    const calls: string[][] = [];
+    let mode: "fallback" | "fail" = "fallback";
+    const run = (async (cmd: string, args: string[]) => {
+      calls.push([cmd, ...args]);
+      if (args.includes("--primary")) return { code: 1, stdout: "", stderr: "", timedOut: false };
+      if (mode === "fallback") return { code: 0, stdout: " copied text \n", stderr: "", timedOut: false };
+      return { code: 1, stdout: "", stderr: "", timedOut: false };
+    }) as RunCommand;
+    expect(await readSelectionText(run)).toBe("copied text");
+    expect(calls[1]).toEqual(["wl-paste", "--no-newline"]);
+    mode = "fail";
+    expect(await readSelectionText(run)).toBe("");
+    const timedOut = (async () => ({ code: 0, stdout: "ignored", stderr: "", timedOut: true })) as RunCommand;
+    expect(await readSelectionText(timedOut)).toBe("");
   });
 
   test("quick helpers reject empty model output", async () => {

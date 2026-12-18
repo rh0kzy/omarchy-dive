@@ -1,5 +1,6 @@
 import { type ChatMessage, type chatCompletion, chatCompletion as defaultChatCompletion } from "./chat";
 import { Config } from "./config";
+import { RunCommand, runCommand } from "./exec";
 
 const CLEAN_SYSTEM =
   "You clean up dictated text. Fix punctuation, capitalization and filler words without changing meaning or adding content. Return only the cleaned text, with no quotes and no commentary.";
@@ -63,4 +64,24 @@ export async function rewriteDictation(input: RewriteDictationInput): Promise<st
   const content = response.content.trim();
   if (!content) throw new Error("Quick write model returned empty text");
   return content;
+}
+
+export async function readSelectionText(run: RunCommand = runCommand): Promise<string> {
+  try {
+    const primary = await run("wl-paste", ["--primary", "--no-newline"], { timeoutMs: 1500 });
+    if (primary.code === 0 && !primary.timedOut && primary.stdout.trim()) {
+      return primary.stdout.trim();
+    }
+  } catch {
+    // fall through to clipboard
+  }
+  try {
+    const clipboard = await run("wl-paste", ["--no-newline"], { timeoutMs: 1500 });
+    if (clipboard.code === 0 && !clipboard.timedOut) {
+      return clipboard.stdout.trim();
+    }
+  } catch {
+    // no clipboard text
+  }
+  return "";
 }
