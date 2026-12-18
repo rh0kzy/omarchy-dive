@@ -1,9 +1,12 @@
 //! Dictation output text modules ported from Hex.
 
+pub mod capture;
 pub mod caret_prompt;
 pub mod cleanup;
 pub mod context;
+pub mod controller;
 pub mod english_casing;
+pub mod events;
 pub mod filler_words;
 pub mod italian_cleanup;
 pub mod modes;
