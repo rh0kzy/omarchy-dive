@@ -95,7 +95,7 @@ Omarchy Dive does not try to be a generic Linux tool. It requires Omarchy 4.6+ a
 
 ```mermaid
 flowchart LR
-    U["You<br/>Super+Alt+Space / dock logo / typed ask"] --> D["omarchy-dive daemon<br/>Bun + TypeScript · state machine · control socket"]
+    U["You<br/>Super+D / dock logo / typed ask"] --> D["omarchy-dive daemon<br/>Bun + TypeScript · state machine · control socket"]
     H["Hex dictation<br/>+ parec VAD silence watcher"] --> D
     D -->|grim screenshot| W["Hyprland / Wayland desktop"]
     D -->|chat completions + tool schemas| P["AI provider<br/>OpenCode Go · OpenAI-compatible · Anthropic"]
@@ -150,7 +150,8 @@ What `scripts/install.sh` does (refuses non-Omarchy systems):
 Add the bindings to `~/.config/hypr/bindings.lua` manually if the installer did not find migrated ones, then reload:
 
 ```lua
-o.bind("SUPER + ALT + SPACE", "Omarchy Dive listen", "omarchy-dive listen")
+-- SUPER + D replaces Omarchy's default "Agent dialogue" (omarchy-voice toggle).
+o.rebind("SUPER + D", "Omarchy Dive listen", "omarchy-dive listen")
 o.bind("SUPER + ALT + X", "Omarchy Dive stop", "omarchy-dive stop")
 o.bind("SUPER + ALT + W", "Omarchy Dive dictate", "omarchy-dive quick")
 o.bind("SUPER + ALT + SHIFT + W", "Omarchy Dive rewrite", "omarchy-dive quick --rewrite")
@@ -172,8 +173,8 @@ omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable
 
 | Action | How |
 |---|---|
-| **Start listening** | Press **Super+Alt+Space**, click the dock/launcher icon, or run `omarchy-dive listen`. |
-| **Stop speaking → run task** | Just pause ~1.4 s after speech: auto-stop transcribes and starts the task. Or press **Super+Alt+Space** / click the dock logo again / run `omarchy-dive listen` to stop and submit immediately. |
+| **Start listening** | Press **Super+D**, click the dock/launcher icon, or run `omarchy-dive listen`. |
+| **Stop speaking → run task** | Just pause ~1.4 s after speech: auto-stop transcribes and starts the task. Or press **Super+D** / click the dock logo again / run `omarchy-dive listen` to stop and submit immediately. |
 | **Cancel / discard** | Press **Super+Alt+X**, click the HUD Stop button, or run `omarchy-dive stop`. |
 | **Interrupt by voice (barge-in)** | Start speaking while the HUD shows a task running: the task aborts on the spot and the HUD switches to Listening; pause to submit the new instruction, or say **stop** / **cancel** / **never mind** to cancel. Requires `voice.bargeIn: true` (default) and `voice.autoStopOnSilence: true`. |
 | **Dictate anywhere** | `omarchy-dive quick` (or **Super+Alt+W**): speak, pause, and cleaned text is pasted at the cursor. `--raw` pastes the raw transcript without calling a model. |
@@ -185,7 +186,7 @@ omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable
 | **HUD IPC** | `omarchy-shell -q dive refresh` / `close` / `update '<json>'` |
 | **Confirmation gate** | On by default: risky task keywords pause for Allow/Deny and mid-task sensitive actions call `request_approval`. Set `"safety": { "requireConfirmation": false }` for full access (no prompts). Stop remains the emergency cancel. |
 
-**Flow:** press **Super+Alt+Space** → speak → pause ~1.4 s → HUD shows the current action while the agent reads the screen and acts step by step → final message appears in the HUD for a few seconds (or call `finish` for results). Omarchy Dive never pastes the transcript into the focused app.
+**Flow:** press **Super+D** → speak → pause ~1.4 s → HUD shows the current action while the agent reads the screen and acts step by step → final message appears in the HUD for a few seconds (or call `finish` for results). Omarchy Dive never pastes the transcript into the focused app.
 
 ## Providers
 

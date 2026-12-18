@@ -1,7 +1,8 @@
 -- Omarchy Dive Hyprland bindings.
 -- Add these lines to ~/.config/hypr/bindings.lua (or a Lua file it imports),
 -- then run: hyprctl reload && hyprctl configerrors
-o.bind("SUPER + ALT + SPACE", "Omarchy Dive listen", "omarchy-dive listen")
+-- SUPER + D replaces Omarchy's default "Agent dialogue" (omarchy-voice toggle).
+o.rebind("SUPER + D", "Omarchy Dive listen", "omarchy-dive listen")
 o.bind("SUPER + ALT + X", "Omarchy Dive stop", "omarchy-dive stop")
 -- Quick write: dictate / rewrite without screen capture
 o.bind("SUPER + ALT + W", "Omarchy Dive dictate", "omarchy-dive quick")
