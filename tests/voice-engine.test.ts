@@ -202,6 +202,33 @@ describe("VoiceEngineClient", () => {
     if (result.status === "error") expect(result.message.toLowerCase()).toContain("timed out");
   });
 
+  test("timeout covers stalled response bodies after headers for stop and request", async () => {
+    const harness = createHarness(
+      () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("{\"status\":\"ok\""));
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "content-type": "application/json" } });
+      },
+      { config: { voice: { stopTimeoutMs: 30 } } },
+    );
+    const stopResult = await harness.client.stopAndTranscribe();
+    expect(stopResult.status).toBe("error");
+    if (stopResult.status === "error") expect(stopResult.message.toLowerCase()).toContain("timed out");
+
+    let requestError: unknown = null;
+    try {
+      await harness.client.request("GET", "/stalled", undefined, { timeoutMs: 30 });
+    } catch (error) {
+      requestError = error;
+    }
+    expect(requestError).toBeInstanceOf(VoiceEngineError);
+    expect((requestError as VoiceEngineError).code).toBe("timeout");
+    if (requestError instanceof Error) expect(requestError.message.toLowerCase()).toContain("timed out");
+  }, 1000);
+
   test("cancel posts /dictation/cancel and is best-effort", async () => {
     const harness = createHarness((_request, recorded) => {
       if (recorded.pathname === "/dictation/cancel") return jsonResponse({ ok: true });
@@ -319,6 +346,42 @@ describe("VoiceEngineClient", () => {
     await sleep(300);
     expect(requests).toBe(1);
   });
+
+  test("SSE unsubscribe aborts a never-closing stream and stops reading", async () => {
+    let requests = 0;
+    let requestAborted = false;
+    let streamCancelled = false;
+    const harness = createHarness((request) => {
+      requests += 1;
+      request.signal.addEventListener("abort", () => {
+        requestAborted = true;
+      });
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const encoder = new TextEncoder();
+          controller.enqueue(
+            encoder.encode("data: " + JSON.stringify({ type: "state", state: "listening" }) + "\n\n"),
+          );
+        },
+        cancel() {
+          streamCancelled = true;
+        },
+      });
+      return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+    });
+    const events: VoiceEvent[] = [];
+    const unsubscribe = harness.client.subscribe((event) => {
+      events.push(event);
+    });
+    await waitFor(() => events.length === 1);
+    unsubscribe();
+    await waitFor(() => requestAborted && streamCancelled, 1000);
+    expect(requestAborted).toBe(true);
+    expect(streamCancelled).toBe(true);
+    await sleep(250);
+    expect(requests).toBe(1);
+    expect(events.length).toBe(1);
+  }, 2000);
 
   test("SSE subscribe reconnects until unsubscribed", async () => {
     let requests = 0;

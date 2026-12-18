@@ -152,9 +152,8 @@ export class VoiceEngineClient implements VoiceLike {
 
   async stopAndTranscribe(): Promise<VoiceStopResult> {
     const { stopTimeoutMs } = this.voiceTimeouts();
-    let response: Response;
     try {
-      response = await this.fetchResponse(
+      return await this.withResponse(
         "/dictation/stop",
         {
           method: "POST",
@@ -162,62 +161,59 @@ export class VoiceEngineClient implements VoiceLike {
           body: JSON.stringify({ timeoutMs: stopTimeoutMs }),
         },
         { timeoutMs: stopTimeoutMs },
+        async (response) => {
+          const text = await response.text();
+          let parsed: unknown = undefined;
+          if (text) {
+            try {
+              parsed = JSON.parse(text) as unknown;
+            } catch {
+              return {
+                status: "error",
+                message: !response.ok
+                  ? "Voice engine stop failed: HTTP " + String(response.status)
+                  : "Voice engine returned an invalid stop response",
+              };
+            }
+          }
+          if (!response.ok) {
+            return { status: "error", message: extractError(parsed, response.status).message };
+          }
+          if (!isRecord(parsed)) {
+            return { status: "error", message: "Voice engine returned an invalid stop response" };
+          }
+          if (parsed.status === "no-speech") return { status: "no-speech" };
+          if (parsed.status === "ok") {
+            if (typeof parsed.transcript !== "string") {
+              return { status: "error", message: "Voice engine stop response had no transcript" };
+            }
+            const result: {
+              status: "ok";
+              transcript: string;
+              rawTranscript?: string;
+              durationMs?: number;
+              entryId?: number;
+              processing?: unknown;
+            } = { status: "ok", transcript: parsed.transcript };
+            if (typeof parsed.rawTranscript === "string") result.rawTranscript = parsed.rawTranscript;
+            if (typeof parsed.durationMs === "number") result.durationMs = parsed.durationMs;
+            if (typeof parsed.entryId === "number") result.entryId = parsed.entryId;
+            if (parsed.processing !== undefined) result.processing = parsed.processing;
+            return result;
+          }
+          if (parsed.status === "error") {
+            const message =
+              typeof parsed.message === "string" && parsed.message.trim()
+                ? parsed.message
+                : extractError(parsed, response.status).message;
+            return { status: "error", message };
+          }
+          return { status: "error", message: extractError(parsed, response.status).message };
+        },
       );
     } catch (error) {
       return { status: "error", message: error instanceof Error ? error.message : String(error) };
     }
-    let text = "";
-    try {
-      text = await response.text();
-    } catch (error) {
-      return { status: "error", message: error instanceof Error ? error.message : String(error) };
-    }
-    let parsed: unknown = undefined;
-    if (text) {
-      try {
-        parsed = JSON.parse(text) as unknown;
-      } catch {
-        return {
-          status: "error",
-          message: !response.ok
-            ? "Voice engine stop failed: HTTP " + String(response.status)
-            : "Voice engine returned an invalid stop response",
-        };
-      }
-    }
-    if (!response.ok) {
-      return { status: "error", message: extractError(parsed, response.status).message };
-    }
-    if (!isRecord(parsed)) {
-      return { status: "error", message: "Voice engine returned an invalid stop response" };
-    }
-    if (parsed.status === "no-speech") return { status: "no-speech" };
-    if (parsed.status === "ok") {
-      if (typeof parsed.transcript !== "string") {
-        return { status: "error", message: "Voice engine stop response had no transcript" };
-      }
-      const result: {
-        status: "ok";
-        transcript: string;
-        rawTranscript?: string;
-        durationMs?: number;
-        entryId?: number;
-        processing?: unknown;
-      } = { status: "ok", transcript: parsed.transcript };
-      if (typeof parsed.rawTranscript === "string") result.rawTranscript = parsed.rawTranscript;
-      if (typeof parsed.durationMs === "number") result.durationMs = parsed.durationMs;
-      if (typeof parsed.entryId === "number") result.entryId = parsed.entryId;
-      if (parsed.processing !== undefined) result.processing = parsed.processing;
-      return result;
-    }
-    if (parsed.status === "error") {
-      const message =
-        typeof parsed.message === "string" && parsed.message.trim()
-          ? parsed.message
-          : extractError(parsed, response.status).message;
-      return { status: "error", message };
-    }
-    return { status: "error", message: extractError(parsed, response.status).message };
   }
 
   async cancel(): Promise<void> {
@@ -241,26 +237,28 @@ export class VoiceEngineClient implements VoiceLike {
       let backoffMs = 200;
       while (!stopped) {
         try {
-          const response = await this.fetchResponse(
+          await this.withResponse(
             "/events",
             { method: "GET", headers: { Accept: "text/event-stream" } },
             { signal: controller.signal },
+            async (response) => {
+              if (!response.ok) {
+                try {
+                  await response.text();
+                } catch {
+                  // ignore body read failure
+                }
+                throw new VoiceEngineError(
+                  "Voice engine events request failed: HTTP " + String(response.status),
+                  { status: response.status },
+                );
+              }
+              backoffMs = 200;
+              if (response.body) {
+                await this.consumeEventStream(response.body, handler, () => stopped, controller.signal);
+              }
+            },
           );
-          if (!response.ok) {
-            try {
-              await response.text();
-            } catch {
-              // ignore body read failure
-            }
-            throw new VoiceEngineError(
-              "Voice engine events request failed: HTTP " + String(response.status),
-              { status: response.status },
-            );
-          }
-          backoffMs = 200;
-          if (response.body) {
-            await this.consumeEventStream(response.body, handler, () => stopped);
-          }
         } catch {
           if (stopped) break;
         }
@@ -295,7 +293,7 @@ export class VoiceEngineClient implements VoiceLike {
   ): Promise<T> {
     const headers: Record<string, string> = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    const response = await this.fetchResponse(
+    return this.withResponse(
       path,
       {
         method: method.toUpperCase(),
@@ -303,8 +301,8 @@ export class VoiceEngineClient implements VoiceLike {
         body: body === undefined ? undefined : JSON.stringify(body),
       },
       { timeoutMs: opts.timeoutMs ?? 30000, signal: opts.signal },
+      (response) => this.parseJsonResponse<T>(response),
     );
-    return this.parseJsonResponse<T>(response);
   }
 
   async transcribeWav(
@@ -318,7 +316,7 @@ export class VoiceEngineClient implements VoiceLike {
     if (opts.process !== undefined) params.set("process", opts.process);
     const query = params.toString();
     const path = "/transcriptions" + (query ? "?" + query : "");
-    const response = await this.fetchResponse(
+    return this.withResponse(
       path,
       {
         method: "POST",
@@ -326,8 +324,9 @@ export class VoiceEngineClient implements VoiceLike {
         body: wav as unknown as BodyInit,
       },
       { timeoutMs: 120000 },
+      (response) =>
+        this.parseJsonResponse<{ transcript: string; processed?: string; durationMs?: number }>(response),
     );
-    return this.parseJsonResponse<{ transcript: string; processed?: string; durationMs?: number }>(response);
   }
 
   async processText(text: string, opts: { language?: string } = {}): Promise<string> {
@@ -398,45 +397,67 @@ export class VoiceEngineClient implements VoiceLike {
     return { url: "http://127.0.0.1:" + String(port), token };
   }
 
-  private async fetchResponse(
+  private async withResponse<T>(
     path: string,
     init: RequestInit,
     opts: { timeoutMs?: number; signal?: AbortSignal } = {},
-  ): Promise<Response> {
+    consume: (response: Response) => Promise<T>,
+  ): Promise<T> {
     const discovery = this.readDiscovery();
     const headers = new Headers(init.headers);
     headers.set("Authorization", "Bearer " + discovery.token);
     const controller = new AbortController();
     let timedOut = false;
-    const timer =
-      opts.timeoutMs !== undefined && opts.timeoutMs > 0
-        ? setTimeout(() => {
-            timedOut = true;
-            controller.abort();
-          }, opts.timeoutMs)
-        : null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    if (opts.timeoutMs !== undefined && opts.timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, opts.timeoutMs);
+    }
     const external = opts.signal;
     const onAbort = () => controller.abort();
     if (external) {
       if (external.aborted) controller.abort();
       else external.addEventListener("abort", onAbort, { once: true });
     }
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (external) external.removeEventListener("abort", onAbort);
+    };
+    const mapError = (error: unknown): Error => {
+      if (timedOut) return new VoiceEngineError("Voice engine request timed out", { code: "timeout" });
+      if (external?.aborted) return abortError();
+      if (error instanceof VoiceEngineError) return error;
+      if (error instanceof Error) return error;
+      return new Error(String(error));
+    };
+    let response: Response;
     try {
-      return await this.fetchFn(discovery.url + path, {
+      response = await this.fetchFn(discovery.url + path, {
         ...init,
         headers,
         signal: controller.signal,
       });
     } catch (error) {
+      cleanup();
       if (timedOut) throw new VoiceEngineError("Voice engine request timed out", { code: "timeout" });
       if (external?.aborted) throw abortError();
+      if (error instanceof VoiceEngineError) throw error;
       const message = error instanceof Error ? error.message : String(error);
       throw new VoiceUnavailableError(
         "Omarchy Dive voice service is not reachable (" + message + "). " + SYSTEMCTL_HINT,
       );
+    }
+    try {
+      return await consume(response);
+    } catch (error) {
+      throw mapError(error);
     } finally {
-      if (timer) clearTimeout(timer);
-      if (external) external.removeEventListener("abort", onAbort);
+      cleanup();
     }
   }
 
@@ -463,11 +484,23 @@ export class VoiceEngineClient implements VoiceLike {
     body: ReadableStream<Uint8Array>,
     handler: (event: VoiceEvent) => void,
     isStopped: () => boolean,
+    signal?: AbortSignal,
   ): Promise<void> {
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
     let dataLines: string[] = [];
+    let cancelRequested = false;
+    const cancelReader = () => {
+      if (cancelRequested) return;
+      cancelRequested = true;
+      void reader.cancel().catch(() => {});
+    };
+    const onAbort = () => cancelReader();
+    if (signal) {
+      if (signal.aborted) cancelReader();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    }
     const dispatch = () => {
       if (dataLines.length === 0) return;
       const data = dataLines.join("\n");
@@ -513,7 +546,10 @@ export class VoiceEngineClient implements VoiceLike {
         buffer = "";
       }
       dispatch();
+    } catch (error) {
+      if (!isStopped() && !signal?.aborted) throw error;
     } finally {
+      if (signal) signal.removeEventListener("abort", onAbort);
       if (isStopped()) {
         try {
           await reader.cancel();

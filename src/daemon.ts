@@ -315,7 +315,6 @@ export class DiveDaemon {
       if (mySeq === this.seq && this.taskAbort === controller && this.bargeArmed) this.bargeArmed = false;
       return;
     }
-    if (!this.bargeArmed || mySeq !== this.seq || this.taskAbort !== controller) return;
   }
 
   private interruptForVoice(): void {
