@@ -5,7 +5,7 @@ import { checkProvider } from "./provider";
 import { formatProviderList, listProviders, useProvider } from "./provider-cli";
 import { formatDoctor, runDoctor } from "./doctor";
 import { sendControlCommand } from "./state";
-import { createDefaultVoiceCliDeps, runVoiceCli } from "./voice-cli";
+import { createDefaultVoiceCliDeps, runVoiceCli, voiceHelpText } from "./voice-cli";
 import type { VoiceCliDeps } from "./voice-cli";
 
 const HELP = [
@@ -152,6 +152,17 @@ export async function main(
       return 0;
     }
     if (command === "voice") {
+      const isVoiceHelp =
+        args.length > 0 &&
+        (args[0] === "help" ||
+          args[0] === "--help" ||
+          args[0] === "-h" ||
+          args.includes("--help") ||
+          args.includes("-h"));
+      if (isVoiceHelp) {
+        console.log(voiceHelpText());
+        return 0;
+      }
       const deps = await (voiceDepsFactory ? voiceDepsFactory() : createDefaultVoiceCliDeps());
       return await runVoiceCli(args, deps);
     }

@@ -118,6 +118,12 @@ export interface VoiceCliPaths {
   [key: string]: unknown;
 }
 
+export interface VoiceMigrateOptions {
+  paths?: VoiceCliPaths;
+  env?: NodeJS.ProcessEnv;
+  stdout?: (s: string) => void;
+}
+
 export interface VoiceCliDeps {
   client: VoiceCliClient;
   paths: VoiceCliPaths;
@@ -127,7 +133,7 @@ export interface VoiceCliDeps {
   stdout: (s: string) => void;
   stderr: (s: string) => void;
   spawnTranscribe?: (args: string[]) => Promise<number>;
-  migrateHex?: () => Promise<unknown>;
+  migrateHex?: (options?: VoiceMigrateOptions) => Promise<unknown>;
   getContext?: () => Promise<DictationContextLike>;
   waitForSignal?: () => Promise<void>;
   which?: (cmd: string) => string | null;
@@ -135,6 +141,8 @@ export interface VoiceCliDeps {
   home?: string;
   readFile?: (path: string) => string;
   readStdin?: () => Promise<string>;
+  ensureClient?: () => Promise<void>;
+  dictationTimeoutMs?: number;
 }
 
 const VOICE_HELP = [
@@ -187,6 +195,12 @@ const COMMANDS_USAGE = "omarchy-dive voice commands <init|check|trust> [--json]"
 const MIGRATE_USAGE = "omarchy-dive voice migrate-hex [--json]";
 const SERVICE_USAGE = "omarchy-dive voice service ensure|start|restart|stop";
 
+export function voiceHelpText(): string {
+  return VOICE_HELP;
+}
+
+const CLIENT_COMMANDS = new Set(["status", "dictate", "paste-last", "model", "history", "commands"]);
+
 class UsageError extends Error {
   constructor(message: string) {
     super(message);
@@ -229,7 +243,15 @@ function errorMessage(error: unknown): string {
 
 export function resolveVoicePaths(
   env: NodeJS.ProcessEnv = process.env,
-  base: { configDir?: string; runtimeDir?: string } = {},
+  base: Partial<{
+    configDir: string;
+    configPath: string;
+    runtimeDir: string;
+    statePath: string;
+    controlSocket: string;
+    stateDir: string;
+    auditPath: string;
+  }> = {},
 ): VoiceCliPaths {
   const paths = getPaths(env);
   const configDir = base.configDir ?? paths.configDir;
@@ -237,14 +259,15 @@ export function resolveVoicePaths(
   const home = env.HOME || homedir();
   const dataHome = env.XDG_DATA_HOME || join(home, ".local", "share");
   const dataDir = env.OMARCHY_DIVE_DATA_DIR || join(dataHome, "omarchy-dive");
+  const stateDir = base.stateDir ?? paths.stateDir;
   return {
     configDir,
-    configPath: paths.configPath,
+    configPath: base.configPath ?? env.OMARCHY_DIVE_CONFIG ?? join(configDir, "dive.json"),
     runtimeDir,
-    statePath: paths.statePath,
-    controlSocket: paths.controlSocket,
-    stateDir: paths.stateDir,
-    auditPath: paths.auditPath,
+    statePath: base.statePath ?? join(runtimeDir, "state.json"),
+    controlSocket: base.controlSocket ?? join(runtimeDir, "control.sock"),
+    stateDir,
+    auditPath: base.auditPath ?? env.OMARCHY_DIVE_AUDIT_PATH ?? join(stateDir, "audit.jsonl"),
     voiceConfigPath: env.OMARCHY_DIVE_VOICE_CONFIG || join(configDir, "dive-voice.json"),
     dataDir,
     modelsDir: join(dataDir, "models"),
@@ -255,13 +278,10 @@ export function resolveVoicePaths(
   };
 }
 
-export async function createDefaultVoiceCliDeps(): Promise<VoiceCliDeps> {
-  const env = process.env;
-  const basePaths = getPaths(env);
-  const paths = resolveVoicePaths(env, basePaths);
-  const config = loadConfig(env);
-  const run = runCommand;
-  const actuator = new Actuator({ run });
+async function createLazyEngineClient(
+  env: NodeJS.ProcessEnv,
+  paths: VoiceCliPaths,
+): Promise<VoiceCliClient> {
   const enginePath = join(import.meta.dir, "voice-engine.ts");
   const engineModule = (await import(enginePath)) as {
     VoiceEngineClient?: new (options: { env?: NodeJS.ProcessEnv; paths?: unknown }) => RawEngineClient;
@@ -271,10 +291,48 @@ export async function createDefaultVoiceCliDeps(): Promise<VoiceCliDeps> {
     throw new Error("voice engine client is unavailable (src/voice-engine.ts)");
   }
   const raw = new EngineClient({ env, paths });
+  return wrapEngineClient(raw, paths);
+}
+
+export async function createDefaultVoiceCliDeps(): Promise<VoiceCliDeps> {
+  const env = process.env;
+  const basePaths = getPaths(env);
+  const paths = resolveVoicePaths(env, basePaths);
+  const run = runCommand;
+  const actuator = new Actuator({ run });
+  let cachedConfig: Config | undefined;
+  let cachedClient: VoiceCliClient | undefined;
+  let clientPromise: Promise<VoiceCliClient> | undefined;
+
+  const ensureClient = async (): Promise<void> => {
+    if (cachedClient) return;
+    if (!clientPromise) clientPromise = createLazyEngineClient(env, paths);
+    cachedClient = await clientPromise;
+  };
+
+  const lazyClient = new Proxy({} as VoiceCliClient, {
+    get(_target, property) {
+      if (property === "then") return undefined;
+      return (...args: unknown[]) => {
+        return ensureClient().then(() => {
+          const client = cachedClient as VoiceCliClient;
+          const value = (client as unknown as Record<PropertyKey, unknown>)[property];
+          if (typeof value !== "function") return value;
+          return (value as (...callArgs: unknown[]) => unknown).apply(client, args);
+        });
+      };
+    },
+  });
+
   return {
-    client: wrapEngineClient(raw, paths),
+    get client(): VoiceCliClient {
+      return cachedClient ?? lazyClient;
+    },
     paths,
-    config,
+    get config(): Config {
+      if (!cachedConfig) cachedConfig = loadConfig(env);
+      return cachedConfig;
+    },
     typeText: async (text) => {
       await actuator.type(text);
     },
@@ -288,7 +346,8 @@ export async function createDefaultVoiceCliDeps(): Promise<VoiceCliDeps> {
     getContext: () => defaultActiveWindowContext(run),
     env,
     home: env.HOME || homedir(),
-    migrateHex: async () => {
+    ensureClient,
+    migrateHex: async (options) => {
       const migrationPath = join(import.meta.dir, "..", "scripts", "migrate-hex.ts");
       const migrationModule = (await import(migrationPath)) as {
         migrateHex?: (options?: unknown) => Promise<unknown>;
@@ -297,10 +356,13 @@ export async function createDefaultVoiceCliDeps(): Promise<VoiceCliDeps> {
         throw new Error("Hex migration is unavailable (scripts/migrate-hex.ts)");
       }
       return migrationModule.migrateHex({
-        env: process.env,
-        stdout: (s: string) => {
-          process.stdout.write(s);
-        },
+        paths: options?.paths ?? paths,
+        env: options?.env ?? env,
+        stdout:
+          options?.stdout ??
+          ((s: string) => {
+            process.stdout.write(s);
+          }),
       });
     },
   };
@@ -505,6 +567,25 @@ function describePrepareEvent(event: unknown): string {
   }
 }
 
+function prepareEventLabel(event: unknown): string {
+  if (typeof event === "string") return event.trim().toLowerCase();
+  if (!isPlainObject(event)) return "";
+  const raw = event.status ?? event.state ?? event.type ?? event.event;
+  return typeof raw === "string" ? raw.trim().toLowerCase() : "";
+}
+
+function prepareEventSucceeded(event: unknown): boolean {
+  const label = prepareEventLabel(event);
+  return (
+    label === "ok" ||
+    label === "success" ||
+    label === "done" ||
+    label === "complete" ||
+    label === "completed" ||
+    label === "ready"
+  );
+}
+
 function handlePrepareEvent(event: unknown, onEvent: (event: unknown) => void): void {
   const failure = prepareEventFailure(event);
   onEvent(event);
@@ -577,6 +658,9 @@ export async function runVoiceCli(argv: string[], deps: VoiceCliDeps): Promise<n
     if (rest.includes("--help") || rest.includes("-h")) {
       deps.stdout(VOICE_HELP + "\n");
       return 0;
+    }
+    if (CLIENT_COMMANDS.has(String(group)) && typeof deps.ensureClient === "function") {
+      await deps.ensureClient();
     }
     switch (group) {
       case "status":
@@ -716,6 +800,57 @@ async function defaultActiveWindowContext(run: RunCommand): Promise<DictationCon
   return context;
 }
 
+function voiceEventErrorMessage(event: VoiceEventLike): string {
+  if (typeof event.message === "string" && event.message.trim()) return event.message.trim();
+  if (typeof event.error === "string" && event.error.trim()) return event.error.trim();
+  if (isPlainObject(event.error)) {
+    if (typeof event.error.message === "string" && event.error.message.trim()) return event.error.message.trim();
+    try {
+      const text = JSON.stringify(event.error);
+      if (text && text !== "{}") return text;
+    } catch {
+      // ignore serialization failure
+    }
+  }
+  return "voice engine error";
+}
+
+function dictationWaitTimeoutMs(deps: VoiceCliDeps): number {
+  if (
+    typeof deps.dictationTimeoutMs === "number" &&
+    Number.isFinite(deps.dictationTimeoutMs) &&
+    deps.dictationTimeoutMs > 0
+  ) {
+    return deps.dictationTimeoutMs;
+  }
+  const voiceConfig = deps.config.voice as unknown as { stopTimeoutMs?: unknown };
+  if (
+    typeof voiceConfig.stopTimeoutMs === "number" &&
+    Number.isFinite(voiceConfig.stopTimeoutMs) &&
+    voiceConfig.stopTimeoutMs > 0
+  ) {
+    return voiceConfig.stopTimeoutMs;
+  }
+  return 65000;
+}
+
+function createTerminationWatcher(): { promise: Promise<void>; dispose: () => void } {
+  let resolvePromise: (() => void) | undefined;
+  const promise = new Promise<void>((resolve) => {
+    resolvePromise = resolve;
+  });
+  const handler = (): void => {
+    if (resolvePromise) resolvePromise();
+  };
+  process.once("SIGINT", handler);
+  process.once("SIGTERM", handler);
+  const dispose = (): void => {
+    process.off("SIGINT", handler);
+    process.off("SIGTERM", handler);
+  };
+  return { promise, dispose };
+}
+
 async function runDictationStart(raw: boolean, print: boolean, deps: VoiceCliDeps): Promise<number> {
   const autoStop = voiceAutoStop(deps.config);
   const context = deps.getContext ? await deps.getContext() : await defaultActiveWindowContext(deps.run);
@@ -723,25 +858,36 @@ async function runDictationStart(raw: boolean, print: boolean, deps: VoiceCliDep
   let activeId: string | undefined;
   let activeIdReady = false;
   const pendingEvents: VoiceEventLike[] = [];
-  let silenceSeen = false;
-  let resolveSilence: (() => void) | undefined;
-  const silencePromise = new Promise<void>((resolve) => {
-    resolveSilence = resolve;
+  let eventOutcome: "silence" | "error" | undefined;
+  let eventError: string | undefined;
+  let resolveEvent: (() => void) | undefined;
+  const eventPromise = new Promise<void>((resolve) => {
+    resolveEvent = resolve;
   });
+  const finishEvent = (outcome: "silence" | "error", message?: string): void => {
+    if (eventOutcome) return;
+    eventOutcome = outcome;
+    if (outcome === "error") eventError = message;
+    if (resolveEvent) resolveEvent();
+  };
   const evaluateEvent = (event: VoiceEventLike): void => {
-    if (!event || event.type !== "silence") return;
+    if (!event || typeof event !== "object") return;
     const eventId = typeof event.id === "string" ? event.id : undefined;
     if (activeId && eventId && eventId !== activeId) return;
-    if (!silenceSeen) {
-      silenceSeen = true;
-      if (resolveSilence) resolveSilence();
+    if (event.type === "error") {
+      finishEvent("error", voiceEventErrorMessage(event));
+      return;
+    }
+    if (event.type === "silence" && autoStop.enabled) {
+      finishEvent("silence");
     }
   };
-  if (autoStop.enabled) {
-    if (typeof deps.client.subscribe !== "function") {
-      throw new Error("voice engine does not support event subscriptions");
-    }
-    unsubscribe = deps.client.subscribe((event) => {
+  const canSubscribe = typeof deps.client.subscribe === "function";
+  if (autoStop.enabled && !canSubscribe) {
+    throw new Error("voice engine does not support event subscriptions");
+  }
+  if (canSubscribe) {
+    unsubscribe = deps.client.subscribe!((event) => {
       if (!activeIdReady) {
         pendingEvents.push(event);
         return;
@@ -749,38 +895,55 @@ async function runDictationStart(raw: boolean, print: boolean, deps: VoiceCliDep
       evaluateEvent(event);
     });
   }
+  let termination: { promise: Promise<void>; dispose: () => void } | undefined;
   try {
     const startResult = await deps.client.start({ raw, print, autoStop, context });
     activeId = extractId(startResult);
     activeIdReady = true;
     for (const event of pendingEvents.splice(0)) evaluateEvent(event);
+    if (eventOutcome === "error") throw new Error(eventError ?? "voice engine error");
     if (autoStop.enabled) {
-      await silencePromise;
-    } else if (deps.waitForSignal) {
-      await deps.waitForSignal();
-    } else {
-      await waitForTerminationSignal();
+      if (!eventOutcome) {
+        termination = createTerminationWatcher();
+        const timeoutMs = dictationWaitTimeoutMs(deps);
+        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+        const timeoutPromise = new Promise<"timeout">((resolve) => {
+          timeoutHandle = setTimeout(() => resolve("timeout"), timeoutMs);
+        });
+        try {
+          const winner = await Promise.race([
+            eventPromise.then(() => "event" as const),
+            termination.promise.then(() => "signal" as const),
+            timeoutPromise,
+          ]);
+          if (winner === "timeout") {
+            throw new Error("dictation timed out waiting for silence after " + String(timeoutMs) + "ms");
+          }
+        } finally {
+          if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+        }
+        if (eventOutcome === "error") throw new Error(eventError ?? "voice engine error");
+      }
+    } else if (!eventOutcome) {
+      if (deps.waitForSignal) {
+        await Promise.race([eventPromise, deps.waitForSignal()]);
+      } else {
+        termination = createTerminationWatcher();
+        await Promise.race([eventPromise, termination.promise]);
+      }
+      if (eventOutcome === "error") throw new Error(eventError ?? "voice engine error");
     }
     const result = await deps.client.stopAndTranscribe();
     return await outputStopResult(result, print, deps);
   } finally {
+    if (termination) termination.dispose();
     if (unsubscribe) unsubscribe();
   }
 }
 
 function waitForTerminationSignal(): Promise<void> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (): void => {
-      if (settled) return;
-      settled = true;
-      process.off("SIGINT", finish);
-      process.off("SIGTERM", finish);
-      resolve();
-    };
-    process.once("SIGINT", finish);
-    process.once("SIGTERM", finish);
-  });
+  const watcher = createTerminationWatcher();
+  return watcher.promise.finally(() => watcher.dispose());
 }
 
 async function runDictationStop(print: boolean, deps: VoiceCliDeps): Promise<number> {
@@ -1154,12 +1317,15 @@ async function prepareAndSelectModel(
   deps: VoiceCliDeps,
 ): Promise<number> {
   let failure: string | undefined;
+  let terminalOk = false;
+  let usedEventStream = false;
   const onEvent = (event: unknown): void => {
     const failed = prepareEventFailure(event);
     if (failed !== undefined) {
       failure = failed;
       return;
     }
+    if (prepareEventSucceeded(event)) terminalOk = true;
     deps.stderr("prepare " + id + ": " + describePrepareEvent(event) + "\n");
   };
   const path =
@@ -1169,8 +1335,10 @@ async function prepareAndSelectModel(
     (language !== undefined ? "?language=" + encodeURIComponent(language) : "");
   try {
     if (typeof deps.client.prepareModel === "function") {
+      usedEventStream = true;
       await deps.client.prepareModel(id, language, onEvent);
     } else if (typeof deps.client.streamSse === "function") {
+      usedEventStream = true;
       await deps.client.streamSse("POST", path, onEvent);
     } else {
       await deps.client.request("POST", path);
@@ -1180,6 +1348,9 @@ async function prepareAndSelectModel(
     throw error;
   }
   if (failure !== undefined) throw new Error("model prepare failed: " + failure);
+  if (usedEventStream && !terminalOk) {
+    throw new Error("model prepare ended without an ok event for " + id);
+  }
   updateVoiceSelection(deps, id, language);
   if (action === "install") {
     deps.stdout("installed model " + id + (language ? " (language " + language + ")" : "") + "\n");
@@ -1311,11 +1482,22 @@ function extractHistoryEntries(data: unknown): unknown[] {
   return [];
 }
 
+function historyTimestamp(entry: Record<string, unknown>): unknown {
+  return (
+    entry.created_at ??
+    entry.createdAt ??
+    entry.timestamp_ms ??
+    entry.timestampMs ??
+    entry.time ??
+    entry.timestamp
+  );
+}
+
 function formatHistoryEntry(entry: unknown): string {
   if (!isPlainObject(entry)) return String(entry);
   const parts: string[] = [];
   if (entry.id !== undefined) parts.push("#" + String(entry.id));
-  const time = entry.created_at ?? entry.createdAt ?? entry.time ?? entry.timestamp;
+  const time = historyTimestamp(entry);
   if (typeof time === "string" && time.trim()) parts.push(time.trim());
   else if (typeof time === "number" && Number.isFinite(time)) parts.push(new Date(time).toISOString());
   if (typeof entry.kind === "string" && entry.kind) parts.push(entry.kind);
@@ -1486,13 +1668,23 @@ async function commandSettings(args: string[], deps: VoiceCliDeps): Promise<numb
   throw new UsageError("Unknown settings command: " + sub + "\nUsage: " + SETTINGS_USAGE);
 }
 
+function transformsDirFor(deps: VoiceCliDeps): string {
+  if (deps.paths.transformsDir) return deps.paths.transformsDir;
+  if (deps.paths.configDir) return join(deps.paths.configDir, "dive");
+  const env = deps.env ?? process.env;
+  const home = deps.home ?? env.HOME ?? homedir();
+  const configHome = env.XDG_CONFIG_HOME || join(home, ".config");
+  return join(configHome, "omarchy", "dive");
+}
+
 async function commandCommands(args: string[], deps: VoiceCliDeps): Promise<number> {
   const [sub, ...rest] = args;
   if (!sub || !["init", "check", "trust"].includes(sub)) throw new UsageError("Usage: " + COMMANDS_USAGE);
   const usage = "omarchy-dive voice commands " + sub + " [--json]";
   const parsed = parseCommandArgs(rest, usage, ["--json"]);
   if (parsed.positionals.length !== 0) throw new UsageError("Usage: " + usage);
-  const data = await deps.client.request<unknown>("POST", "/commands/" + sub, {});
+  const body: Record<string, unknown> = sub === "init" ? { paths: [transformsDirFor(deps)] } : {};
+  const data = await deps.client.request<unknown>("POST", "/commands/" + sub, body);
   if (parsed.flags.has("--json")) {
     deps.stdout(JSON.stringify(data ?? null, null, 2) + "\n");
     return 0;
@@ -1580,8 +1772,13 @@ async function commandMigrateHex(args: string[], deps: VoiceCliDeps): Promise<nu
   const parsed = parseCommandArgs(args, MIGRATE_USAGE, ["--json"]);
   if (parsed.positionals.length !== 0) throw new UsageError("Usage: " + MIGRATE_USAGE);
   let result: unknown;
+  const migrateOptions: VoiceMigrateOptions = {
+    paths: deps.paths,
+    env: deps.env ?? process.env,
+    stdout: deps.stdout,
+  };
   if (deps.migrateHex) {
-    result = await deps.migrateHex();
+    result = await deps.migrateHex(migrateOptions);
   } else {
     const migrationPath = join(import.meta.dir, "..", "scripts", "migrate-hex.ts");
     const migrationModule = (await import(migrationPath)) as {
@@ -1590,7 +1787,7 @@ async function commandMigrateHex(args: string[], deps: VoiceCliDeps): Promise<nu
     if (typeof migrationModule.migrateHex !== "function") {
       throw new Error("Hex migration is unavailable (scripts/migrate-hex.ts)");
     }
-    result = await migrationModule.migrateHex({ env: deps.env ?? process.env });
+    result = await migrationModule.migrateHex(migrateOptions);
   }
   if (parsed.flags.has("--json")) {
     deps.stdout(JSON.stringify(result ?? null, null, 2) + "\n");

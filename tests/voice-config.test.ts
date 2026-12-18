@@ -221,12 +221,12 @@ describe("voice settings helpers", () => {
 
   test("validateSettingsPatch accepts dotted and nested keys and normalizes values", () => {
     const normalized = validateSettingsPatch({
-      transcription: { model: "  whisper_large  ", language: "es" },
+      transcription: { model: "  whisper_large_v3_turbo  ", language: "es" },
       labs: { filler_words: true, unload_idle_minutes: 5 },
       audio: { microphone: " USB Mic ", avoid_bluetooth_microphone: false },
       "clean_up_what_i_say": false,
     });
-    expect(normalized).toContainEqual({ key: "transcription.model", value: "whisper_large" });
+    expect(normalized).toContainEqual({ key: "transcription.model", value: "whisper_large_v3_turbo" });
     expect(normalized).toContainEqual({ key: "transcription.language", value: "es" });
     expect(normalized).toContainEqual({ key: "labs.filler_words", value: true });
     expect(normalized).toContainEqual({ key: "labs.unload_idle_minutes", value: 5 });
@@ -243,7 +243,7 @@ describe("voice settings helpers", () => {
     };
     const before = JSON.stringify(cfg);
     const next = applySettingsPatch(cfg, {
-      "transcription.model": "whisper_large",
+      "transcription.model": "whisper_large_v3_turbo",
       "transcription_device": "gpu",
       "vocabulary_boost": "strong",
       "history_retention": "month",
@@ -254,7 +254,7 @@ describe("voice settings helpers", () => {
       "dictation_processing.default_mode": { name: "Code", custom: 1 },
       "dictation_processing.modes": [{ name: "Chat", applications: ["Slack"] }],
     });
-    expect(next.transcription.model).toBe("whisper_large");
+    expect(next.transcription.model).toBe("whisper_large_v3_turbo");
     expect(next.transcription_device).toBe("gpu");
     expect(next.vocabulary_boost).toBe("strong");
     expect(next.history_retention).toBe("month");
@@ -290,6 +290,14 @@ describe("voice settings helpers", () => {
     expect(() => validateSettingsPatch({ "unknown.key": true })).toThrow(VoiceConfigError);
     expect(() => validateSettingsPatch({ "labs.unknown_lab": true })).toThrow(VoiceConfigError);
     expect(() => validateSettingsPatch({ "transcription.model": "" })).toThrow(VoiceConfigError);
+    expect(() => validateSettingsPatch({ "transcription.model": "parakeet_typo" })).toThrow(VoiceConfigError);
+    expect(validateSettingsPatch({ "transcription.model": "whisper_large_v3_turbo" })).toContainEqual({
+      key: "transcription.model",
+      value: "whisper_large_v3_turbo",
+    });
+    expect(validateSettingsPatch({ "transcription.model": "custom-0123456789abcdef" })).toEqual([
+      { key: "transcription.model", value: "custom-0123456789abcdef" },
+    ]);
     expect(() => validateSettingsPatch({ "clean_up_what_i_say": "yes" })).toThrow(VoiceConfigError);
     expect(() => validateSettingsPatch({ "vocabulary_boost": "extreme" })).toThrow(VoiceConfigError);
     expect(() => validateSettingsPatch({ "history_retention": "year" })).toThrow(VoiceConfigError);

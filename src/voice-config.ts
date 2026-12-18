@@ -54,6 +54,33 @@ const MAX_TERM_CHARS = 64;
 const MAX_VOCABULARY_ENTRIES = 500;
 const MAX_SOUNDS_LIKE = 16;
 
+export const KNOWN_MODEL_IDS: readonly string[] = [
+  "parakeet_unified_en",
+  "parakeet_v2",
+  "parakeet_v3",
+  "orukeet",
+  "fluid_speech_pro",
+  "whisper_large_v3_turbo",
+  "qwen3_asr06_b",
+  "qwen3_asr_1_7b",
+  "qwencleo_asr_1_7b",
+  "ivrit_whisper_large_v3_turbo",
+  "cohere_transcribe",
+  "cohere_transcribe_2",
+  "cohere_transcribe_2_nano",
+  "underdog_bark_3_pro",
+  "underdog_bark_3_clean",
+  "parakeet_ultra",
+  "nemotron_3_5_asr",
+  "gigaam_v3",
+  "nb_whisper_medium",
+  "kb_whisper_medium",
+  "granite_speech_5",
+];
+
+const KNOWN_MODEL_ID_SET = new Set(KNOWN_MODEL_IDS);
+const CUSTOM_MODEL_ID_PATTERN = /^custom-[0-9a-f]{16}$/;
+
 const DEFAULT_DICTATION_MODE_PROMPT =
   "Rewrite the transcript into clear, natural text while preserving the speaker's intended meaning.";
 
@@ -211,6 +238,12 @@ function validateNonEmptyString(value: unknown, label: string): string {
   const trimmed = value.trim();
   if (!trimmed) throw new VoiceConfigError(label + " must be non-empty");
   return trimmed;
+}
+
+function validateModelId(value: unknown, label: string): string {
+  const id = validateNonEmptyString(value, label);
+  if (KNOWN_MODEL_ID_SET.has(id) || CUSTOM_MODEL_ID_PATTERN.test(id)) return id;
+  throw new VoiceConfigError(label + " is not a known model id: " + id);
 }
 
 function validateTerm(value: unknown, label: string): string {
@@ -405,7 +438,7 @@ function validateLabValue(subKey: string, value: unknown): unknown {
 }
 
 function validateSettingValue(key: string, value: unknown): unknown {
-  if (key === "transcription.model") return validateNonEmptyString(value, "Setting transcription.model");
+  if (key === "transcription.model") return validateModelId(value, "Setting transcription.model");
   if (key === "transcription.language") return validateNonEmptyString(value, "Setting transcription.language");
   if (key === "transcription_device") {
     return validateChoice(value, ["auto", "gpu", "cpu"], "Setting transcription_device");

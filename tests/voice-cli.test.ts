@@ -13,6 +13,7 @@ import {
   VoiceEventLike,
   VoiceHealthLike,
   VoiceStopResultLike,
+  resolveVoicePaths,
   runVoiceCli,
 } from "../src/voice-cli";
 
@@ -73,6 +74,9 @@ interface HarnessOptions {
   home?: string;
   readFile?: (path: string) => string;
   readStdin?: () => Promise<string>;
+  dictationTimeoutMs?: number;
+  waitForSignal?: () => Promise<void>;
+  migrateHex?: (options?: unknown) => Promise<unknown>;
 }
 
 interface Harness {
@@ -90,6 +94,7 @@ interface Harness {
   subscribeCalls: number;
   unsubscribeCalls: number;
   migrateCalls: number;
+  migrateArguments: unknown[];
   typed: string[];
   out: string;
   err: string;
@@ -117,6 +122,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   let subscribeCalls = 0;
   let unsubscribeCalls = 0;
   let migrateCalls = 0;
+  const migrateArguments: unknown[] = [];
   const handlers = new Set<(event: VoiceEventLike) => void>();
 
   const defaultResponse = async (method: string, path: string): Promise<unknown> => {
@@ -189,7 +195,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
 
   const deps: VoiceCliDeps = {
     client,
-    paths: { voiceConfigPath },
+    paths: { voiceConfigPath, transformsDir: join(dir, "dive") },
     config: options.config ?? defaultConfig(),
     typeText: async (text) => {
       typed.push(text);
@@ -211,8 +217,10 @@ function makeHarness(options: HarnessOptions = {}): Harness {
               return options.transcribeCode ?? 0;
             }),
         }),
-    migrateHex: async () => {
+    migrateHex: async (migrateOptions) => {
       migrateCalls += 1;
+      migrateArguments.push(migrateOptions);
+      if (options.migrateHex) return options.migrateHex(migrateOptions);
       return options.migrateResult ?? {};
     },
     ...(options.getContext === null
@@ -222,7 +230,8 @@ function makeHarness(options: HarnessOptions = {}): Harness {
             options.getContext ??
             (async () => ({ application: "kitty", windowTitle: "zsh", source: "dictation" as const })),
         }),
-    waitForSignal: async () => {},
+    waitForSignal: options.waitForSignal ?? (async () => {}),
+    ...(options.dictationTimeoutMs !== undefined ? { dictationTimeoutMs: options.dictationTimeoutMs } : {}),
     ...(options.which ? { which: options.which } : {}),
     env: options.env ?? { HOME: dir },
     home: options.home ?? dir,
@@ -255,6 +264,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     get migrateCalls() {
       return migrateCalls;
     },
+    migrateArguments,
     typed,
     get out() {
       return out;
@@ -392,6 +402,55 @@ describe("voice dictate", () => {
         const code = await runVoiceCli(["dictate", "start"], h.deps);
         expect(code).toBe(0);
         expect(h.stopCalls).toBe(1);
+      },
+    );
+  });
+
+  test("start fails immediately on an engine error event", async () => {
+    await withHarness(
+      { silenceEvents: [{ type: "error", id: "dict-1", message: "engine exploded" }] },
+      async (h) => {
+        const code = await runVoiceCli(["dictate", "start"], h.deps);
+        expect(code).toBe(1);
+        expect(h.err).toContain("engine exploded");
+        expect(h.stopCalls).toBe(0);
+        expect(h.unsubscribeCalls).toBe(1);
+      },
+    );
+  });
+
+  test("start times out when silence never arrives", async () => {
+    const base = defaultConfig();
+    const config: Config = {
+      ...base,
+      voice: { ...base.voice, autoStopOnSilence: true },
+    };
+    await withHarness({ config, silenceEvents: [], dictationTimeoutMs: 25 }, async (h) => {
+      const code = await runVoiceCli(["dictate", "start"], h.deps);
+      expect(code).toBe(1);
+      expect(h.err).toContain("timed out");
+      expect(h.stopCalls).toBe(0);
+      expect(h.unsubscribeCalls).toBe(1);
+    });
+  });
+
+  test("start with autoStop disabled still fails on an engine error event", async () => {
+    const base = defaultConfig();
+    const config: Config = {
+      ...base,
+      voice: { ...base.voice, autoStopOnSilence: false },
+    };
+    await withHarness(
+      {
+        config,
+        silenceEvents: [{ type: "error", id: "dict-1", message: "auto off failed" }],
+      },
+      async (h) => {
+        const code = await runVoiceCli(["dictate", "start"], h.deps);
+        expect(code).toBe(1);
+        expect(h.err).toContain("auto off failed");
+        expect(h.stopCalls).toBe(0);
+        expect(h.unsubscribeCalls).toBe(1);
       },
     );
   });
@@ -703,6 +762,23 @@ describe("voice model management", () => {
     );
   });
 
+  test("model switch/install do not select a model when prepare ends without ok", async () => {
+    await withHarness(
+      {
+        voiceConfigRaw: { version: 1, transcription: { model: "keep", language: "en" } },
+        prepare: async () => {
+          // clean EOF with no terminal ok event
+        },
+      },
+      async (h) => {
+        const code = await runVoiceCli(["model", "switch", "whisper_large_v3_turbo"], h.deps);
+        expect(code).toBe(1);
+        expect(h.err).toContain("ok event");
+        expect((h.rawConfig().transcription as Record<string, unknown>).model).toBe("keep");
+      },
+    );
+  });
+
   test("model remove refuses the selected model and deletes others", async () => {
     await withHarness(
       { voiceConfigRaw: { version: 1, transcription: { model: "parakeet_unified_en", language: "en" } } },
@@ -841,8 +917,9 @@ describe("voice vocabulary", () => {
 
 describe("voice history", () => {
   test("searches with limit and prints entries or JSON", async () => {
+    const timestamp = 1700000000000;
     const history = {
-      entries: [{ id: 1, kind: "dictation", final_text: "hello there", created_at: 123 }],
+      entries: [{ id: 1, kind: "dictation", final_text: "hello there", timestamp_ms: timestamp }],
     };
     await withHarness({ history }, async (h) => {
       const code = await runVoiceCli(["history", "search", "hello", "world", "--limit", "5", "--json"], h.deps);
@@ -858,6 +935,7 @@ describe("voice history", () => {
       const code = await runVoiceCli(["history"], h.deps);
       expect(code).toBe(0);
       expect(h.requests[0].path).toBe("/history");
+      expect(h.out).toContain(new Date(timestamp).toISOString());
       expect(h.out).toContain("hello there");
       expect(h.out).toContain("dictation");
     });
@@ -961,6 +1039,10 @@ describe("voice settings", () => {
       expect(code).toBe(1);
       expect(h.err).toContain("transcription_device");
       expect(JSON.stringify(h.rawConfig())).toBe(before);
+      code = await runVoiceCli(["settings", "set", "transcription.model", "parakeet_typo"], h.deps);
+      expect(code).toBe(1);
+      expect(h.err).toContain("known model id");
+      expect(JSON.stringify(h.rawConfig())).toBe(before);
     });
   });
 
@@ -970,7 +1052,7 @@ describe("voice settings", () => {
       writeFileSync(
         patchPath,
         JSON.stringify({
-          transcription: { model: "whisper_large" },
+          transcription: { model: "whisper_large_v3_turbo" },
           labs: { filler_words: true },
           audio: { microphone: "USB" },
         }),
@@ -979,7 +1061,7 @@ describe("voice settings", () => {
       expect(code).toBe(0);
       expect(h.out).toContain("applied 3");
       const saved = h.rawConfig();
-      expect((saved.transcription as Record<string, unknown>).model).toBe("whisper_large");
+      expect((saved.transcription as Record<string, unknown>).model).toBe("whisper_large_v3_turbo");
       expect((saved.labs as Record<string, unknown>).filler_words).toBe(true);
       expect((saved.audio as Record<string, unknown>).microphone).toBe("USB");
     });
@@ -1027,7 +1109,8 @@ describe("voice commands", () => {
       await withHarness({}, async (h) => {
         const code = await runVoiceCli(["commands", sub], h.deps);
         expect(code).toBe(0);
-        expect(h.requests).toEqual([{ method: "POST", path: "/commands/" + sub, body: {} }]);
+        const expectedBody = sub === "init" ? { paths: [join(h.dir, "dive")] } : {};
+        expect(h.requests).toEqual([{ method: "POST", path: "/commands/" + sub, body: expectedBody }]);
         expect(h.out).toContain("commands " + sub);
         expect(h.out).toContain("ok");
       });
@@ -1066,6 +1149,15 @@ describe("voice migrate-hex", () => {
       const code = await runVoiceCli(["migrate-hex"], h.deps);
       expect(code).toBe(0);
       expect(h.migrateCalls).toBe(1);
+      expect(h.migrateArguments).toHaveLength(1);
+      const migrateOptions = h.migrateArguments[0] as {
+        paths?: { transformsDir?: string };
+        env?: unknown;
+        stdout?: unknown;
+      };
+      expect(migrateOptions.paths?.transformsDir).toBe(join(h.dir, "dive"));
+      expect(migrateOptions.env).toBeDefined();
+      expect(typeof migrateOptions.stdout).toBe("function");
       expect(h.out).toContain("models");
       expect(h.out).toContain("copied=1");
       expect(h.out).toContain("reused=2");
@@ -1146,5 +1238,29 @@ describe("voice CLI usage and errors", () => {
         expect(h.err).toContain("voice service unreachable");
       },
     );
+  });
+});
+
+describe("voice paths", () => {
+  test("resolveVoicePaths honors base directory overrides consistently", () => {
+    const paths = resolveVoicePaths(
+      {
+        HOME: "/home/u",
+        XDG_CONFIG_HOME: "/cfg",
+        XDG_RUNTIME_DIR: "/run",
+        XDG_DATA_HOME: "/data",
+        OMARCHY_DIVE_VOICE_CONFIG: "/custom/voice.json",
+        OMARCHY_DIVE_VOICE_DISCOVERY: "/custom/voice-discovery.json",
+      },
+      { configDir: "/base/cfg", runtimeDir: "/base/run" },
+    );
+    expect(paths.configDir).toBe("/base/cfg");
+    expect(paths.configPath).toBe(join("/base/cfg", "dive.json"));
+    expect(paths.voiceConfigPath).toBe("/custom/voice.json");
+    expect(paths.runtimeDir).toBe("/base/run");
+    expect(paths.statePath).toBe(join("/base/run", "state.json"));
+    expect(paths.controlSocket).toBe(join("/base/run", "control.sock"));
+    expect(paths.voiceDiscovery).toBe("/custom/voice-discovery.json");
+    expect(paths.transformsDir).toBe(join("/base/cfg", "dive"));
   });
 });
