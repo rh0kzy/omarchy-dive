@@ -39,7 +39,7 @@ Suggestions (https://github.com/omacom/omarchy/discussions/categories/suggestion
 
 ## Pre-post checklist (all require Aymen's approval)
 
-- [ ] Rename GitHub repo `rh0kzy/OpenDive` → `rh0kzy/omarchy-dive`; update local remotes; make public (MIT).
+- [x] Rename GitHub repo `rh0kzy/OpenDive` → `rh0kzy/omarchy-dive` (2026-12-18), local remote updated; **still private** — make public only when approved.
 - [ ] Tag/release v0.2.0; attach demo GIF/screenshot of HUD + a safe provider switch test.
 - [ ] Package for Arch/Omarchy (AUR `omarchy-dive` or omarchy-pkgs recipe; depends `bun`, `ydotool`, `wl-clipboard`, `grim`; optional `pulseaudio-utils`/`pipewire-pulse` tools for `parec`).
 - [ ] Verify `bash scripts/install.sh` live on Omarchy 4.6 (plugin enabled, HUD renders with state fixtures/live listen, Stop/Allow/Deny click through, doctor green).
