@@ -21,9 +21,7 @@ Item {
   readonly property int pillHeight: 38
   readonly property int contentHeight: 118
   readonly property int maxTextWidth: 620
-  readonly property string themeColorsPath: (Quickshell.env("HOME") || "") + "/.local/state/omarchy/current/theme/colors.toml"
   readonly property string markPath: "M46 54h160v8h-160zM46 62h184v8h-184zM46 70h200v8h-200zM46 78h208v8h-208zM46 86h32v8h-32zM190 86h64v8h-64zM46 94h32v8h-32zM206 94h48v8h-48zM46 102h32v8h-32zM222 102h32v8h-32zM46 110h32v8h-32zM222 110h32v8h-32zM46 118h32v8h-32zM222 118h32v8h-32zM46 126h32v8h-32zM222 126h32v8h-32zM46 134h32v8h-32zM222 134h32v8h-32zM46 142h32v8h-32zM222 142h32v8h-32zM46 150h32v8h-32zM222 150h32v8h-32zM46 158h32v8h-32zM222 158h32v8h-32zM46 166h32v8h-32zM222 166h32v8h-32zM46 174h32v8h-32zM222 174h32v8h-32zM46 182h32v8h-32zM222 182h32v8h-32zM46 190h32v8h-32zM206 190h48v8h-48zM46 198h32v8h-32zM190 198h64v8h-64zM46 206h208v8h-208zM46 214h200v8h-200zM46 222h184v8h-184zM46 230h160v8h-160z"
-  property color themeGreen: "#9ECE6A"
 
   property string phase: "idle"
   property string transcript: ""
@@ -58,21 +56,6 @@ Item {
     var text = String(value || "").replace(/\s+/g, " ").trim()
     if (text.length > 32) return text.slice(0, 31) + "\u2026"
     return text
-  }
-
-  function parseThemeColor(raw, key) {
-    var lines = String(raw || "").split("\n")
-    var re = new RegExp("^\\s*" + key + "\\s*=\\s*\"?(#[0-9a-fA-F]{6})")
-    for (var i = 0; i < lines.length; i++) {
-      var match = re.exec(lines[i])
-      if (match) return match[1]
-    }
-    return ""
-  }
-
-  function applyThemeColors(raw) {
-    var green = root.parseThemeColor(raw, "green")
-    root.themeGreen = green !== "" ? green : "#9ECE6A"
   }
 
   function computeStatus() {
@@ -231,16 +214,6 @@ Item {
     onLoadFailed: root.close()
   }
 
-  FileView {
-    id: themeColorsFile
-    path: root.themeColorsPath
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.applyThemeColors(text())
-    onLoadFailed: root.themeGreen = "#9ECE6A"
-  }
-
   Timer {
     id: hideTimer
     interval: 6500
@@ -342,7 +315,7 @@ Item {
             anchors.fill: parent
 
             ShapePath {
-              fillColor: root.themeGreen
+              fillColor: Commons.Color.accent
               strokeColor: "transparent"
 
               PathSvg {

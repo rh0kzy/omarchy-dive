@@ -53,8 +53,8 @@
 - **Voice-first by design:** one hotkey starts Hex dictation; 1.4 s of silence after you finish speaking automatically transcribes and launches the task. No paste, no extra click.
 - **Sees your desktop, acts on it:** each step sends a `grim` screenshot to a vision model and executes its tool calls with Hyprland + `ydotool` + `wl-clipboard`.
 - **Bring the AI you already use:** OpenCode Go works out of the box; OpenAI, Anthropic (native Messages API), Google, OpenRouter, DeepSeek, Fireworks, MiniMax, Synthetic, Z.ai, Mistral, xAI, Groq, Ollama and any OpenAI-compatible server are one `provider use` away — reusing keys already in env vars, the Omarchy Voice keyring, Omarchy agent files, or OpenCode auth.
-- **Native Omarchy shell plugin HUD:** the green pixel-block D, status pill, Stop button and click-through annotations render inside `omarchy-shell` with live Omarchy theme colors and translations. No second Quickshell process.
-- **Theme-following icon:** registered as an Omarchy icon template (`{{ green }}`), redrawn by `omarchy-theme-set-icons` on every theme switch.
+- **Native Omarchy shell plugin HUD:** the theme-colored (accent/purple) pixel-block D, status pill, Stop button and click-through annotations render inside `omarchy-shell` with live Omarchy theme colors and translations. No second Quickshell process.
+- **Theme-following icon:** registered as an Omarchy icon template (accent gradient `{{ icon_main }}` → `{{ icon_main_end }}`, same as the Papercraft icon set), redrawn by `omarchy-theme-set-icons` on every theme switch.
 - **Full access default:** no Allow/Deny confirmation gate; give a prompt and the agent completes every step autonomously. Stop always cancels. An opt-in safety gate is still available in config.
 - **MCP server built in:** `omarchy-dive mcp` exposes screenshot + mouse/keyboard tools to OpenCode or any MCP client.
 - **Zero runtime npm dependencies:** Bun + TypeScript, hand-rolled HTTP, JSON-RPC and config validation.
@@ -67,7 +67,7 @@
 | **Screen** | `grim` capture of the focused monitor (or pinned `capture.monitor`), optional `capture.mode: "window"` focused-window capture, screenshot pixel → Hyprland logical coordinate mapping for fractional scaling. |
 | **Tools** | `click`, `move_mouse`, `type_text`, `press_key`, `scroll`, `drag`, `open_app`, `annotate` (circle / arrow / text), `clear_annotations`, `wait`, `finish` (plus `request_approval` only when the safety gate is opted in). Up to 30 steps per task. |
 | **Input reliability** | Clipboard paste (`wl-copy` + Ctrl+V / Ctrl+Shift+V) for `type_text` so `@` and symbols work regardless of keyboard layout; original clipboard restored. |
-| **HUD** | Omarchy shell `panel` plugin (`keepLoaded: true`): transparent theme-green pixel D, status pill (Listening / Thinking / tool labels / errors / final messages), Stop button, click-through annotation layer; lock-screen probe cancels active tasks. |
+| **HUD** | Omarchy shell `panel` plugin (`keepLoaded: true`): transparent theme-accent (purple in Ethereal) pixel D, status pill (Listening / Thinking / tool labels / errors / final messages), Stop button, click-through annotation layer; lock-screen probe cancels active tasks. |
 | **Providers** | 15 presets; OpenAI-compatible + native Anthropic Messages adapters; credential discovery from config env, standard env vars, Omarchy Voice keyring, `~/.config/omarchy/agents/*.json`, and `opencode auth export`; `provider list/use/test` CLI; live config reload in the daemon. |
 | **MCP** | `omarchy-dive mcp` stdio JSON-RPC server: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `scroll`, `drag`, `open_app`, `wait`. |
 | **Safety/control** | Full access by default; emergency Stop via Super+Alt+X, `omarchy-dive stop`, HUD Stop button; optional opt-in Allow/Deny gate; no shell tool; credentials never logged. |
@@ -82,10 +82,10 @@
 Omarchy Dive does not try to be a generic Linux tool. It requires Omarchy 4.6+ and integrates with its actual systems:
 
 - **Omarchy shell plugin system:** ships a root `manifest.json` (`schemaVersion: 1`, id `rh0kzy.dive`, kind `panel`, `keepLoaded: true`) and `plugin/Dive.qml` using Quickshell `OverlayWindow`, `Commons.Color`/`Style`, `Commons.Translations` (`plugin/i18n/en.json`) and `ShellIpc` target `dive`.
-- **Omarchy icon theming:** installs `omarchy-dive.svg.tpl` (`fill="{{ green }}"`, transparent background) into `~/.config/omarchy/icons/{papercraft,arcade,original}/`; `omarchy-theme-set-icons` draws the dock/app icon in the current theme's green and keeps it in sync on theme changes.
+- **Omarchy icon theming:** installs `omarchy-dive.svg.tpl` (transparent background, `{{ icon_main }}` → `{{ icon_main_end }}` accent gradient) into `~/.config/omarchy/icons/{papercraft,arcade,original}/`; `omarchy-theme-set-icons` draws the dock/app icon with the same purple/accent gradient as the Papercraft icons and keeps it in sync on theme changes.
 - **Omarchy voice/model ecosystem:** reads the Omarchy Voice keyring (`secret-tool lookup service omarchy-voice provider <name>`), Omarchy agent files, and OpenCode accounts; validates `omarchy default dictation` (Hex), `omarchy-shell` IPC, Omarchy ≥ 4.6, and plugin state in `doctor`.
 - **Omarchy desktop conventions:** `omarchy plugin validate/enable`, `omarchy restart shell`, `omarchy-dock pin`, Hyprland `o.bind(...)` Lua bindings, `grim`, `ydotool`, `wl-clipboard`, systemd user service with `graphical-session.target`.
-- **Omarchy theme-aware HUD:** the pixel D color is parsed live from `~/.local/state/omarchy/current/theme/colors.toml` (`green`), with `#9ECE6A` fallback if theme colors are unavailable.
+- **Omarchy theme-aware HUD:** the pixel D uses `Commons.Color.accent` live from the theme palette (purple `#7d82d9` in Ethereal) and updates when the theme changes — matching the shell icons.
 
 **Logos:** the Omarchy wordmark and icon in [`docs/assets/`](docs/assets/) come from `/usr/share/omarchy/` and identify the target OS; the Omarchy Dive pixel-block D lives in [`plugin/assets/omarchy-dive.svg`](plugin/assets/omarchy-dive.svg). Omarchy name and marks belong to the Omarchy project; this is an independent third-party plugin, not yet endorsed upstream.
 
@@ -322,10 +322,10 @@ omarchy-shell -q dive refresh    # reload HUD state from disk
 ```text
 manifest.json                 Omarchy shell plugin manifest (id rh0kzy.dive, panel, keepLoaded)
 plugin/
-  Dive.qml                    HUD panel: OverlayWindow, theme-green Shape mark, pill, Stop, annotations
+  Dive.qml                    HUD panel: OverlayWindow, theme-accent Shape mark, pill, Stop, annotations
   i18n/en.json                HUD strings (Commons.Translations)
-  assets/omarchy-dive.svg     transparent fallback mark (#9ECE6A)
-  assets/omarchy-dive.svg.tpl Omarchy icon template ({{ green }})
+  assets/omarchy-dive.svg     transparent fallback mark (#7d82d9 → #a499cc gradient)
+  assets/omarchy-dive.svg.tpl Omarchy icon template ({{ icon_main }} → {{ icon_main_end }})
 src/
   cli.ts                      omarchy-dive CLI router
   config.ts                   config schema/defaults, provider presets, paths
@@ -360,7 +360,7 @@ tests/                        117 offline tests (config, provider, adapters, age
 </p>
 
 - **Omarchy logo assets** (`docs/assets/omarchy-logo-light.svg`, `omarchy-logo-dark.svg`, `omarchy-icon.png`) come from `/usr/share/omarchy/` and are included to identify the target OS. Omarchy and its marks belong to the Omarchy project; Omarchy Dive is an independent third-party plugin, not officially endorsed (yet).
-- **Omarchy Dive mark** (`plugin/assets/omarchy-dive.svg`, `docs/assets/omarchy-dive.svg`) is a transparent pixel-block D derived from the shared 30×30 pixel grid aesthetic; the theme template uses Omarchy’s `{{ green }}` icon token.
+- **Omarchy Dive mark** (`plugin/assets/omarchy-dive.svg`, `docs/assets/omarchy-dive.svg`) is a transparent pixel-block D derived from the shared 30×30 pixel grid aesthetic; the theme template uses Omarchy’s `{{ icon_main }}` → `{{ icon_main_end }}` accent gradient (the same tokens the Papercraft icons draw from).
 - Built on [Quickshell](https://quickshell.org/), [Hyprland](https://hyprland.org/), [Hex](https://hex.run/), [Omarchy](https://omarchy.org/), Bun, and the Omarchy Voice/agent conventions. OpenDive was the project’s former name.
 - **License:** [MIT](LICENSE).
 
