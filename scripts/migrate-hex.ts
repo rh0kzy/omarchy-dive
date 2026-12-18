@@ -81,6 +81,7 @@ const TRANSCRIPTION_DEVICES = new Set(["auto", "gpu", "cpu"]);
 const DICTATION_STYLES = new Set(["polished", "casual", "notes", "verbatim"]);
 const SUPPORTED_LABS_KEYS = new Set([
   "spoken_formatting",
+  "spoken_symbols",
   "filler_words",
   "tech_words",
   "italian_cleanup",
@@ -101,6 +102,7 @@ const SUPPORTED_LABS_KEYS = new Set([
 ]);
 const LABS_BOOLEAN_KEYS = new Set([
   "spoken_formatting",
+  "spoken_symbols",
   "filler_words",
   "tech_words",
   "italian_cleanup",

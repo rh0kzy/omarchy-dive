@@ -86,6 +86,7 @@ const DEFAULT_DICTATION_MODE_PROMPT =
 
 const LABS_SPECS: Record<string, LabSpec> = {
   spoken_formatting: { kind: "boolean" },
+  spoken_symbols: { kind: "boolean" },
   filler_words: { kind: "boolean" },
   tech_words: { kind: "boolean" },
   italian_cleanup: { kind: "boolean" },
@@ -107,6 +108,7 @@ const LABS_SPECS: Record<string, LabSpec> = {
 
 export const DEFAULT_LABS: Record<string, unknown> = {
   spoken_formatting: false,
+  spoken_symbols: false,
   filler_words: false,
   tech_words: false,
   italian_cleanup: false,
