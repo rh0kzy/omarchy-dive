@@ -91,6 +91,16 @@ describe("config", () => {
       expect(cfg.apiBaseUrl).toBe("https://api.openai.com/v1");
       expect(cfg.apiKeyEnv).toBe("OPENAI_API_KEY");
     });
+    withConfigFile(JSON.stringify({ provider: "anthropic", model: "claude-test" }), (path) => {
+      const cfg = loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path });
+      expect(cfg.apiBaseUrl).toBe("https://api.anthropic.com/v1");
+      expect(cfg.apiKeyEnv).toBe("ANTHROPIC_API_KEY");
+    });
+    withConfigFile(JSON.stringify({ provider: "google" }), (path) => {
+      const cfg = loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path });
+      expect(cfg.apiBaseUrl).toBe("https://generativelanguage.googleapis.com/v1beta/openai");
+      expect(cfg.apiKeyEnv).toBe("GEMINI_API_KEY");
+    });
   });
 
   test("rejects malformed config", () => {

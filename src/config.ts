@@ -4,7 +4,22 @@ import { join } from "node:path";
 import { DEFAULT_RISKY_KEYWORDS } from "./safety";
 
 export type ReasoningEffort = "low" | "high" | "max";
-export type ProviderName = "opencode" | "openai-compatible" | "ollama";
+export type ProviderName =
+  | "opencode"
+  | "openai"
+  | "anthropic"
+  | "google"
+  | "openrouter"
+  | "deepseek"
+  | "fireworks"
+  | "minimax"
+  | "synthetic"
+  | "zai"
+  | "mistral"
+  | "xai"
+  | "groq"
+  | "ollama"
+  | "openai-compatible";
 
 export interface CaptureConfig {
   format: "jpeg";
@@ -61,13 +76,61 @@ export const PROVIDER_DEFAULTS: Record<ProviderName, { apiBaseUrl: string; apiKe
     apiBaseUrl: "https://opencode.ai/inference/go/openai/v1",
     apiKeyEnv: "OPENCODE_API_KEY",
   },
-  "openai-compatible": {
+  openai: {
     apiBaseUrl: "https://api.openai.com/v1",
     apiKeyEnv: "OPENAI_API_KEY",
+  },
+  anthropic: {
+    apiBaseUrl: "https://api.anthropic.com/v1",
+    apiKeyEnv: "ANTHROPIC_API_KEY",
+  },
+  google: {
+    apiBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    apiKeyEnv: "GEMINI_API_KEY",
+  },
+  openrouter: {
+    apiBaseUrl: "https://openrouter.ai/api/v1",
+    apiKeyEnv: "OPENROUTER_API_KEY",
+  },
+  deepseek: {
+    apiBaseUrl: "https://api.deepseek.com/v1",
+    apiKeyEnv: "DEEPSEEK_API_KEY",
+  },
+  fireworks: {
+    apiBaseUrl: "https://api.fireworks.ai/inference/v1",
+    apiKeyEnv: "FIREWORKS_API_KEY",
+  },
+  minimax: {
+    apiBaseUrl: "https://api.minimax.io/v1",
+    apiKeyEnv: "MINIMAX_API_KEY",
+  },
+  synthetic: {
+    apiBaseUrl: "https://api.synthetic.new/openai/v1",
+    apiKeyEnv: "SYNTHETIC_API_KEY",
+  },
+  zai: {
+    apiBaseUrl: "https://api.z.ai/api/paas/v4",
+    apiKeyEnv: "ZAI_API_KEY",
+  },
+  mistral: {
+    apiBaseUrl: "https://api.mistral.ai/v1",
+    apiKeyEnv: "MISTRAL_API_KEY",
+  },
+  xai: {
+    apiBaseUrl: "https://api.x.ai/v1",
+    apiKeyEnv: "XAI_API_KEY",
+  },
+  groq: {
+    apiBaseUrl: "https://api.groq.com/openai/v1",
+    apiKeyEnv: "GROQ_API_KEY",
   },
   ollama: {
     apiBaseUrl: "http://127.0.0.1:11434/v1",
     apiKeyEnv: "",
+  },
+  "openai-compatible": {
+    apiBaseUrl: "https://api.openai.com/v1",
+    apiKeyEnv: "OPENAI_API_KEY",
   },
 };
 
@@ -123,12 +186,15 @@ function applyConfigFile(base: Config, raw: unknown): Config {
   };
 
   if (raw.provider !== undefined) {
-    if (raw.provider !== "opencode" && raw.provider !== "openai-compatible" && raw.provider !== "ollama") {
-      fail("config.provider must be opencode, openai-compatible or ollama");
+    if (
+      typeof raw.provider !== "string" ||
+      !Object.prototype.hasOwnProperty.call(PROVIDER_DEFAULTS, raw.provider)
+    ) {
+      fail("config.provider must be one of: " + Object.keys(PROVIDER_DEFAULTS).join(", "));
     }
-    next.provider = raw.provider;
-    if (raw.apiBaseUrl === undefined) next.apiBaseUrl = PROVIDER_DEFAULTS[raw.provider].apiBaseUrl;
-    if (raw.apiKeyEnv === undefined) next.apiKeyEnv = PROVIDER_DEFAULTS[raw.provider].apiKeyEnv;
+    next.provider = raw.provider as ProviderName;
+    if (raw.apiBaseUrl === undefined) next.apiBaseUrl = PROVIDER_DEFAULTS[next.provider].apiBaseUrl;
+    if (raw.apiKeyEnv === undefined) next.apiKeyEnv = PROVIDER_DEFAULTS[next.provider].apiKeyEnv;
   }
   if (raw.model !== undefined) {
     if (typeof raw.model !== "string" || !raw.model.trim()) fail("config.model must be a non-empty string");
