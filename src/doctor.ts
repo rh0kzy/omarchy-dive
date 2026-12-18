@@ -57,6 +57,46 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
     typeof Bun !== "undefined" ? "Bun " + Bun.version : "Bun runtime not detected",
   );
 
+  const omarchy = await run("omarchy", ["version"], { timeoutMs: 5000 });
+  let omarchyOk = false;
+  let omarchyDetail = "";
+  if (omarchy.code === 0 && !omarchy.timedOut && omarchy.stdout.trim()) {
+    const version = omarchy.stdout.trim().split(/\s+/)[0] ?? "";
+    const match = /^(\d+)\.(\d+)/.exec(version);
+    if (match) {
+      const major = Number(match[1]);
+      const minor = Number(match[2]);
+      omarchyOk = major > 4 || (major === 4 && minor >= 6);
+      omarchyDetail = "Omarchy " + version + (omarchyOk ? "" : " (needs Omarchy 4.6+ with shell plugin support)");
+    } else {
+      omarchyDetail = "Could not parse omarchy version: " + omarchy.stdout.trim();
+    }
+  } else {
+    omarchyDetail =
+      "omarchy CLI not available (Omarchy is required): " + (omarchy.stderr.trim() || omarchy.error || "command failed");
+  }
+  add("omarchy", omarchyOk, omarchyDetail);
+
+  const shellPing = await run("omarchy-shell", ["shell", "ping"], { timeoutMs: 5000 });
+  const shellOk = shellPing.code === 0 && !shellPing.timedOut;
+  add(
+    "omarchy-shell",
+    shellOk,
+    shellOk ? "shell IPC ok" : "omarchy-shell ping failed: " + (shellPing.stderr.trim() || shellPing.error || "timeout"),
+    false,
+  );
+
+  const dict = await run("omarchy", ["default", "dictation"], { timeoutMs: 5000 });
+  const dictBackend = dict.code === 0 ? dict.stdout.trim() : "";
+  add(
+    "dictation",
+    dictBackend === "hex",
+    dictBackend === "hex"
+      ? "backend=hex"
+      : "backend=" + (dictBackend || "unknown") + " (Omarchy Dive records transcripts with Hex; set: omarchy default dictation hex)",
+    false,
+  );
+
   const hexStatus = await run("hex", ["status", "--json"], { timeoutMs: 5000 });
   let hexOk = hexStatus.code === 0 && !hexStatus.timedOut;
   let hexDetail = hexOk
