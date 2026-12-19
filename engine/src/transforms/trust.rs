@@ -251,6 +251,14 @@ run("git", ["status"])
     }
 
     #[test]
+    fn bundled_template_requests_no_capabilities() {
+        let permissions = scan(&sources(include_str!("dive.config.ts")), false);
+        assert!(!permissions.fetch);
+        assert!(!permissions.exec);
+        assert!(!permissions.capabilities().any());
+    }
+
+    #[test]
     fn any_change_to_any_file_changes_the_hash() {
         let one = scan(&sources("fetch(\"https://a.example\")"), false);
         let two = scan(&sources("fetch(\"https://a.example\") "), false);

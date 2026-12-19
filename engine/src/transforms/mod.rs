@@ -2166,6 +2166,14 @@ export default defineDiveConfig({
                 .any(|transformation| transformation.id == "echo")
         );
         assert!(checked.trusted);
+
+        let fresh_root = unique_temp_dir("dive-fresh-template");
+        let fresh = TransformationClient::with_workspace(fresh_root.join("dive"));
+        fresh.init().unwrap();
+        let fresh_checked = fresh.check().unwrap();
+        assert!(fresh_checked.loaded);
+        assert!(fresh_checked.trusted);
+        assert!(fresh_checked.pending_permissions.is_empty());
         wait_until(|| {
             client
                 .status()
