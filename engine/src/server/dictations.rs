@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::io::Cursor;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,9 @@ const MAX_PUSH_AUDIO_BYTES: usize = 256 * 1024;
 const AUDIO_TIMEOUT: Duration = Duration::from_secs(5);
 const SAMPLE_RATE: usize = 16_000;
 const MAX_DICTATION_SAMPLES: usize = 30 * 60 * SAMPLE_RATE;
+/// Per-dictation level/partials/audio backlog; a slow SSE client drops
+/// newest observations rather than growing memory for the whole dictation.
+const OBSERVATION_QUEUE: usize = 8;
 
 /// Creates live transcription sessions for pushed dictations that ask for
 /// partials. Production wires the shared engine; tests substitute a fake.
@@ -45,7 +48,7 @@ pub type DictationSessionFactory =
 
 struct Observations<T> {
     pending: VecDeque<T>,
-    sender: Option<Sender<T>>,
+    sender: Option<SyncSender<T>>,
     taken: bool,
 }
 
@@ -62,8 +65,10 @@ impl<T> Default for Observations<T> {
 impl<T> Observations<T> {
     fn push(&mut self, item: T) {
         if let Some(sender) = &self.sender {
-            let _ = sender.send(item);
-        } else if !self.taken && self.pending.len() < 64 {
+            // Bounded like Hex's observation channels: a stalled reader drops
+            // newer observations and never blocks capture or grows memory.
+            let _ = sender.try_send(item);
+        } else if !self.taken && self.pending.len() < OBSERVATION_QUEUE {
             self.pending.push_back(item);
         }
     }
@@ -74,7 +79,7 @@ impl<T> Observations<T> {
         }
         self.taken = true;
         let pending = self.pending.drain(..).collect();
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::sync_channel(OBSERVATION_QUEUE);
         self.sender = Some(sender);
         Some((pending, receiver))
     }
@@ -288,6 +293,9 @@ impl PushedDictation {
     }
 }
 
+type MonitorSpawner =
+    Arc<dyn Fn(String, Box<dyn FnOnce() + Send>) -> std::io::Result<()> + Send + Sync>;
+
 /// Registry of the single active pushed-audio dictation.
 pub struct Dictations {
     slot: Arc<DictationSlot>,
@@ -295,6 +303,7 @@ pub struct Dictations {
     current: Mutex<Option<Arc<PushedDictation>>>,
     lease: Duration,
     session_factory: Option<DictationSessionFactory>,
+    monitor_spawner: MonitorSpawner,
 }
 
 impl Dictations {
@@ -309,7 +318,19 @@ impl Dictations {
             current: Mutex::new(None),
             lease,
             session_factory,
+            monitor_spawner: Arc::new(|name, work| {
+                std::thread::Builder::new()
+                    .name(name)
+                    .spawn(work)
+                    .map(|_| ())
+            }),
         }
+    }
+
+    #[cfg(test)]
+    fn with_monitor_spawner(mut self, spawner: MonitorSpawner) -> Self {
+        self.monitor_spawner = spawner;
+        self
     }
 
     fn start(
@@ -356,17 +377,28 @@ impl Dictations {
             }),
             changed: Condvar::new(),
         });
+        let monitor = Arc::clone(&dictation);
+        if let Err(error) = (self.monitor_spawner)(
+            format!("voice-dictation-{id}"),
+            Box::new(move || monitor.monitor(shutdown)),
+        ) {
+            tracing::error!(%error, "could not start pushed dictation lease monitor");
+            let _ = dictation.end(PushedEnd::Failed {
+                code: "shutting-down".into(),
+                message: "the dictation lease monitor could not start".into(),
+            });
+            return Err(HttpResponse::json(
+                500,
+                &json!({
+                    "code": "dictation-start-failed",
+                    "message": "could not start the dictation lease monitor",
+                }),
+            ));
+        }
         *self
             .current
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(Arc::clone(&dictation));
-        let monitor = Arc::clone(&dictation);
-        if let Err(error) = std::thread::Builder::new()
-            .name(format!("voice-dictation-{id}"))
-            .spawn(move || monitor.monitor(shutdown))
-        {
-            tracing::error!(%error, "could not start pushed dictation lease monitor");
-        }
         Ok(dictation)
     }
 
@@ -818,5 +850,55 @@ pub(super) fn handle(
             HttpResponse::code(409, "dictation-ended")
         })),
         _ => Some(RequestAction::Respond(HttpResponse::code(404, "not_found"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observations_bound_pending_and_subscribed_queues() {
+        let mut observations: Observations<u8> = Observations::default();
+        for value in 0..100 {
+            observations.push(value);
+        }
+        assert_eq!(observations.pending.len(), OBSERVATION_QUEUE);
+        let (pending, receiver) = observations.take().expect("first take");
+        assert_eq!(pending.len(), OBSERVATION_QUEUE);
+        assert!(
+            observations.take().is_none(),
+            "second subscriber is refused"
+        );
+        for value in 0..100 {
+            observations.push(value);
+        }
+        let received: Vec<u8> = receiver.try_iter().collect();
+        assert_eq!(
+            received.len(),
+            OBSERVATION_QUEUE,
+            "a slow subscriber's queue stays bounded"
+        );
+        observations.close();
+        assert_eq!(receiver.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn monitor_spawn_failure_ends_dictation_and_releases_slot() {
+        let slot = Arc::new(DictationSlot::new());
+        let spawner: MonitorSpawner =
+            Arc::new(|_, _| Err(std::io::Error::other("thread spawn failed")));
+        let dictations = Arc::new(
+            Dictations::new(Arc::clone(&slot), Duration::from_secs(10), None)
+                .with_monitor_spawner(spawner),
+        );
+        let error = match dictations.start("test".into(), false, Arc::new(AtomicBool::new(false))) {
+            Ok(_) => panic!("failed monitor spawn must refuse the start"),
+            Err(error) => error,
+        };
+        assert_eq!(error.status, 500);
+        assert!(String::from_utf8_lossy(&error.body).contains("dictation-start-failed"));
+        assert!(!slot.is_busy(), "failed start must release the shared slot");
+        assert!(dictations.current.lock().unwrap().is_none());
     }
 }

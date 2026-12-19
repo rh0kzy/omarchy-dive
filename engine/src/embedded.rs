@@ -100,6 +100,7 @@ struct SegmentJson<'a> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct TranscriptJson<'a> {
     transcript: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -125,7 +126,11 @@ fn transcript_json(transcript: &Transcript, timestamps: TimestampLevel) -> Trans
     TranscriptJson {
         transcript: &transcript.text,
         timestamp_granularity: timestamps.granularity(),
-        segments: spans(&transcript.segments),
+        segments: if timestamps == TimestampLevel::None {
+            Vec::new()
+        } else {
+            spans(&transcript.segments)
+        },
         words: if timestamps == TimestampLevel::Word {
             spans(&transcript.words)
         } else {
@@ -208,5 +213,62 @@ pub fn run_cli(argv: &[String]) -> ExitCode {
             eprintln!("omarchy-dive-voice transcribe-embedded: {message}");
             code
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcription::TranscriptSegment;
+
+    fn transcript() -> Transcript {
+        Transcript {
+            text: "hello world".into(),
+            segments: vec![TranscriptSegment {
+                start_ms: 0,
+                end_ms: 500,
+                text: "hello world".into(),
+            }],
+            words: vec![
+                TranscriptSegment {
+                    start_ms: 0,
+                    end_ms: 200,
+                    text: "hello".into(),
+                },
+                TranscriptSegment {
+                    start_ms: 250,
+                    end_ms: 500,
+                    text: "world".into(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn embedded_json_uses_camel_case_timestamp_granularity() {
+        let transcript = transcript();
+        let none =
+            serde_json::to_value(transcript_json(&transcript, TimestampLevel::None)).unwrap();
+        assert_eq!(none["transcript"], "hello world");
+        assert!(none.get("timestampGranularity").is_none());
+        assert!(none.get("timestamp_granularity").is_none());
+        assert!(none.get("segments").is_none());
+        assert!(none.get("words").is_none());
+
+        let segment =
+            serde_json::to_value(transcript_json(&transcript, TimestampLevel::Segment)).unwrap();
+        assert_eq!(segment["timestampGranularity"], "segment");
+        assert_eq!(segment["segments"][0]["startMs"], 0);
+        assert_eq!(segment["segments"][0]["endMs"], 500);
+        assert!(segment.get("timestamp_granularity").is_none());
+        assert!(segment.get("words").is_none());
+
+        let word =
+            serde_json::to_value(transcript_json(&transcript, TimestampLevel::Word)).unwrap();
+        assert_eq!(word["timestampGranularity"], "word");
+        assert_eq!(word["words"][1]["text"], "world");
+        assert_eq!(word["words"][1]["startMs"], 250);
+        assert_eq!(word["words"][1]["endMs"], 500);
+        assert!(word.get("timestamp_granularity").is_none());
     }
 }

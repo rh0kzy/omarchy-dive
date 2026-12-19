@@ -461,7 +461,12 @@ fn drain_unread_body(stream: &mut TcpStream, remaining: usize) {
     if remaining == 0 || remaining > 256 * 1024 {
         return;
     }
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(20)));
+    // Non-blocking: if the handler already consumed the body there is nothing
+    // left and this returns at once; if a refused request's body was already
+    // sent, draining it avoids a TCP reset that could discard the response.
+    if stream.set_nonblocking(true).is_err() {
+        return;
+    }
     let mut left = remaining;
     let mut buffer = [0_u8; 8 * 1024];
     while left > 0 {
@@ -469,9 +474,12 @@ fn drain_unread_body(stream: &mut TcpStream, remaining: usize) {
         match stream.read(&mut buffer[..read_len]) {
             Ok(0) => break,
             Ok(read) => left -= read,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
+    let _ = stream.set_nonblocking(false);
 }
 
 fn spawn_streaming(
@@ -520,21 +528,21 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
             tracing::debug!(%error, "could not prepare voice API connection");
             continue;
         }
-        let action = match read_request(&mut stream, &context.shutdown) {
+        let (action, unread) = match read_request(&mut stream, &context.shutdown) {
             Ok(request) => {
                 let unread = request
                     .content_length
                     .map(|length| length.saturating_sub(request.body_prefix.len()))
                     .unwrap_or(0);
-                let action = handle_request(&mut stream, request, &context);
-                if matches!(action, RequestAction::Respond(_)) {
-                    drain_unread_body(&mut stream, unread);
-                }
-                action
+                (handle_request(&mut stream, request, &context), unread)
             }
-            Err(RequestReadError::TooLarge) => RequestAction::Respond(HttpResponse::empty(431)),
-            Err(RequestReadError::Invalid) => RequestAction::Respond(HttpResponse::empty(400)),
-            Err(RequestReadError::Deadline) => RequestAction::Respond(HttpResponse::empty(408)),
+            Err(RequestReadError::TooLarge) => {
+                (RequestAction::Respond(HttpResponse::empty(431)), 0)
+            }
+            Err(RequestReadError::Invalid) => (RequestAction::Respond(HttpResponse::empty(400)), 0),
+            Err(RequestReadError::Deadline) => {
+                (RequestAction::Respond(HttpResponse::empty(408)), 0)
+            }
             Err(RequestReadError::Shutdown) => return,
             Err(RequestReadError::Io(error)) => {
                 tracing::debug!(%error, "voice API client disconnected while sending a request");
@@ -546,6 +554,7 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
                 if let Err(error) = write_response(&mut stream, response) {
                     tracing::debug!(%error, "voice API client disconnected");
                 }
+                drain_unread_body(&mut stream, unread);
             }
             RequestAction::Stream(streaming) => {
                 spawn_streaming(&context, stream, streaming);
@@ -775,7 +784,7 @@ mod tests {
     };
     use crate::dictation::events::DictationState;
     use crate::dictation::processor::{Processed, Source};
-    use crate::history::History;
+    use crate::history::{History, HistoryDraft, HistoryKind};
     use crate::transcription::engine::Partial;
     use crate::transcription::stream::{Engine, EngineSource, Live, Streams};
     use crate::transforms::TransformationClient;
@@ -2777,5 +2786,183 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(30));
         }
+    }
+    #[test]
+    fn prepare_worker_panic_emits_internal_error_and_clears_busy() {
+        let dir = TempDir::new();
+        let panic_backend: models::PrepareBackend =
+            Arc::new(|_, _, _, _, _, _| panic!("prepare exploded"));
+        let server = Server::start_with(
+            dir.paths(),
+            EngineConfig::default(),
+            ServerOptions {
+                publish_discovery: false,
+                prepare_backend: Some(panic_backend),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let port = server.port();
+        let token = server.token().to_owned();
+        let response = request(
+            port,
+            Some(&token),
+            "POST",
+            "/models/parakeet_v2/prepare?language=en",
+        );
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let events: Vec<serde_json::Value> = body(&response)
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect();
+        let error = events
+            .iter()
+            .find(|event| event["type"] == "error")
+            .unwrap_or_else(|| panic!("no error event: {events:?}"));
+        assert_eq!(error["code"], "internal");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("stopped unexpectedly")
+        );
+        let second = request(
+            port,
+            Some(&token),
+            "POST",
+            "/models/parakeet_v2/prepare?language=en",
+        );
+        assert!(second.starts_with("HTTP/1.1 200"), "{second}");
+        assert!(second.contains("\"code\":\"internal\""));
+    }
+
+    #[test]
+    fn prepare_stalled_worker_cancel_and_shutdown_are_bounded() {
+        let dir = TempDir::new();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let stalled_backend: models::PrepareBackend = Arc::new(move |_, _, _, _, _cancel, _| {
+            let _ = entered_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+            Ok(())
+        });
+        let mut server = Server::start_with(
+            dir.paths(),
+            EngineConfig::default(),
+            ServerOptions {
+                publish_discovery: false,
+                prepare_backend: Some(stalled_backend),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let port = server.port();
+        let token = server.token().to_owned();
+
+        let client_token = token.clone();
+        let request_thread = std::thread::spawn(move || {
+            request(
+                port,
+                Some(&client_token),
+                "POST",
+                "/models/parakeet_v2/prepare?language=en",
+            )
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let started = std::time::Instant::now();
+        let cancel = request(port, Some(&token), "POST", "/models/cancel");
+        assert!(cancel.starts_with("HTTP/1.1 200"), "{cancel}");
+        let cancelled = request_thread.join().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancel of a stalled worker took {:?}",
+            started.elapsed()
+        );
+        assert!(cancelled.starts_with("HTTP/1.1 200"), "{cancelled}");
+        assert!(cancelled.contains("\"type\":\"error\""), "{cancelled}");
+        assert!(cancelled.contains("cancelled"), "{cancelled}");
+        let _ = release_tx.send(());
+
+        let client_token = token.clone();
+        let request_thread = std::thread::spawn(move || {
+            request(
+                port,
+                Some(&client_token),
+                "POST",
+                "/models/parakeet_v3/prepare?language=en",
+            )
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let started = std::time::Instant::now();
+        server.shutdown();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "shutdown with stalled prepare took {:?}",
+            started.elapsed()
+        );
+        let response = request_thread.join().unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let _ = release_tx.send(());
+    }
+
+    #[test]
+    fn drain_unread_body_does_not_wait_when_body_was_consumed() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let _client = TcpStream::connect(address).unwrap();
+        let (mut server_side, _) = listener.accept().unwrap();
+        server_side
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let started = std::time::Instant::now();
+        drain_unread_body(&mut server_side, 1024);
+        assert!(
+            started.elapsed() < Duration::from_millis(15),
+            "drain waited {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn history_delete_reports_real_count_above_search_cap() {
+        let dir = TempDir::new();
+        let paths = dir.paths();
+        let history = History::from_paths(&paths, crate::config::HistoryRetention::Forever);
+        for index in 0..205 {
+            history
+                .record(HistoryDraft {
+                    kind: HistoryKind::Dictation,
+                    raw_text: format!("raw {index}"),
+                    final_text: format!("entry {index}"),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let server = Server::start_with(
+            paths,
+            EngineConfig::default(),
+            ServerOptions {
+                publish_discovery: false,
+                history: Some(history),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let port = server.port();
+        let token = server.token().to_owned();
+        let listed = request(port, Some(&token), "GET", "/history");
+        let listed: serde_json::Value = serde_json::from_str(body(&listed)).unwrap();
+        assert_eq!(listed["entries"].as_array().unwrap().len(), 200);
+        let cleared = request(port, Some(&token), "DELETE", "/history");
+        assert!(cleared.starts_with("HTTP/1.1 200"), "{cleared}");
+        let cleared: serde_json::Value = serde_json::from_str(body(&cleared)).unwrap();
+        assert_eq!(cleared["deleted"], 205);
+        let latest = request(port, Some(&token), "GET", "/history/latest");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body(&latest)).unwrap()["entry"],
+            serde_json::Value::Null
+        );
     }
 }

@@ -176,10 +176,13 @@ pub(crate) enum Command {
     Prewarm,
     /// Work that needs the model itself, such as loading or switching it.
     Run(Box<dyn FnOnce(&mut Model) + Send>),
-    /// Drops the model, then loads `selection` in its place, for a GPU with
-    /// no room for both (#1170). Replies once the load commits or fails.
+    /// Drops the model, then loads `selection` on `device` (keeping the
+    /// worker's current device when `None`) in its place, for a GPU with no
+    /// room for both (#1170) or a live config device change. Replies once
+    /// the load commits or fails.
     Reload {
         selection: TranscriptionSelection,
+        device: Option<TranscriptionDevice>,
         reply: SyncSender<std::result::Result<(), String>>,
     },
     Background {
@@ -930,9 +933,31 @@ impl TranscriptionEngine {
         &self,
         selection: TranscriptionSelection,
     ) -> Result<Receiver<std::result::Result<(), String>>> {
+        self.send_reload(selection, None)
+    }
+
+    /// Like [`Self::reload`], also adopting `device` for the replacement
+    /// model so a live config device change takes effect.
+    pub fn reload_with_device(
+        &self,
+        selection: TranscriptionSelection,
+        device: TranscriptionDevice,
+    ) -> Result<Receiver<std::result::Result<(), String>>> {
+        self.send_reload(selection, Some(device))
+    }
+
+    fn send_reload(
+        &self,
+        selection: TranscriptionSelection,
+        device: Option<TranscriptionDevice>,
+    ) -> Result<Receiver<std::result::Result<(), String>>> {
         let (reply, receiver) = mpsc::sync_channel(1);
         self.commands
-            .send(Command::Reload { selection, reply })
+            .send(Command::Reload {
+                selection,
+                device,
+                reply,
+            })
             .map_err(|_| eyre!("transcription engine stopped"))?;
         Ok(receiver)
     }
@@ -1264,9 +1289,20 @@ impl Worker {
                         work(model);
                     }
                 }
-                Command::Reload { selection, reply } => {
+                Command::Reload {
+                    selection,
+                    device,
+                    reply,
+                } => {
+                    if let Some(device) = device {
+                        self.device = device;
+                    }
                     self.chunk_cache = None;
-                    tracing::info!(model = ?selection.model, "replacing the speech model in place");
+                    tracing::info!(
+                        model = ?selection.model,
+                        device = ?self.device,
+                        "replacing the speech model in place"
+                    );
                     // Drop the running model first so its GPU memory is free
                     // before loading the replacement.
                     self.slot = ModelSlot::parked(selection);
@@ -2325,5 +2361,34 @@ mod tests {
         assert!(!engine.holds(&selection));
         assert_eq!(engine.held_selection(), None);
         assert!(!engine.streams());
+    }
+    #[test]
+    fn reload_with_device_sends_the_new_device_on_the_reload_command() {
+        let (engine, commands) = TranscriptionEngine::for_test();
+        let selection = TranscriptionSelection {
+            model: TranscriptionModelId::ParakeetV3,
+            language: "en".into(),
+        };
+        let receiver = engine
+            .reload_with_device(selection.clone(), TranscriptionDevice::Cpu)
+            .unwrap();
+        match commands.recv_timeout(Duration::from_secs(1)).unwrap() {
+            Command::Reload {
+                selection: requested,
+                device,
+                reply,
+            } => {
+                assert_eq!(requested, selection);
+                assert_eq!(device, Some(TranscriptionDevice::Cpu));
+                reply.send(Ok(())).unwrap();
+            }
+            _ => panic!("expected a Reload command"),
+        }
+        assert!(
+            receiver
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap()
+                .is_ok()
+        );
     }
 }

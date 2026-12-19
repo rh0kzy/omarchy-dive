@@ -199,8 +199,10 @@ impl HistoryStore {
         Ok(count)
     }
 
-    /// Delete every entry. A failed save keeps them for a retry.
-    pub fn clear(&mut self) -> io::Result<()> {
+    /// Delete every entry, returning how many were removed. A failed save
+    /// keeps them for a retry.
+    pub fn clear(&mut self) -> io::Result<usize> {
+        let removed = self.entries.len();
         if !self.entries.is_empty() || self.prune_pending {
             let entries = std::mem::take(&mut self.entries);
             if let Err(error) = self.persist() {
@@ -208,7 +210,7 @@ impl HistoryStore {
                 return Err(error);
             }
         }
-        Ok(())
+        Ok(removed)
     }
 
     /// Change retention and immediately prune to the new window. Turning
@@ -399,7 +401,7 @@ impl History {
         store.delete_many(ids)
     }
 
-    pub fn clear(&self) -> io::Result<()> {
+    pub fn clear(&self) -> io::Result<usize> {
         let mut store = self.lock();
         store.sync();
         store.clear()

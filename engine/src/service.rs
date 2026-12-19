@@ -94,7 +94,7 @@ fn build_production(paths: EnginePaths, config: EngineConfig) -> Result<Producti
                 return;
             }
             let selection: TranscriptionSelection = new_config.transcription.clone();
-            match engine_for_config.reload(selection) {
+            match engine_for_config.reload_with_device(selection, new_config.transcription_device) {
                 Ok(result) => {
                     let deadline = Instant::now() + Duration::from_secs(10);
                     loop {

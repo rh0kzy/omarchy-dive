@@ -31,9 +31,8 @@ pub(super) fn handle(request: &HttpRequest, context: &HttpContext) -> Option<Htt
         ));
     }
     if method == "DELETE" && path == "/history" {
-        let deleted = context.history.search("").len();
         return Some(match context.history.clear() {
-            Ok(()) => HttpResponse::json(200, &serde_json::json!({ "deleted": deleted })),
+            Ok(deleted) => HttpResponse::json(200, &serde_json::json!({ "deleted": deleted })),
             Err(error) => HttpResponse::error(500, "history-clear-failed", &error.to_string()),
         });
     }

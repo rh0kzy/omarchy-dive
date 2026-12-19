@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::net::TcpStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,7 +34,9 @@ use super::{RequestAction, Streaming, UPLOAD_DEADLINE};
 
 const MAX_MODEL_BODY_BYTES: usize = super::MAX_REQUEST_BYTES;
 const PREPARE_KEEP_ALIVE: Duration = Duration::from_secs(5);
-const PREPARE_POLL: Duration = Duration::from_millis(100);
+const PREPARE_POLL: Duration = Duration::from_millis(50);
+const PREPARE_CANCEL_GRACE: Duration = Duration::from_millis(250);
+const PREPARE_JOIN_GRACE: Duration = Duration::from_millis(250);
 
 /// One progress stage reported over the SSE prepare stream.
 #[derive(Clone, Debug)]
@@ -263,7 +266,6 @@ struct PrepareShared {
 
 struct PrepareInner {
     queue: VecDeque<PrepareProgress>,
-    finished: Option<Result<(), String>>,
 }
 
 impl PrepareShared {
@@ -271,7 +273,6 @@ impl PrepareShared {
         Self {
             inner: Mutex::new(PrepareInner {
                 queue: VecDeque::new(),
-                finished: None,
             }),
             changed: Condvar::new(),
         }
@@ -292,11 +293,24 @@ impl PrepareShared {
         self.changed.notify_all();
     }
 
-    fn finish(&self, result: Result<(), String>) {
+    fn drain(&self) -> Vec<PrepareProgress> {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        inner.finished = Some(result);
-        self.changed.notify_all();
+        inner.queue.drain(..).collect()
     }
+}
+
+fn write_prepare_progress(
+    stream: &mut TcpStream,
+    shared: &PrepareShared,
+    last_keep_alive: &mut Instant,
+) -> bool {
+    for event in shared.drain() {
+        if write_sse(stream, &progress_event(&event)).is_err() {
+            return false;
+        }
+        *last_keep_alive = Instant::now();
+    }
+    true
 }
 
 fn stream_prepare(
@@ -310,6 +324,7 @@ fn stream_prepare(
         return;
     }
     let shared = Arc::new(PrepareShared::new());
+    let (result_sender, result_receiver) = mpsc::sync_channel(1);
     let worker_shared = shared.clone();
     let worker_cancel = cancel.clone();
     let worker = thread::Builder::new()
@@ -317,7 +332,7 @@ fn stream_prepare(
         .spawn(move || {
             let progress = |event: PrepareProgress| worker_shared.push(event);
             let result = run(&worker_cancel, &progress);
-            worker_shared.finish(result);
+            let _ = result_sender.send(result);
         });
     let Ok(worker) = worker else {
         let _ = write_sse(
@@ -328,73 +343,94 @@ fn stream_prepare(
     };
 
     let mut last_keep_alive = Instant::now();
-    let mut disconnected = false;
+    let mut cancel_deadline: Option<Instant> = None;
+    let mut terminal: Option<(Result<(), String>, Option<&'static str>)> = None;
+    let mut client_connected = true;
     loop {
         if context.shutdown.load(Ordering::Acquire) {
             cancel.store(true, Ordering::Release);
+            break;
         }
-        let mut to_write = Vec::new();
-        let mut terminal = None;
-        {
-            let mut inner = shared
-                .inner
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            while inner.queue.is_empty() && inner.finished.is_none() {
-                if context.shutdown.load(Ordering::Acquire) {
-                    cancel.store(true, Ordering::Release);
-                }
-                let (next, _) = shared
-                    .changed
-                    .wait_timeout(inner, PREPARE_POLL)
-                    .unwrap_or_else(|error| error.into_inner());
-                inner = next;
-                if context.shutdown.load(Ordering::Acquire) {
-                    cancel.store(true, Ordering::Release);
-                    break;
-                }
-            }
-            while let Some(event) = inner.queue.pop_front() {
-                to_write.push(event);
-            }
-            if inner.queue.is_empty() && inner.finished.is_some() {
-                terminal = inner.finished.take();
-            }
+        if !write_prepare_progress(stream, &shared, &mut last_keep_alive) {
+            cancel.store(true, Ordering::Release);
+            client_connected = false;
+            break;
         }
-        for event in to_write {
-            if write_sse(stream, &progress_event(&event)).is_err() {
-                cancel.store(true, Ordering::Release);
-                disconnected = true;
+        match result_receiver.try_recv() {
+            Ok(result) => {
+                let _ = write_prepare_progress(stream, &shared, &mut last_keep_alive);
+                terminal = Some((result, None));
                 break;
             }
-            last_keep_alive = Instant::now();
-        }
-        if disconnected {
-            break;
-        }
-        if let Some(result) = terminal {
-            match result {
-                Ok(()) => {
-                    let _ = write_sse(stream, &json!({ "type": "ok" }));
-                }
-                Err(message) => {
-                    let code = prepare_error_code(&message, cancel.load(Ordering::Acquire));
-                    tracing::error!(code, %message, "model preparation failed");
-                    let _ = write_sse(stream, &error_event(code, &message));
-                }
+            Err(TryRecvError::Disconnected) => {
+                let _ = write_prepare_progress(stream, &shared, &mut last_keep_alive);
+                terminal = Some((
+                    Err("Model preparation stopped unexpectedly.".into()),
+                    Some("internal"),
+                ));
+                break;
             }
-            break;
+            Err(TryRecvError::Empty) => {}
+        }
+        if cancel.load(Ordering::Acquire) {
+            let deadline =
+                *cancel_deadline.get_or_insert_with(|| Instant::now() + PREPARE_CANCEL_GRACE);
+            if Instant::now() >= deadline {
+                terminal = Some((
+                    Err("Model preparation was cancelled.".into()),
+                    Some("cancelled"),
+                ));
+                break;
+            }
         }
         if last_keep_alive.elapsed() >= PREPARE_KEEP_ALIVE {
             if write_keep_alive(stream).is_err() {
                 cancel.store(true, Ordering::Release);
+                client_connected = false;
                 break;
             }
             last_keep_alive = Instant::now();
         }
+        let timeout = cancel_deadline
+            .map(|deadline| {
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(PREPARE_POLL)
+            })
+            .unwrap_or(PREPARE_POLL);
+        let inner = shared
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if inner.queue.is_empty() && timeout > Duration::ZERO {
+            let _ = shared.changed.wait_timeout(inner, timeout);
+        }
     }
-    if worker.join().is_err() {
-        tracing::error!("model prepare worker panicked");
+    if client_connected && let Some((result, forced_code)) = terminal {
+        match result {
+            Ok(()) => {
+                let _ = write_sse(stream, &json!({ "type": "ok" }));
+            }
+            Err(message) => {
+                let code = forced_code.unwrap_or_else(|| {
+                    prepare_error_code(&message, cancel.load(Ordering::Acquire))
+                });
+                tracing::error!(code, %message, "model preparation failed");
+                let _ = write_sse(stream, &error_event(code, &message));
+            }
+        }
+    }
+    let join_deadline = Instant::now() + PREPARE_JOIN_GRACE;
+    while !worker.is_finished() && Instant::now() < join_deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    if worker.is_finished() {
+        if worker.join().is_err() {
+            tracing::error!("model prepare worker panicked");
+        }
+    } else {
+        tracing::warn!("model prepare worker did not stop promptly; detaching");
+        drop(worker);
     }
     drop(guard);
 }
