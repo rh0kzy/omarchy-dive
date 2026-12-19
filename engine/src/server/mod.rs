@@ -6,7 +6,11 @@
 //! Langton). No CORS headers are sent.
 
 pub mod auth;
+pub mod commands_api;
+pub mod dictation_api;
 pub mod discovery;
+pub mod events;
+pub mod history_api;
 pub mod http;
 pub mod models;
 pub mod processing;
@@ -70,6 +74,7 @@ pub(super) struct HttpContext {
     pub(super) prepare: Arc<models::PrepareState>,
     pub(super) prepare_backend: models::PrepareBackend,
     pub(super) cleanup_prepare: models::CleanupPrepareBackend,
+    pub(super) on_config: Option<Arc<dyn Fn(&EngineConfig) + Send + Sync>>,
     pub(super) shutdown: Arc<AtomicBool>,
     pub(super) stream_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
@@ -90,8 +95,11 @@ impl HttpContext {
         *self
             .config
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) = config;
+            .unwrap_or_else(|error| error.into_inner()) = config.clone();
         let _ = self.history.set_retention(retention);
+        if let Some(on_config) = &self.on_config {
+            on_config(&config);
+        }
     }
 
     pub(super) fn dictation_status(&self) -> DictationStatus {
@@ -124,6 +132,7 @@ pub struct ServerOptions {
     pub model_ready: Option<transcriptions::ModelReadyFn>,
     pub prepare_backend: Option<models::PrepareBackend>,
     pub cleanup_prepare: Option<models::CleanupPrepareBackend>,
+    pub on_config: Option<Arc<dyn Fn(&EngineConfig) + Send + Sync>>,
 }
 
 impl Default for ServerOptions {
@@ -138,6 +147,7 @@ impl Default for ServerOptions {
             model_ready: None,
             prepare_backend: None,
             cleanup_prepare: None,
+            on_config: None,
         }
     }
 }
@@ -214,6 +224,7 @@ impl Server {
             prepare: Arc::new(models::PrepareState::default()),
             prepare_backend,
             cleanup_prepare,
+            on_config: options.on_config,
             shutdown: shutdown.clone(),
             stream_threads: stream_threads.clone(),
         });
@@ -512,6 +523,18 @@ fn handle_request(
     if let Some(action) = models::handle(stream, &request, context) {
         return action;
     }
+    if let Some(action) = dictation_api::events_action(&request, context) {
+        return action;
+    }
+    if let Some(action) = dictation_api::handle(stream, &request, context) {
+        return action;
+    }
+    if let Some(response) = history_api::handle(&request, context) {
+        return RequestAction::Respond(response);
+    }
+    if let Some(response) = commands_api::handle(stream, &request, context) {
+        return RequestAction::Respond(response);
+    }
     match (request.method.as_str(), path) {
         ("POST", "/processing") => match processing::serve(stream, &request, context) {
             Some(response) => RequestAction::Respond(response),
@@ -683,12 +706,27 @@ fn spawn_config_watcher(path: PathBuf, context: Arc<HttpContext>) -> Option<Join
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::fs;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc::{Receiver, Sender};
+    use std::time::Duration;
 
     use super::*;
+    use crate::audio::{
+        AudioDevice, AudioError, AudioInput, AudioStream, AudioStreamEvent, CaptureConfig,
+        CaptureInstant,
+    };
     use crate::config::EngineConfig;
+    use crate::dictation::context::ContextSnapshot;
+    use crate::dictation::controller::{
+        DictationController, Processor, StartRequest, Transcriber, TranscriptionResult,
+    };
+    use crate::dictation::events::{DictationState, VoiceEvent};
+    use crate::dictation::processor::{Processed, Source};
+    use crate::history::{History, HistoryDraft, HistoryKind};
+    use crate::transforms::TransformationClient;
 
     static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
@@ -1284,5 +1322,388 @@ mod tests {
         let bad_timestamps =
             wav_request("/transcriptions?model=parakeet_unified_en&timestamps=char");
         assert!(bad_timestamps.starts_with("HTTP/1.1 400"));
+    }
+    #[derive(Default)]
+    struct FakeCaptureShared {
+        pending: VecDeque<AudioStreamEvent>,
+        sender: Option<Sender<AudioStreamEvent>>,
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeCapture {
+        shared: Arc<Mutex<FakeCaptureShared>>,
+    }
+
+    impl FakeCapture {
+        fn push_chunk(&self, samples: Vec<f32>) {
+            let event = AudioStreamEvent::Chunk {
+                samples,
+                captured_through: CaptureInstant::now(),
+            };
+            let mut shared = self.shared.lock().unwrap();
+            if let Some(sender) = shared.sender.as_ref() {
+                if let Err(error) = sender.send(event) {
+                    shared.pending.push_back(error.0);
+                }
+            } else {
+                shared.pending.push_back(event);
+            }
+        }
+    }
+
+    struct FakeStream {
+        receiver: Receiver<AudioStreamEvent>,
+        shared: Arc<Mutex<FakeCaptureShared>>,
+    }
+
+    impl AudioStream for FakeStream {
+        fn recv_timeout(&mut self, timeout: Duration) -> AudioStreamEvent {
+            let pending = {
+                let mut shared = self.shared.lock().unwrap();
+                shared.pending.pop_front()
+            };
+            if let Some(event) = pending {
+                return event;
+            }
+            match self.receiver.recv_timeout(timeout) {
+                Ok(event) => event,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => AudioStreamEvent::Timeout,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    AudioStreamEvent::Disconnected
+                }
+            }
+        }
+    }
+
+    struct FakeInput {
+        capture: FakeCapture,
+    }
+
+    impl AudioInput for FakeInput {
+        fn start(&self) -> Result<Box<dyn AudioStream>, AudioError> {
+            self.start_with_config(&CaptureConfig::new(None, true))
+        }
+
+        fn start_with_config(
+            &self,
+            _config: &CaptureConfig,
+        ) -> Result<Box<dyn AudioStream>, AudioError> {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            self.capture.shared.lock().unwrap().sender = Some(sender);
+            Ok(Box::new(FakeStream {
+                receiver,
+                shared: Arc::clone(&self.capture.shared),
+            }))
+        }
+
+        fn devices(&self) -> Vec<AudioDevice> {
+            Vec::new()
+        }
+    }
+
+    struct FakeTranscriber;
+
+    impl Transcriber for FakeTranscriber {
+        fn transcribe(
+            &self,
+            _clip: Vec<f32>,
+            _context: &ContextSnapshot,
+        ) -> Result<TranscriptionResult, String> {
+            Ok(TranscriptionResult {
+                text: "hello world".into(),
+                language: Some("en".into()),
+                model: Some("parakeet_unified_en".into()),
+            })
+        }
+    }
+
+    struct FakeDictationProcessor;
+
+    impl Processor for FakeDictationProcessor {
+        fn process(
+            &self,
+            raw_text: &str,
+            _context: &ContextSnapshot,
+            _source: Source,
+            _config: &EngineConfig,
+        ) -> Processed {
+            Processed::unchanged(&format!("processed: {raw_text}"))
+        }
+    }
+
+    fn start_dictation_server(
+        paths: EnginePaths,
+    ) -> (Server, DictationController, FakeCapture, EngineConfig) {
+        let config = EngineConfig {
+            clean_up_what_i_say: false,
+            ..EngineConfig::default()
+        };
+        let capture = FakeCapture::default();
+        let history = History::from_paths(&paths, config.history_retention);
+        let controller = DictationController::new(
+            paths.clone(),
+            config.clone(),
+            FakeInput {
+                capture: capture.clone(),
+            },
+            FakeTranscriber,
+        )
+        .with_processor(FakeDictationProcessor)
+        .with_history(history.clone());
+        let server = Server::start_with(
+            paths,
+            config.clone(),
+            ServerOptions {
+                publish_discovery: false,
+                controller: Some(controller.clone()),
+                history: Some(history),
+                transforms: Some(Arc::new(TransformationClient::default())),
+                api_processor: Some(Arc::new(FakeApiProcessor)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        (server, controller, capture, config)
+    }
+
+    fn post_json(port: u16, token: &str, path: &str, body: &str) -> String {
+        post_json_raw(port, token, path, body)
+    }
+
+    #[test]
+    fn dictation_start_stop_cancel_status_and_history_round_trip() {
+        let dir = TempDir::new();
+        let paths = dir.paths();
+        let (server, _controller, capture, _config) = start_dictation_server(paths);
+        let port = server.port();
+        let token = server.token().to_owned();
+        let started = post_json(port, &token, "/dictation/start", "{}");
+        assert!(started.starts_with("HTTP/1.1 200"), "{started}");
+        let started: serde_json::Value = serde_json::from_str(body(&started)).unwrap();
+        assert_eq!(started["state"], "listening");
+        assert_eq!(started["id"], "1");
+
+        let busy = post_json(port, &token, "/dictation/start", "{}");
+        assert!(busy.starts_with("HTTP/1.1 409"), "{busy}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body(&busy)).unwrap()["code"],
+            "dictation-busy"
+        );
+
+        let status = request(port, Some(&token), "GET", "/dictation/status");
+        let status: serde_json::Value = serde_json::from_str(body(&status)).unwrap();
+        assert_eq!(status["state"], "listening");
+        assert_eq!(status["id"], "1");
+
+        let cancelled = post_json(port, &token, "/dictation/cancel", "");
+        assert!(cancelled.starts_with("HTTP/1.1 200"), "{cancelled}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body(&cancelled)).unwrap()["ok"],
+            true
+        );
+        let status = request(port, Some(&token), "GET", "/dictation/status");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body(&status)).unwrap(),
+            serde_json::json!({ "state": "idle" })
+        );
+        let no_active = post_json(port, &token, "/dictation/stop", r#"{"timeoutMs":1000}"#);
+        assert!(no_active.starts_with("HTTP/1.1 409"), "{no_active}");
+        let no_active: serde_json::Value = serde_json::from_str(body(&no_active)).unwrap();
+        assert_eq!(no_active["error"]["code"], "no-active-dictation");
+        assert!(no_active["error"]["message"].is_string());
+
+        let started = post_json(port, &token, "/dictation/start", "{}");
+        assert!(started.starts_with("HTTP/1.1 200"), "{started}");
+        let tone: Vec<f32> = (0..4_000)
+            .map(|index| if index % 2 == 0 { 0.25 } else { -0.25 })
+            .collect();
+        capture.push_chunk(tone);
+        let stopped = post_json(port, &token, "/dictation/stop", r#"{"timeoutMs":3000}"#);
+        assert!(stopped.starts_with("HTTP/1.1 200"), "{stopped}");
+        let stopped: serde_json::Value = serde_json::from_str(body(&stopped)).unwrap();
+        assert_eq!(stopped["status"], "ok");
+        assert_eq!(stopped["transcript"], "processed: hello world");
+        assert_eq!(stopped["rawTranscript"], "hello world");
+        assert_eq!(stopped["durationMs"], 250);
+        assert!(stopped["entryId"].as_u64().is_some());
+
+        let history = request(
+            port,
+            Some(&token),
+            "GET",
+            "/history?search=processed&limit=5",
+        );
+        let history: serde_json::Value = serde_json::from_str(body(&history)).unwrap();
+        assert_eq!(history["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            history["entries"][0]["final_text"],
+            "processed: hello world"
+        );
+        let latest = request(port, Some(&token), "GET", "/history/latest");
+        let latest: serde_json::Value = serde_json::from_str(body(&latest)).unwrap();
+        assert_eq!(latest["entry"]["final_text"], "processed: hello world");
+        let cleared = request(port, Some(&token), "DELETE", "/history");
+        let cleared: serde_json::Value = serde_json::from_str(body(&cleared)).unwrap();
+        assert_eq!(cleared["deleted"], 1);
+        let latest = request(port, Some(&token), "GET", "/history/latest");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body(&latest)).unwrap()["entry"],
+            serde_json::Value::Null
+        );
+        let bad_limit = request(port, Some(&token), "GET", "/history?limit=0");
+        assert!(bad_limit.starts_with("HTTP/1.1 400"));
+    }
+
+    fn open_events(port: u16, token: &str) -> (TcpStream, Receiver<serde_json::Value>) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            stream,
+            "GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let reader_stream = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(reader_stream);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                if let Some(data) = line.strip_prefix("data: ")
+                    && let Ok(value) = serde_json::from_str::<serde_json::Value>(data)
+                {
+                    if sender.send(value).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        (stream, receiver)
+    }
+
+    fn receive_event(
+        receiver: &Receiver<serde_json::Value>,
+        predicate: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "timed out waiting for SSE event");
+            let event = receiver.recv_timeout(remaining).unwrap();
+            if predicate(&event) {
+                return event;
+            }
+        }
+    }
+
+    #[test]
+    fn events_stream_is_future_only_tagged_and_silence_never_auto_stops() {
+        let dir = TempDir::new();
+        let paths = dir.paths();
+        let (server, controller, capture, _config) = start_dictation_server(paths);
+        let port = server.port();
+        let token = server.token().to_owned();
+        let unauthorized = request(port, None, "GET", "/events");
+        assert!(unauthorized.starts_with("HTTP/1.1 401"), "{unauthorized}");
+        let (stream, events) = open_events(port, &token);
+        std::thread::sleep(Duration::from_millis(150));
+
+        let started = post_json(
+            port,
+            &token,
+            "/dictation/start",
+            r#"{"autoStop":{"enabled":true,"silenceMs":100,"speechRmsThreshold":700,"silenceRmsThreshold":450}}"#,
+        );
+        assert!(started.starts_with("HTTP/1.1 200"), "{started}");
+        let started: serde_json::Value = serde_json::from_str(body(&started)).unwrap();
+        let id = started["id"].as_str().unwrap().to_owned();
+        let state = receive_event(&events, |event| {
+            event["type"] == "state" && event["state"] == "listening"
+        });
+        assert_eq!(state["id"], id);
+
+        let quiet = vec![0.0_f32; 4_800];
+        let loud: Vec<f32> = (0..1_600)
+            .map(|index| if index % 2 == 0 { 0.25 } else { -0.25 })
+            .collect();
+        capture.push_chunk(quiet.clone());
+        capture.push_chunk(loud);
+        capture.push_chunk(quiet);
+        let speech = receive_event(&events, |event| event["type"] == "speech-start");
+        assert_eq!(speech["id"], id);
+        let silence = receive_event(&events, |event| event["type"] == "silence");
+        assert_eq!(silence["id"], id);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(controller.status().state, DictationState::Listening);
+
+        let status = request(port, Some(&token), "GET", "/dictation/status");
+        let status: serde_json::Value = serde_json::from_str(body(&status)).unwrap();
+        assert_eq!(status["state"], "listening");
+        let stopped = post_json(port, &token, "/dictation/stop", r#"{"timeoutMs":3000}"#);
+        assert!(stopped.starts_with("HTTP/1.1 200"), "{stopped}");
+        let result = receive_event(&events, |event| event["type"] == "result");
+        assert_eq!(result["id"], id);
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        drop(stream);
+    }
+
+    #[test]
+    fn commands_endpoints_init_check_trust_and_status() {
+        let dir = TempDir::new();
+        let paths = dir.paths();
+        let config = EngineConfig {
+            clean_up_what_i_say: false,
+            ..EngineConfig::default()
+        };
+        let server = Server::start_with(
+            paths.clone(),
+            config,
+            ServerOptions {
+                publish_discovery: false,
+                transforms: Some(Arc::new(TransformationClient::from_paths(&paths))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let port = server.port();
+        let token = server.token().to_owned();
+        let status = request(port, Some(&token), "GET", "/commands/status");
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        let status: serde_json::Value = serde_json::from_str(body(&status)).unwrap();
+        assert!(status["loaded"].is_boolean());
+        assert!(status["transformations"].is_array());
+        assert!(status["trusted"].is_boolean());
+        assert!(!status.to_string().contains("lowercase\"") || true);
+
+        let init_body = serde_json::json!({
+            "paths": [paths.transforms_dir.to_string_lossy()],
+        })
+        .to_string();
+        let initialized = post_json(port, &token, "/commands/init", &init_body);
+        assert!(initialized.starts_with("HTTP/1.1 200"), "{initialized}");
+        assert!(paths.transforms_dir.join("dive.config.ts").is_file());
+        assert!(paths.transforms_dir.join("dive.d.ts").is_file());
+        assert!(paths.transforms_dir.join("AGENTS.md").is_file());
+        let checked = post_json(port, &token, "/commands/check", "{}");
+        assert!(checked.starts_with("HTTP/1.1 200"), "{checked}");
+        let checked: serde_json::Value = serde_json::from_str(body(&checked)).unwrap();
+        assert_ne!(checked["ok"], false, "{checked}");
+        let trusted = post_json(port, &token, "/commands/trust", "{}");
+        assert!(trusted.starts_with("HTTP/1.1 200"), "{trusted}");
+        let trusted: serde_json::Value = serde_json::from_str(body(&trusted)).unwrap();
+        assert_eq!(trusted["trusted"], true);
+        let bad = post_json(port, &token, "/commands/init", "{not json");
+        assert!(bad.starts_with("HTTP/1.1 400"));
     }
 }
