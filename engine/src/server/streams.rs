@@ -273,7 +273,7 @@ pub(super) fn handle(
             "stream-not-found",
         )));
     };
-    let action_response = match (method, action) {
+    match (method, action) {
         ("POST", "audio") => Some(RequestAction::Respond(audio(
             stream, request, &target, context,
         ))),
@@ -282,7 +282,7 @@ pub(super) fn handle(
             let streaming: Streaming = Box::new(move |stream, context| {
                 events(stream, &target, context);
             });
-            return Some(RequestAction::Stream(streaming));
+            Some(RequestAction::Stream(streaming))
         }
         ("POST", "finish") => Some(RequestAction::Respond(finish(context, request, &target))),
         ("POST", "cancel") => {
@@ -295,8 +295,7 @@ pub(super) fn handle(
             HttpResponse::code(409, "stream-ended")
         })),
         _ => Some(RequestAction::Respond(HttpResponse::code(404, "not_found"))),
-    };
-    action_response
+    }
 }
 
 /// Lease duration used by the server's `Streams`; exposed for tests/options.

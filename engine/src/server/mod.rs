@@ -44,6 +44,9 @@ use discovery::{DiscoveryDocument, DiscoveryLease, generate_token};
 use http::{HttpRequest, HttpResponse, RequestReadError, read_request, write_response};
 
 pub const API_VERSION: &str = "1";
+
+/// Called on the config watcher thread after a successful reload.
+pub type ConfigHook = Arc<dyn Fn(&EngineConfig) + Send + Sync>;
 const ACCEPT_WAIT: Duration = Duration::from_millis(250);
 const ACCEPT_RETRY: Duration = Duration::from_millis(10);
 const WAKE_TIMEOUT: Duration = Duration::from_millis(250);
@@ -60,11 +63,11 @@ const HTTP_WORKERS: usize = 4;
 const CONNECTION_QUEUE_CAPACITY: usize = 16;
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-pub(super) type Streaming = Box<dyn FnOnce(&mut TcpStream, &Arc<HttpContext>) + Send>;
+type Streaming = Box<dyn FnOnce(&mut TcpStream, &Arc<HttpContext>) + Send>;
 
 /// Shared state behind one server instance. Fields used by later route modules
 /// are added by the server wiring in the same crate.
-pub(super) struct HttpContext {
+struct HttpContext {
     pub(super) token: Arc<str>,
     pub(super) paths: EnginePaths,
     pub(super) config: Mutex<EngineConfig>,
@@ -81,7 +84,7 @@ pub(super) struct HttpContext {
     pub(super) stream_engine: stream::EngineSource,
     pub(super) stream_lease: Duration,
     pub(super) dictations: Arc<dictations::Dictations>,
-    pub(super) on_config: Option<Arc<dyn Fn(&EngineConfig) + Send + Sync>>,
+    pub(super) on_config: Option<ConfigHook>,
     pub(super) shutdown: Arc<AtomicBool>,
     pub(super) stream_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
@@ -122,7 +125,7 @@ impl HttpContext {
 
 /// What a request handler returns: an immediate response, a long-lived
 /// streaming response that runs on its own thread, or a dropped connection.
-pub(super) enum RequestAction {
+enum RequestAction {
     Respond(HttpResponse),
     Stream(Streaming),
     Close,
@@ -139,7 +142,7 @@ pub struct ServerOptions {
     pub model_ready: Option<transcriptions::ModelReadyFn>,
     pub prepare_backend: Option<models::PrepareBackend>,
     pub cleanup_prepare: Option<models::CleanupPrepareBackend>,
-    pub on_config: Option<Arc<dyn Fn(&EngineConfig) + Send + Sync>>,
+    pub on_config: Option<ConfigHook>,
     pub(crate) streams: Option<Arc<Streams>>,
     pub(crate) stream_engine: Option<stream::EngineSource>,
     pub(crate) stream_lease: Option<Duration>,
@@ -768,11 +771,11 @@ mod tests {
     use crate::config::EngineConfig;
     use crate::dictation::context::ContextSnapshot;
     use crate::dictation::controller::{
-        DictationController, Processor, StartRequest, Transcriber, TranscriptionResult,
+        DictationController, Processor, Transcriber, TranscriptionResult,
     };
-    use crate::dictation::events::{DictationState, VoiceEvent};
+    use crate::dictation::events::DictationState;
     use crate::dictation::processor::{Processed, Source};
-    use crate::history::{History, HistoryDraft, HistoryKind};
+    use crate::history::History;
     use crate::transcription::engine::Partial;
     use crate::transcription::stream::{Engine, EngineSource, Live, Streams};
     use crate::transforms::TransformationClient;
@@ -1631,10 +1634,9 @@ mod tests {
                 }
                 if let Some(data) = line.strip_prefix("data: ")
                     && let Ok(value) = serde_json::from_str::<serde_json::Value>(data)
+                    && sender.send(value).is_err()
                 {
-                    if sender.send(value).is_err() {
-                        return;
-                    }
+                    return;
                 }
             }
         });
@@ -1897,6 +1899,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn owner_request(
         port: u16,
         token: &str,
@@ -2711,5 +2714,68 @@ mod tests {
         assert!(finished.contains("lease-expired"), "{finished}");
         let next = post_json(port, &token, "/dictations", r#"{"source":"next"}"#);
         assert!(next.starts_with("HTTP/1.1 201"), "{next}");
+    }
+    #[test]
+    fn config_watcher_reloads_valid_changes_and_keeps_last_good_on_parse_error() {
+        let dir = TempDir::new();
+        let paths = dir.paths();
+        let server = Server::start_with(
+            paths.clone(),
+            EngineConfig::default(),
+            ServerOptions {
+                publish_discovery: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let port = server.port();
+        let token = server.token().to_owned();
+        let model_id = |port: u16, token: &str| -> String {
+            let health = request(port, Some(token), "GET", "/health");
+            let health: serde_json::Value = serde_json::from_str(body(&health)).unwrap();
+            health["model"]["id"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(model_id(port, &token), "parakeet_unified_en");
+
+        fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+        fs::write(
+            &paths.config,
+            r#"{"transcription":{"model":"parakeet_v2","language":"en"}}"#,
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if model_id(port, &token) == "parakeet_v2" {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "valid config change was not reloaded"
+            );
+            std::thread::sleep(Duration::from_millis(30));
+        }
+
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&paths.config, "{ broken json").unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(model_id(port, &token), "parakeet_v2");
+
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(
+            &paths.config,
+            r#"{"transcription":{"model":"parakeet_v3","language":"en"}}"#,
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if model_id(port, &token) == "parakeet_v3" {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "valid config change after bad JSON was not reloaded"
+            );
+            std::thread::sleep(Duration::from_millis(30));
+        }
     }
 }

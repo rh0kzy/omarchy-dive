@@ -1,7 +1,5 @@
 //! History endpoints used by `omarchy-dive voice history` and `paste-last`.
 
-use crate::history::History;
-
 use super::HttpContext;
 use super::http::{HttpRequest, HttpResponse};
 

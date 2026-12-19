@@ -90,12 +90,6 @@ impl Processing {
         }
     }
 
-    /// Whether a `process` request would run. API output processing is always
-    /// enabled (`capabilities.output_processing` is always true).
-    pub(super) fn available(&self) -> bool {
-        true
-    }
-
     fn begin(&self) -> Option<Guard> {
         self.busy
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

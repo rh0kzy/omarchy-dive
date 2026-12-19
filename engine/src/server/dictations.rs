@@ -116,8 +116,7 @@ struct PushedState {
 struct PushedDictation {
     id: u64,
     owner_token: String,
-    #[allow(dead_code)]
-    source: String,
+    _source: String,
     slot: Arc<DictationSlot>,
     slot_key: String,
     lease: Duration,
@@ -197,8 +196,7 @@ impl PushedDictation {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if let PushedPhase::Ended(end) = &state.phase {
             let code = Self::end_code(end);
-            let status = if code == "lease-expired" { 409 } else { 409 };
-            return Err((status, code));
+            return Err((409, code));
         }
         if matches!(state.phase, PushedPhase::Finishing) {
             return Err((409, "dictation-finishing"));
@@ -341,7 +339,7 @@ impl Dictations {
         let dictation = Arc::new(PushedDictation {
             id,
             owner_token,
-            source,
+            _source: source,
             slot: Arc::clone(&self.slot),
             slot_key,
             lease: self.lease,
@@ -628,16 +626,16 @@ fn transcribe_raw(samples: &[f32], context: &super::HttpContext) -> Result<Strin
 }
 
 fn sse_observations(
-    mut stream: &mut TcpStream,
+    stream: &mut TcpStream,
     pending: Vec<serde_json::Value>,
     receiver: Receiver<serde_json::Value>,
     shutdown: &Arc<AtomicBool>,
 ) {
-    if write_sse_headers(&mut stream).is_err() {
+    if write_sse_headers(stream).is_err() {
         return;
     }
     for event in pending {
-        if write_sse(&mut stream, &event).is_err() {
+        if write_sse(stream, &event).is_err() {
             return;
         }
     }
@@ -648,14 +646,14 @@ fn sse_observations(
         }
         match receiver.recv_timeout(Duration::from_millis(250)) {
             Ok(event) => {
-                if write_sse(&mut stream, &event).is_err() {
+                if write_sse(stream, &event).is_err() {
                     return;
                 }
                 last_keep_alive = Instant::now();
             }
             Err(RecvTimeoutError::Timeout) => {
                 if last_keep_alive.elapsed() >= KEEP_ALIVE {
-                    if write_keep_alive(&mut stream).is_err() {
+                    if write_keep_alive(stream).is_err() {
                         return;
                     }
                     last_keep_alive = Instant::now();
@@ -667,12 +665,12 @@ fn sse_observations(
 }
 
 fn audio_stream(
-    mut stream: &mut TcpStream,
+    stream: &mut TcpStream,
     pending: Vec<Vec<f32>>,
     receiver: Receiver<Vec<f32>>,
     shutdown: &Arc<AtomicBool>,
 ) {
-    if write_stream_headers(&mut stream, "application/octet-stream").is_err() {
+    if write_stream_headers(stream, "application/octet-stream").is_err() {
         return;
     }
     let write_chunk = |stream: &mut TcpStream, samples: &[f32]| -> std::io::Result<()> {
@@ -684,7 +682,7 @@ fn audio_stream(
         std::io::Write::flush(stream)
     };
     for samples in pending {
-        if write_chunk(&mut stream, &samples).is_err() {
+        if write_chunk(stream, &samples).is_err() {
             return;
         }
     }
@@ -694,7 +692,7 @@ fn audio_stream(
         }
         match receiver.recv_timeout(Duration::from_millis(250)) {
             Ok(samples) => {
-                if write_chunk(&mut stream, &samples).is_err() {
+                if write_chunk(stream, &samples).is_err() {
                     return;
                 }
             }

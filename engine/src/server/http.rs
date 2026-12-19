@@ -210,13 +210,6 @@ impl HttpRequest {
             .is_some_and(|value| value.trim().eq_ignore_ascii_case(mime))
     }
 
-    pub(super) fn query(&self) -> &str {
-        self.path
-            .split_once('?')
-            .map(|(_, query)| query)
-            .unwrap_or_default()
-    }
-
     pub(super) fn path_without_query(&self) -> &str {
         self.path.split('?').next().unwrap_or("/")
     }
