@@ -141,12 +141,18 @@ exit 0
       const voiceUnit = readFileSync(voiceUnitPath, "utf8");
       expect(voiceUnit).toContain(`ExecStart=${voiceDest} serve`);
       expect(voiceUnit).toContain(`Environment=HOME=${home}`);
+      expect(voiceUnit).toContain(`Environment=XDG_CONFIG_HOME=${configHome}`);
+      expect(voiceUnit).toContain(`Environment=XDG_DATA_HOME=${dataHome}`);
+      expect(voiceUnit).toContain(`Environment=XDG_RUNTIME_DIR=${join(base, "run")}`);
       expect(voiceUnit).toContain("PartOf=graphical-session.target");
       expect(voiceUnit).toContain("After=graphical-session.target");
       expect(voiceUnit).toContain("Restart=on-failure");
       expect(voiceUnit).toContain("WantedBy=graphical-session.target");
       expect(voiceUnit).not.toContain("@VOICE_BIN@");
       expect(voiceUnit).not.toContain("@HOME@");
+      expect(voiceUnit).not.toContain("@XDG_CONFIG_HOME@");
+      expect(voiceUnit).not.toContain("@XDG_DATA_HOME@");
+      expect(voiceUnit).not.toContain("@XDG_RUNTIME_ENV@");
 
       const log = readFileSync(systemctlLog, "utf8").split("\n");
       expect(log).toContain("--user daemon-reload");
@@ -161,6 +167,48 @@ exit 0
 
       expect(readFileSync(hexSettingsPath, "utf8")).toBe(hexSettings);
       expect(readFileSync(hexHistoryPath, "utf8")).toBe(hexHistory);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("voice unit bakes default XDG config/data homes when XDG variables are unset", () => {
+    const base = mkdtempSync(join(tmpdir(), "omarchy-dive-install-default-xdg-"));
+    try {
+      const home = join(base, "home");
+      const bin = fakeEnv(base);
+      const systemctlLog = join(base, "systemctl.log");
+      const voiceStub = join(base, "stubs", "omarchy-dive-voice");
+      writeExec(voiceStub, "#!/usr/bin/env bash\nexit 0\n");
+      mkdirSync(join(home, ".config", "systemd", "user"), { recursive: true });
+      writeExec(
+        join(home, ".local", "bin", "bun"),
+        `#!/usr/bin/env bash
+exit 0
+`,
+      );
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        HOME: home,
+        OMARCHY_DIVE_VOICE_BIN: voiceStub,
+        SYSTEMCTL_LOG: systemctlLog,
+        PATH: bin + ":" + (process.env.PATH ?? ""),
+      };
+      delete env.XDG_CONFIG_HOME;
+      delete env.XDG_DATA_HOME;
+      delete env.XDG_STATE_HOME;
+      delete env.XDG_CACHE_HOME;
+      delete env.XDG_RUNTIME_DIR;
+      const result = Bun.spawnSync(["bash", "scripts/install.sh"], { cwd: REPO, env });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      const voiceUnit = readFileSync(
+        join(home, ".config", "systemd", "user", "omarchy-dive-voice.service"),
+        "utf8",
+      );
+      expect(voiceUnit).toContain(`Environment=XDG_CONFIG_HOME=${join(home, ".config")}`);
+      expect(voiceUnit).toContain(`Environment=XDG_DATA_HOME=${join(home, ".local", "share")}`);
+      expect(voiceUnit).not.toContain("XDG_RUNTIME_DIR=");
+      expect(voiceUnit).not.toContain("@XDG_RUNTIME_ENV@");
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

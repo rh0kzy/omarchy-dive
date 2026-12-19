@@ -13,7 +13,7 @@ const HELP = [
   "",
   "Commands:",
   "  daemon            Run the Omarchy Dive daemon in the foreground",
-  "  listen            Toggle Hex dictation to give Omarchy Dive an instruction",
+  "  listen            Toggle voice dictation to give Omarchy Dive an instruction",
   "  ask <text>        Give Omarchy Dive a typed instruction (same as voice transcript)",
   "  confirm [id]      Approve a pending risky task/action",
   "  deny [id]         Deny a pending risky task/action",

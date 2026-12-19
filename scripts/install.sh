@@ -2,7 +2,9 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-CONFIG_ROOT="${XDG_CONFIG_HOME:-$HOME/.config}"
+XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+CONFIG_ROOT="$XDG_CONFIG_HOME"
 BIN_DIR="$HOME/.local/bin"
 UNIT_DIR="$HOME/.config/systemd/user"
 DESKTOP_DIR="$HOME/.local/share/applications"
@@ -96,7 +98,7 @@ migrate_opencode_mcp
 systemctl --user disable --now opendive.service opendive-hud.service >/dev/null 2>&1 || true
 rm -f "$UNIT_DIR/opendive.service" "$UNIT_DIR/opendive-hud.service"
 
-# Desktop entry + theme-following app icon; clicking the dock icon toggles Hex listening.
+# Desktop entry + theme-following app icon; clicking the dock icon toggles voice dictation.
 # Install the Omarchy icon template overlay so omarchy-theme-set-icons draws it
 # in the current theme's green, with a transparent background.
 ICON_TEMPLATE="$REPO_DIR/plugin/assets/omarchy-dive.svg.tpl"
@@ -185,7 +187,17 @@ fi
 for unit in omarchy-dive.service; do
   sed -e "s|@REPO_DIR@|$REPO_DIR|g" -e "s|@HOME@|$HOME|g" "$REPO_DIR/systemd/$unit.in" > "$UNIT_DIR/$unit"
 done
-sed -e "s|@VOICE_BIN@|$VOICE_DEST|g" -e "s|@HOME@|$HOME|g" "$REPO_DIR/systemd/omarchy-dive-voice.service.in" > "$UNIT_DIR/omarchy-dive-voice.service"
+VOICE_RUNTIME_ENV=""
+if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+  VOICE_RUNTIME_ENV="Environment=XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
+fi
+sed \
+  -e "s|@VOICE_BIN@|$VOICE_DEST|g" \
+  -e "s|@HOME@|$HOME|g" \
+  -e "s|@XDG_CONFIG_HOME@|$XDG_CONFIG_HOME|g" \
+  -e "s|@XDG_DATA_HOME@|$XDG_DATA_HOME|g" \
+  -e "s|@XDG_RUNTIME_ENV@|$VOICE_RUNTIME_ENV|g" \
+  "$REPO_DIR/systemd/omarchy-dive-voice.service.in" > "$UNIT_DIR/omarchy-dive-voice.service"
 
 # Import existing Hex settings, vocabulary, history and models before the voice service starts.
 if ! "$BIN_DIR/omarchy-dive" voice migrate-hex; then

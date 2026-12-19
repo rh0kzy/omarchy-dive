@@ -10,6 +10,9 @@ Restart=on-failure
 RestartSec=2
 Environment=PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=HOME=@HOME@
+Environment=XDG_CONFIG_HOME=@XDG_CONFIG_HOME@
+Environment=XDG_DATA_HOME=@XDG_DATA_HOME@
+@XDG_RUNTIME_ENV@
 
 [Install]
 WantedBy=graphical-session.target

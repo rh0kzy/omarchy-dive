@@ -216,7 +216,7 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
   let cleanupOk = false;
   let cleanupDetail: string;
   if (!voiceHealthResult) {
-    cleanupDetail = "cleanup model not installed (run omarchy-dive voice model install)";
+    cleanupDetail = "cleanup model status unknown (voice service unavailable)";
   } else {
     const cleanup = voiceHealthResult.cleanup;
     if (cleanup?.downloading === true) {
@@ -229,7 +229,7 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
       cleanupDetail = "cleanup installed";
     } else {
       cleanupDetail =
-        "cleanup model not installed (run omarchy-dive voice model install or download cleanup-v3 on first use)";
+        "cleanup model not installed (auto-prepared on first use, or POST /models/cleanup-v3/prepare)";
     }
   }
   add("cleanup", cleanupOk, cleanupDetail, false);
