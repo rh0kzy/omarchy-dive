@@ -9,6 +9,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -538,6 +539,143 @@ describe("migrateHex", () => {
       ...listing(f.diveConfigDir),
     ];
     expect(afterListing).toEqual(beforeListing);
+  });
+
+  test("migration writes engine-compatible verification receipts and reuses them on rerun", async () => {
+    const f = makeFixture();
+    const { catalog, modelA, modelB } = makeCatalog();
+    mkdirSync(f.hexModels, { recursive: true });
+    write(join(f.hexModels, "model-a.gguf"), modelA);
+    write(join(f.hexModels, "kb-whisper-medium-q5_0.bin"), modelB);
+    const result = await migrateHex({ env: f.env, catalog });
+    expect(result.modelsCopied).toContain("parakeet_unified_en");
+    expect(result.modelsCopied).toContain("kb_whisper_medium");
+
+    const checks: Array<{ file: string; receipt: string; bytes: number; sha256: string }> = [
+      {
+        file: join(f.diveModels, "model-a.gguf"),
+        receipt: join(f.diveModels, "model-a.gguf.verified.json"),
+        bytes: modelA.length,
+        sha256: sha256(modelA),
+      },
+      {
+        file: join(f.diveModels, "kb-whisper-medium-q5_0.bin"),
+        receipt: join(f.diveModels, "kb-whisper-medium-q5_0.gguf.verified.json"),
+        bytes: modelB.length,
+        sha256: sha256(modelB),
+      },
+    ];
+    for (const check of checks) {
+      expect(existsSync(check.receipt)).toBe(true);
+      expect(mode(check.receipt)).toBe(0o600);
+      const raw = readFileSync(check.receipt, "utf8");
+      const parsed = JSON.parse(raw) as { bytes?: number; sha256?: string; modified_ns?: number };
+      const stat = statSync(check.file, { bigint: true });
+      expect(parsed.bytes).toBe(check.bytes);
+      expect(parsed.sha256).toBe(check.sha256);
+      expect(raw).toContain('"modified_ns":' + stat.mtimeNs.toString());
+      expect(parsed.modified_ns).toBe(Number(stat.mtimeNs));
+      expect(statSync(check.receipt, { bigint: true }).mtimeNs).toBeGreaterThan(0n);
+    }
+
+    const receiptPath = checks[0].receipt;
+    const receiptSnapshot = statSync(receiptPath, { bigint: true });
+    const rerun = await migrateHex({ env: f.env, catalog });
+    expect(rerun.modelsCopied).toEqual([]);
+    expect(rerun.modelsReused).toContain("parakeet_unified_en");
+    expect(statSync(receiptPath, { bigint: true }).mtimeNs).toBe(receiptSnapshot.mtimeNs);
+
+    // A valid own copy without a receipt gets one written when reused.
+    rmSync(receiptPath);
+    const repaired = await migrateHex({ env: f.env, catalog });
+    expect(repaired.modelsReused).toContain("parakeet_unified_en");
+    expect(existsSync(receiptPath)).toBe(true);
+  });
+
+  test(".bin model partial downloads warn for the engine's .gguf.partial name", async () => {
+    const f = makeFixture();
+    const { catalog, modelB } = makeCatalog();
+    const kb = catalog.find((entry) => entry.id === "kb_whisper_medium")!;
+    mkdirSync(f.hexModels, { recursive: true });
+    write(join(f.hexModels, "kb-whisper-medium-q5_0.gguf.partial"), modelB);
+    const result = await migrateHex({ env: f.env, catalog: [kb] });
+    expect(result.modelsCopied).toEqual([]);
+    expect(
+      result.warnings.some((warning) =>
+        warning.includes("kb-whisper-medium-q5_0.gguf.partial"),
+      ),
+    ).toBe(true);
+  });
+
+  test("non-ENOENT stat errors in model migration surface a warning", async () => {
+    const f = makeFixture();
+    const { catalog, modelA } = makeCatalog();
+    mkdirSync(f.hexData, { recursive: true });
+    write(join(f.hexData, "models"), "not a directory", 0o600);
+    const result = await migrateHex({ env: f.env, catalog: [catalog[0]] });
+    expect(result.modelsCopied).toEqual([]);
+    expect(
+      result.warnings.some(
+        (warning) => warning.includes("could not inspect") && warning.includes("model-a.gguf"),
+      ),
+    ).toBe(true);
+  });
+
+  test("transforms copy a top-level symlinked config and warn on skipped symlinks", async () => {
+    const f = makeFixture();
+    const realConfig = join(f.root, "real-hex.config.ts");
+    const configText =
+      'import { defineHexConfig } from "@hex/commands"\nexport default defineHexConfig({ transformations: {} })\n';
+    write(realConfig, configText);
+    mkdirSync(join(f.hexConfig, "lib"), { recursive: true });
+    write(join(f.hexConfig, "lib", "helpers.ts"), "export const x = 1;\n");
+    symlinkSync(realConfig, join(f.hexConfig, "hex.config.ts"));
+    symlinkSync(
+      join(f.hexConfig, "lib", "helpers.ts"),
+      join(f.hexConfig, "lib", "linked.ts"),
+    );
+    const result = await migrateHex({ env: f.env, catalog: [] });
+    expect(result.transformsCopied).toContain("dive.config.ts");
+    expect(readFileSync(join(f.transformsDir, "dive.config.ts"), "utf8")).toBe(configText);
+    expect(existsSync(join(f.transformsDir, "lib", "helpers.ts"))).toBe(true);
+    expect(existsSync(join(f.transformsDir, "lib", "linked.ts"))).toBe(false);
+    expect(
+      result.warnings.some(
+        (warning) => warning.includes("symbolic link") && warning.includes("lib/linked.ts"),
+      ),
+    ).toBe(true);
+  });
+
+  test("cleanup copy failure restores the previous bundle backup", async () => {
+    const f = makeFixture();
+    setupCleanup(f.hexModels);
+    const targetDir = join(f.diveModels, CLEANUP_V3_ARTIFACT.root);
+    mkdirSync(targetDir, { recursive: true });
+    write(join(targetDir, "marker.txt"), "old cleanup bundle\n", 0o600);
+    const locked = join(f.hexModels, CLEANUP_V3_ARTIFACT.root, "locked");
+    mkdirSync(locked, { recursive: true });
+    write(join(locked, "inside.txt"), "x");
+    chmodSync(locked, 0o000);
+    try {
+      const result = await migrateHex({
+        env: f.env,
+        now: () => 1_700_000_000_777,
+        catalog: [],
+      });
+      expect(result.modelsCopied).toEqual([]);
+      expect(
+        result.warnings.some(
+          (warning) =>
+            warning.includes("restored the previous bundle") &&
+            warning.includes("cleanup-v3"),
+        ),
+      ).toBe(true);
+      expect(existsSync(targetDir)).toBe(true);
+      expect(readFileSync(join(targetDir, "marker.txt"), "utf8")).toBe("old cleanup bundle\n");
+      expect(result.backups).toEqual([]);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
   });
 
   test("settings deep-merge keeps existing Dive keys, backs up before writing and ignores malformed values", async () => {

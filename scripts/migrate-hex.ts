@@ -141,19 +141,115 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function pathKind(path: string): Promise<"missing" | "file" | "dir" | "other"> {
+async function pathKind(
+  path: string,
+  warn?: (message: string) => void,
+): Promise<"missing" | "file" | "dir" | "other"> {
   try {
     const st = await stat(path);
     if (st.isFile()) return "file";
     if (st.isDirectory()) return "dir";
     return "other";
-  } catch {
+  } catch (error) {
+    if (!isNotFound(error) && warn) {
+      warn("could not inspect " + path + ": " + errorMessage(error));
+    }
     return "missing";
   }
 }
 
-async function pathExists(path: string): Promise<boolean> {
-  return (await pathKind(path)) !== "missing";
+async function pathExists(path: string, warn?: (message: string) => void): Promise<boolean> {
+  return (await pathKind(path, warn)) !== "missing";
+}
+
+function receiptPathFor(modelPath: string): string {
+  // Mirrors Rust `Path::with_extension("gguf.verified.json")`.
+  const separator = Math.max(modelPath.lastIndexOf("/"), modelPath.lastIndexOf("\\"));
+  const directory = separator >= 0 ? modelPath.slice(0, separator + 1) : "";
+  const base = separator >= 0 ? modelPath.slice(separator + 1) : modelPath;
+  const dot = base.lastIndexOf(".");
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  return directory + stem + ".gguf.verified.json";
+}
+
+function replaceExtension(path: string, extension: string): string {
+  const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  const directory = separator >= 0 ? path.slice(0, separator + 1) : "";
+  const base = separator >= 0 ? path.slice(separator + 1) : path;
+  const dot = base.lastIndexOf(".");
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  return directory + stem + "." + extension;
+}
+
+interface ModelReceipt {
+  bytes?: number;
+  sha256?: string;
+  modifiedNs?: string;
+}
+
+async function readModelReceipt(receiptPath: string): Promise<ModelReceipt | null> {
+  try {
+    const raw = await readFile(receiptPath, "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (!isRecord(parsed)) return null;
+    const modifiedMatch = raw.match(/"modified_ns"\s*:\s*(\d+)/);
+    return {
+      bytes: typeof parsed.bytes === "number" ? parsed.bytes : undefined,
+      sha256: typeof parsed.sha256 === "string" ? parsed.sha256 : undefined,
+      modifiedNs: modifiedMatch ? modifiedMatch[1] : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function modelReceiptMatches(filePath: string, entry: VoiceCatalogEntry): Promise<boolean> {
+  try {
+    const st = await stat(filePath, { bigint: true });
+    if (!st.isFile() || st.size !== BigInt(entry.bytes)) return false;
+    const receipt = await readModelReceipt(receiptPathFor(filePath));
+    if (!receipt) return false;
+    return (
+      receipt.bytes === entry.bytes &&
+      receipt.sha256 === entry.sha256.toLowerCase() &&
+      receipt.modifiedNs === st.mtimeNs.toString()
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function ensureModelReceipt(filePath: string, entry: VoiceCatalogEntry): Promise<void> {
+  if (await modelReceiptMatches(filePath, entry)) return;
+  const st = await stat(filePath, { bigint: true });
+  if (!st.isFile() || st.size !== BigInt(entry.bytes)) {
+    throw new Error("model size changed before writing the verification receipt");
+  }
+  // `modified_ns` exceeds JS safe integers; emit the BigInt digits directly so
+  // Rust's u64 deserialization matches the file metadata exactly.
+  const json =
+    '{"bytes":' +
+    String(entry.bytes) +
+    ',"sha256":' +
+    JSON.stringify(entry.sha256.toLowerCase()) +
+    ',"modified_ns":' +
+    st.mtimeNs.toString() +
+    "}";
+  await writeAtomic(receiptPathFor(filePath), json, 0o600);
+}
+
+async function writeReceiptWithWarning(
+  ctx: MigrateContext,
+  filePath: string,
+  entry: VoiceCatalogEntry,
+): Promise<void> {
+  try {
+    await ensureModelReceipt(filePath, entry);
+  } catch (error) {
+    ctx.warn(
+      "model " + entry.id + ": could not write verification receipt: " + errorMessage(error),
+    );
+  }
 }
 
 async function hashFile(path: string): Promise<string> {
@@ -262,12 +358,16 @@ async function verifyCandidate(
   path: string,
   entry: VoiceCatalogEntry,
   verifyFile: (path: string, entry: VoiceCatalogEntry) => Promise<boolean>,
+  warn?: (message: string) => void,
 ): Promise<boolean> {
   try {
     const st = await stat(path);
     if (!st.isFile() || st.size !== entry.bytes) return false;
     return await verifyFile(path, entry);
-  } catch {
+  } catch (error) {
+    if (!isNotFound(error)) {
+      warn?.("could not inspect " + path + ": " + errorMessage(error));
+    }
     return false;
   }
 }
@@ -294,19 +394,29 @@ async function migrateModels(ctx: MigrateContext): Promise<void> {
     const target = join(paths.modelsDir, localName);
     const source = join(hexModels, localName);
 
-    if ((await pathKind(target)) === "file" && (await verifyCandidate(target, entry, verifyFile))) {
+    if (
+      (await pathKind(target, warn)) === "file" &&
+      (await verifyCandidate(target, entry, verifyFile, warn))
+    ) {
+      if (!dryRun) await writeReceiptWithWarning(ctx, target, entry);
       result.modelsReused.push(entry.id);
       continue;
     }
 
-    if ((await pathKind(source)) !== "file") {
-      if ((await pathKind(source + ".partial")) === "file") {
-        warn("model " + entry.id + ": partial download " + localName + ".partial skipped");
+    if ((await pathKind(source, warn)) !== "file") {
+      const partialCandidates = new Set([
+        localName + ".partial",
+        replaceExtension(localName, "gguf.partial"),
+      ]);
+      for (const partialName of partialCandidates) {
+        if ((await pathKind(join(hexModels, partialName), warn)) === "file") {
+          warn("model " + entry.id + ": partial download " + partialName + " skipped");
+        }
       }
       continue;
     }
 
-    if (!(await verifyCandidate(source, entry, verifyFile))) {
+    if (!(await verifyCandidate(source, entry, verifyFile, warn))) {
       warn("model " + entry.id + ": " + localName + " failed verification (size or sha256 mismatch); skipped");
       continue;
     }
@@ -314,7 +424,7 @@ async function migrateModels(ctx: MigrateContext): Promise<void> {
     if (!dryRun) {
       try {
         await ensurePrivateDir(paths.modelsDir);
-        if (await pathExists(target)) {
+        if (await pathExists(target, warn)) {
           await backupFile(target, timestamp, result);
         }
         await copyAtomic(source, target, 0o600);
@@ -322,6 +432,7 @@ async function migrateModels(ctx: MigrateContext): Promise<void> {
         warn("model " + entry.id + ": could not copy " + localName + ": " + errorMessage(error) + "; skipped");
         continue;
       }
+      await writeReceiptWithWarning(ctx, target, entry);
     }
     result.modelsCopied.push(entry.id);
   }
@@ -329,31 +440,46 @@ async function migrateModels(ctx: MigrateContext): Promise<void> {
   await migrateCleanup(ctx);
 }
 
-async function cleanupFolderValid(folder: string): Promise<boolean> {
-  if ((await pathKind(folder)) !== "dir") return false;
+async function cleanupFolderValid(
+  folder: string,
+  warn?: (message: string) => void,
+): Promise<boolean> {
+  if ((await pathKind(folder, warn)) !== "dir") return false;
   let pin: string;
   try {
     pin = (await readFile(join(folder, ".pin"), "utf8")).trim();
-  } catch {
+  } catch (error) {
+    if (!isNotFound(error)) {
+      warn?.("cleanup-v3: could not read .pin in " + folder + ": " + errorMessage(error));
+    }
     return false;
   }
   if (pin !== CLEANUP_V3_ARTIFACT.sha256) return false;
   for (const name of CLEANUP_V3_ARTIFACT.requiredFiles) {
-    if ((await pathKind(join(folder, name))) !== "file") return false;
+    if ((await pathKind(join(folder, name), warn)) !== "file") return false;
   }
   return true;
 }
 
-async function copyDirectory(source: string, target: string): Promise<void> {
+async function copyDirectory(
+  source: string,
+  target: string,
+  warn: (message: string) => void,
+  prefix = "",
+): Promise<void> {
   await ensurePrivateDir(target);
   const entries = await readdir(source, { withFileTypes: true });
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
+    const rel = prefix ? prefix + "/" + entry.name : entry.name;
     const sourcePath = join(source, entry.name);
     const targetPath = join(target, entry.name);
-    if (entry.isSymbolicLink()) continue;
+    if (entry.isSymbolicLink()) {
+      warn("cleanup-v3: skipped symbolic link " + rel);
+      continue;
+    }
     if (entry.isDirectory()) {
-      await copyDirectory(sourcePath, targetPath);
+      await copyDirectory(sourcePath, targetPath, warn, rel);
     } else if (entry.isFile()) {
       await copyFile(sourcePath, targetPath);
       await chmod(targetPath, 0o600);
@@ -367,13 +493,13 @@ async function migrateCleanup(ctx: MigrateContext): Promise<void> {
   const sourceDir = join(hexModels, CLEANUP_V3_ARTIFACT.root);
   const targetDir = join(paths.modelsDir, CLEANUP_V3_ARTIFACT.root);
 
-  if (await cleanupFolderValid(targetDir)) {
+  if (await cleanupFolderValid(targetDir, warn)) {
     result.modelsReused.push("cleanup-v3");
     return;
   }
-  if ((await pathKind(sourceDir)) !== "dir") return;
+  if ((await pathKind(sourceDir, warn)) !== "dir") return;
 
-  if (!(await cleanupFolderValid(sourceDir))) {
+  if (!(await cleanupFolderValid(sourceDir, warn))) {
     warn("cleanup-v3: .pin or required files are missing/invalid; skipped");
     return;
   }
@@ -383,19 +509,43 @@ async function migrateCleanup(ctx: MigrateContext): Promise<void> {
       paths.modelsDir,
       "." + CLEANUP_V3_ARTIFACT.root + ".tmp." + String(process.pid) + "." + String(++tempSequence),
     );
+    let backup: string | undefined;
     try {
       await ensurePrivateDir(paths.modelsDir);
-      if (await pathExists(targetDir)) {
-        const backup = await uniqueBackupPath(targetDir + ".bak." + timestamp);
+      if (await pathExists(targetDir, warn)) {
+        backup = await uniqueBackupPath(targetDir + ".bak." + timestamp);
         await rename(targetDir, backup);
         result.backups.push(backup);
       }
       await rm(staging, { recursive: true, force: true });
-      await copyDirectory(sourceDir, staging);
+      await copyDirectory(sourceDir, staging, warn);
       await rename(staging, targetDir);
       await chmod(targetDir, 0o700);
     } catch (error) {
       await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+      if (backup !== undefined && !(await pathExists(targetDir, warn))) {
+        try {
+          await rename(backup, targetDir);
+          const backupIndex = result.backups.indexOf(backup);
+          if (backupIndex >= 0) result.backups.splice(backupIndex, 1);
+          warn(
+            "cleanup-v3: could not copy bundle: " +
+              errorMessage(error) +
+              "; restored the previous bundle and skipped",
+          );
+          return;
+        } catch (restoreError) {
+          warn(
+            "cleanup-v3: could not copy bundle: " +
+              errorMessage(error) +
+              "; could not restore previous bundle from " +
+              backup +
+              ": " +
+              errorMessage(restoreError),
+          );
+          return;
+        }
+      }
       warn("cleanup-v3: could not copy bundle: " + errorMessage(error) + "; skipped");
       return;
     }
@@ -874,7 +1024,10 @@ async function migrateHistory(ctx: MigrateContext): Promise<void> {
   }
 }
 
-async function walkTransformFiles(root: string): Promise<string[]> {
+async function walkTransformFiles(
+  root: string,
+  warn: (message: string) => void,
+): Promise<string[]> {
   const files: string[] = [];
   const walk = async (dir: string, prefix: string, depth: number): Promise<void> => {
     if (depth > 32 || files.length >= 4096) return;
@@ -888,9 +1041,29 @@ async function walkTransformFiles(root: string): Promise<string[]> {
       ) {
         continue;
       }
-      if (entry.isSymbolicLink()) continue;
       const rel = prefix ? prefix + "/" + entry.name : entry.name;
       const full = join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        if (depth === 0) {
+          try {
+            const target = await stat(full);
+            if (target.isFile()) {
+              files.push(rel);
+              continue;
+            }
+          } catch (error) {
+            warn(
+              "transforms: skipped symbolic link " +
+                rel +
+                ": " +
+                errorMessage(error),
+            );
+            continue;
+          }
+        }
+        warn("transforms: skipped symbolic link " + rel);
+        continue;
+      }
       if (entry.isDirectory()) {
         await walk(full, rel, depth + 1);
       } else if (entry.isFile()) {
@@ -906,8 +1079,8 @@ async function migrateTransforms(ctx: MigrateContext): Promise<void> {
   const { paths, result, dryRun, warn, timestamp } = ctx;
   const sourceTs = join(paths.hexConfig, "hex.config.ts");
   const sourceJs = join(paths.hexConfig, "hex.config.js");
-  const hasTs = (await pathKind(sourceTs)) === "file";
-  const hasJs = (await pathKind(sourceJs)) === "file";
+  const hasTs = (await pathKind(sourceTs, warn)) === "file";
+  const hasJs = (await pathKind(sourceJs, warn)) === "file";
   if (!hasTs && !hasJs) return;
   if (hasTs && hasJs) {
     warn("transforms: both hex.config.ts and hex.config.js exist; skipped");
@@ -916,7 +1089,7 @@ async function migrateTransforms(ctx: MigrateContext): Promise<void> {
   const sourceConfigName = hasTs ? "hex.config.ts" : "hex.config.js";
   const targetConfigName = hasTs ? "dive.config.ts" : "dive.config.js";
   for (const name of ["dive.config.ts", "dive.config.js", "hex.config.ts", "hex.config.js"]) {
-    if ((await pathKind(join(paths.transformsDir, name))) === "file") {
+    if ((await pathKind(join(paths.transformsDir, name), warn)) === "file") {
       warn("transforms: target config already exists (" + name + "); skipped");
       return;
     }
@@ -924,7 +1097,7 @@ async function migrateTransforms(ctx: MigrateContext): Promise<void> {
 
   let relativeFiles: string[];
   try {
-    relativeFiles = await walkTransformFiles(paths.hexConfig);
+    relativeFiles = await walkTransformFiles(paths.hexConfig, warn);
   } catch (error) {
     warn("transforms: could not list " + paths.hexConfig + ": " + errorMessage(error) + "; skipped");
     return;
@@ -934,7 +1107,7 @@ async function migrateTransforms(ctx: MigrateContext): Promise<void> {
     const mappedRel = rel === sourceConfigName ? targetConfigName : rel;
     const sourcePath = join(paths.hexConfig, rel);
     const targetPath = join(paths.transformsDir, mappedRel);
-    const targetKind = await pathKind(targetPath);
+    const targetKind = await pathKind(targetPath, warn);
     if (targetKind === "dir" || targetKind === "other") {
       warn("transforms: target " + mappedRel + " is not a regular file; skipped");
       continue;
