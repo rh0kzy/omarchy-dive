@@ -322,7 +322,7 @@ describe("voice catalog", () => {
       tag: "model-cleanup-tagger-3",
       asset: "HexCleanupTagger-3-onnx.zip",
       bytes: 26_975_342,
-      sha256: "e8e468e3e36b45a0c62f6aab13649ecb0de451e43690f02bffe5303140c42ce",
+      sha256: "e8e468e3e36b45a0c62f6aab136a49ecb0de451e43690f02bffe5303140c42ce",
       root: "cleanup-v3",
       name: "HexCleanupTagger-3-onnx",
       requiredFiles: ["runtime.json", "tokenizer.json", "cleanup_tagger_v3.int8.onnx"],
