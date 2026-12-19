@@ -65,6 +65,7 @@ function makeVoice() {
     cancels: 0,
     ops: [] as string[],
     startsWith: [] as unknown[],
+    ids: [] as string[],
     next: { status: "ok", transcript: "hello" } as VoiceStopResult,
     failStart: false,
   };
@@ -81,7 +82,7 @@ function makeVoice() {
         state.startsWith.push(options ?? {});
         state.ops.push("start");
         if (state.failStart) throw new Error("voice broke");
-        return { id: "dict-1", state: "listening" };
+        return { id: state.ids.shift() ?? "dict-1", state: "listening" };
       },
       stopAndTranscribe: async () => {
         state.stops += 1;
@@ -120,7 +121,13 @@ function noBarge(): Config {
 
 function makeDeferredVoice() {
   let handler: ((event: VoiceEvent) => void) | null = null;
-  const state = { starts: 0, stops: 0, cancels: 0, ops: [] as string[] };
+  const state = {
+    starts: 0,
+    stops: 0,
+    cancels: 0,
+    ops: [] as string[],
+    next: { status: "ok", transcript: "hello" } as VoiceStopResult,
+  };
   const gates: Array<{ resolve: (result: { id: string; state: string }) => void; reject: (error: Error) => void }> = [];
   return {
     state,
@@ -149,7 +156,7 @@ function makeDeferredVoice() {
       stopAndTranscribe: async () => {
         state.stops += 1;
         state.ops.push("stop");
-        return { status: "ok" as const, transcript: "hello" };
+        return state.next;
       },
       cancel: async () => {
         state.cancels += 1;
@@ -1383,6 +1390,181 @@ describe("DiveDaemon", () => {
     }
   });
 
+  test("listen buffers error and idle events emitted before the start response", async () => {
+    const { dir, paths } = makePaths();
+    const deferred = makeDeferredVoice();
+    const daemon = createDaemon({
+      config: noBarge(),
+      paths,
+      voice: deferred.voice,
+      sleep: async () => {},
+    });
+    await daemon.start();
+    try {
+      deferred.state.next = { status: "error", message: "capture failed" };
+      const listenPromise = sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 1);
+      deferred.emit({ type: "error", id: "dict-1", message: "capture failed" });
+      deferred.emit({ type: "state", state: "idle", id: "dict-1" });
+      deferred.resolveNext();
+      await listenPromise;
+      await waitFor(
+        () => daemon.getState().phase === "error" && daemon.getState().error === "capture failed",
+      );
+      await waitFor(() => deferred.state.cancels === 1);
+      expect(daemon.getState().message).toBeUndefined();
+      expect(deferred.state.stops).toBe(1);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("quick buffers idle before start response and completes; buffered error surfaces", async () => {
+    const { dir, paths } = makePaths();
+    const typed: string[] = [];
+    const deferred = makeDeferredVoice();
+    const daemon = createDaemon({
+      config: noBarge(),
+      paths,
+      voice: deferred.voice,
+      sleep: async () => {},
+      typeText: async (text: string) => {
+        typed.push(text);
+      },
+    });
+    await daemon.start();
+    try {
+      const quickPromise = sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 1);
+      deferred.emit({ type: "state", state: "idle", id: "dict-1" });
+      deferred.resolveNext();
+      expect((await quickPromise).ok).toBe(true);
+      await waitFor(() => typed.length === 1 && daemon.getState().phase === "idle");
+      expect(typed).toEqual(["hello"]);
+
+      deferred.state.next = { status: "error", message: "fresh mic failed" };
+      const failingQuick = sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 2);
+      deferred.emit({ type: "error", id: "dict-1", message: "fresh mic failed" });
+      deferred.emit({ type: "state", state: "idle", id: "dict-1" });
+      deferred.resolveNext();
+      await failingQuick;
+      await waitFor(
+        () => daemon.getState().phase === "error" && daemon.getState().error === "fresh mic failed",
+      );
+      expect(typed).toEqual(["hello"]);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("barge-in buffers idle/error events emitted before the start response", async () => {
+    const { dir, paths } = makePaths();
+    const deferred = makeDeferredVoice();
+    let signal1: AbortSignal | null = null;
+    let resolveTask: ((result: AgentResult) => void) | null = null;
+    const daemon = createDaemon({
+      config: defaultConfig(),
+      paths,
+      voice: deferred.voice,
+      sleep: async () => {},
+      createRunner: () => async (_transcript: string, signal: AbortSignal) => {
+        signal1 = signal;
+        return new Promise<AgentResult>((resolve) => {
+          resolveTask = resolve;
+        });
+      },
+    });
+    await daemon.start();
+    try {
+      const listenPromise = sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 1);
+      deferred.state.next = { status: "ok", transcript: "long task words" };
+      deferred.resolveNext();
+      await listenPromise;
+      await waitFor(() => daemon.getState().phase === "listening");
+      deferred.state.next = { status: "ok", transcript: "hello" };
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "working" && signal1 !== null);
+      await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 2);
+
+      // A stop-phrase completion emitted before /dictation/start responds must
+      // disarm barge-in rather than being ignored during pending start.
+      deferred.emit({ type: "state", state: "idle", id: "dict-1" });
+      deferred.resolveNext();
+      await waitFor(() => deferred.pending() === 0);
+      deferred.emit({ type: "speech-start", id: "dict-1" });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(daemon.getState().phase).toBe("working");
+      expect(signal1!.aborted).toBe(false);
+
+      // A later buffered capture error surfaces and cancels the barge start.
+      deferred.state.next = { status: "error", message: "barge mic failed" };
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "next task" });
+      await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 3);
+      deferred.emit({ type: "error", id: "dict-1", message: "barge mic failed" });
+      deferred.emit({ type: "state", state: "idle", id: "dict-1" });
+      deferred.resolveNext();
+      await waitFor(
+        () => daemon.getState().phase === "error" && daemon.getState().error === "barge mic failed",
+      );
+      expect(deferred.state.cancels).toBeGreaterThanOrEqual(1);
+      resolveTask!({ finalMessage: "done", steps: 1 });
+      await waitFor(() => daemon.getState().phase === "idle");
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("stale events from an old dictation id are ignored while a new one listens", async () => {
+    const { dir, paths } = makePaths();
+    const { voice, state: voiceState, emit } = makeVoice();
+    voiceState.ids = ["dict-1", "dict-2"];
+    const transcripts: string[] = [];
+    const daemon = createDaemon({
+      config: noBarge(),
+      paths,
+      voice,
+      sleep: async () => {},
+      createRunner: () => async (transcript: string) => {
+        transcripts.push(transcript);
+        return { finalMessage: "done", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "listening");
+      expect(voiceState.starts).toBe(1);
+      await sendControlCommand(paths.controlSocket, "stop");
+      await waitFor(() => daemon.getState().phase === "idle" && voiceState.cancels >= 1);
+
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "listening");
+      expect(voiceState.starts).toBe(2);
+
+      emit({ type: "state", state: "idle", id: "dict-1" });
+      emit({ type: "result", id: "dict-1", transcript: "stale result" });
+      emit({ type: "error", id: "dict-1", message: "stale error" });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(daemon.getState().phase).toBe("listening");
+      expect(voiceState.stops).toBe(0);
+      expect(transcripts).toEqual([]);
+
+      emit({ type: "state", state: "idle", id: "dict-2" });
+      await waitFor(() => transcripts.includes("hello"));
+      expect(transcripts).toEqual(["hello"]);
+      expect(voiceState.stops).toBe(1);
+      await waitFor(() => daemon.getState().phase === "idle");
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("speech-start is ignored when barge-in is not armed", async () => {
     const { dir, paths } = makePaths();
     const { voice, state: voiceState, emit } = makeVoice();
@@ -1522,6 +1704,7 @@ describe("DiveDaemon", () => {
   test("error event while barge-in is armed clears barge armed and surfaces the error", async () => {
     const { dir, paths } = makePaths();
     const { voice, state: voiceState, emit } = makeVoice();
+    voiceState.ids = ["dict-1", "dict-2"];
     voiceState.next = { status: "ok", transcript: "first task" };
     let resolveRun: ((result: AgentResult) => void) | null = null;
     const daemon = createDaemon({
