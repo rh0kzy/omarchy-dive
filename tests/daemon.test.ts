@@ -81,6 +81,7 @@ function makeVoice() {
         state.startsWith.push(options ?? {});
         state.ops.push("start");
         if (state.failStart) throw new Error("voice broke");
+        return { id: "dict-1", state: "listening" };
       },
       stopAndTranscribe: async () => {
         state.stops += 1;
@@ -120,14 +121,14 @@ function noBarge(): Config {
 function makeDeferredVoice() {
   let handler: ((event: VoiceEvent) => void) | null = null;
   const state = { starts: 0, stops: 0, cancels: 0, ops: [] as string[] };
-  const gates: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  const gates: Array<{ resolve: (result: { id: string; state: string }) => void; reject: (error: Error) => void }> = [];
   return {
     state,
     pending: () => gates.length,
     resolveNext: () => {
       const gate = gates.shift();
       if (!gate) throw new Error("no pending start");
-      gate.resolve();
+      gate.resolve({ id: "dict-1", state: "listening" });
     },
     rejectNext: (message: string) => {
       const gate = gates.shift();
@@ -141,7 +142,7 @@ function makeDeferredVoice() {
       start: () => {
         state.starts += 1;
         state.ops.push("start");
-        return new Promise<void>((resolve, reject) => {
+        return new Promise<{ id: string; state: string }>((resolve, reject) => {
           gates.push({ resolve, reject });
         });
       },
@@ -1444,6 +1445,104 @@ describe("DiveDaemon", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(voiceState.stops).toBe(0);
       expect(daemon.getState().phase).toBe("working");
+      resolveRun!({ finalMessage: "done", steps: 1 });
+      await waitFor(() => daemon.getState().phase === "idle");
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("engine result and state idle events complete listening via stopAndTranscribe", async () => {
+    const { dir, paths } = makePaths();
+    const { voice, state: voiceState, emit } = makeVoice();
+    const transcripts: string[] = [];
+    const daemon = createDaemon({
+      config: noBarge(),
+      paths,
+      voice,
+      sleep: async () => {},
+      createRunner: () => async (transcript: string) => {
+        transcripts.push(transcript);
+        return { finalMessage: "done", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      voiceState.next = { status: "ok", transcript: "from idle event" };
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "listening");
+      emit({ type: "state", state: "idle", id: "dict-1" });
+      await waitFor(() => transcripts.includes("from idle event"));
+      expect(voiceState.stops).toBe(1);
+
+      voiceState.next = { status: "ok", transcript: "from result event" };
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "listening");
+      emit({ type: "result", id: "dict-1", transcript: "from result event" });
+      await waitFor(() => transcripts.includes("from result event"));
+      expect(voiceState.stops).toBe(2);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("engine error event clears listening/barge and stop errors surface and cancel", async () => {
+    const { dir, paths } = makePaths();
+    const { voice, state: voiceState, emit } = makeVoice();
+    const daemon = createDaemon({
+      config: noBarge(),
+      paths,
+      voice,
+      sleep: async () => {},
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "listening");
+      voiceState.next = { status: "error", message: "microphone failed" };
+      emit({ type: "error", id: "dict-1", message: "microphone failed" });
+      await waitFor(() => daemon.getState().phase === "error" && daemon.getState().error === "microphone failed");
+      expect(voiceState.stops).toBe(1);
+      expect(voiceState.cancels).toBe(1);
+
+      voiceState.next = { status: "error", message: "stop timed out" };
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "listening");
+      emit({ type: "silence" });
+      await waitFor(() => daemon.getState().phase === "error" && daemon.getState().error === "stop timed out");
+      expect(voiceState.cancels).toBe(2);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("error event while barge-in is armed clears barge armed and surfaces the error", async () => {
+    const { dir, paths } = makePaths();
+    const { voice, state: voiceState, emit } = makeVoice();
+    voiceState.next = { status: "ok", transcript: "first task" };
+    let resolveRun: ((result: AgentResult) => void) | null = null;
+    const daemon = createDaemon({
+      config: defaultConfig(),
+      paths,
+      voice,
+      sleep: async () => {},
+      createRunner: () =>
+        async () =>
+          new Promise<AgentResult>((resolve) => {
+            resolveRun = resolve;
+          }),
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, "listen");
+      await sendControlCommand(paths.controlSocket, "listen");
+      await waitFor(() => daemon.getState().phase === "working" && voiceState.starts === 2);
+      emit({ type: "error", id: "dict-2", message: "barge mic failed" });
+      await waitFor(() => daemon.getState().phase === "error" && daemon.getState().error === "barge mic failed");
+      expect(voiceState.cancels).toBe(1);
       resolveRun!({ finalMessage: "done", steps: 1 });
       await waitFor(() => daemon.getState().phase === "idle");
     } finally {

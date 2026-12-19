@@ -13,7 +13,16 @@ export type VoiceEvent =
   | { type: "level"; rmsDb: number; peakDb: number; id?: string | number }
   | { type: "speech-start"; id?: string | number }
   | { type: "silence"; id?: string | number }
-  | { type: "error"; message: string; id?: string | number };
+  | {
+      type: "result";
+      transcript: string;
+      rawTranscript?: string;
+      durationMs?: number;
+      entryId?: number;
+      processing?: unknown;
+      id?: string | number;
+    }
+  | { type: "error"; message: string; code?: string; id?: string | number };
 
 export interface DictationContext {
   application?: string;
@@ -51,9 +60,19 @@ export interface VoiceHealth {
   cleanup?: { installed: boolean; ready: boolean; downloading: boolean };
 }
 
+export interface VoiceStartResult {
+  id: string;
+  state: string;
+}
+
+export interface VoiceStopOptions {
+  print?: boolean;
+  timeoutMs?: number;
+}
+
 export interface VoiceLike {
-  start: (options?: StartOptions) => Promise<void>;
-  stopAndTranscribe: () => Promise<VoiceStopResult>;
+  start: (options?: StartOptions) => Promise<VoiceStartResult>;
+  stopAndTranscribe: (options?: VoiceStopOptions) => Promise<VoiceStopResult>;
   cancel: () => Promise<void>;
   subscribe?: (handler: (event: VoiceEvent) => void) => () => void;
 }
@@ -132,7 +151,7 @@ export class VoiceEngineClient implements VoiceLike {
     this.getContext = options.getContext ?? (() => activeWindowContext());
   }
 
-  async start(options: StartOptions = {}): Promise<void> {
+  async start(options: StartOptions = {}): Promise<VoiceStartResult> {
     const body: Record<string, unknown> = {};
     if (options.raw !== undefined) body.raw = options.raw;
     if (options.print !== undefined) body.print = options.print;
@@ -147,18 +166,31 @@ export class VoiceEngineClient implements VoiceLike {
     }
     body.context = context;
     const { startTimeoutMs } = this.voiceTimeouts();
-    await this.request<unknown>("POST", "/dictation/start", body, { timeoutMs: startTimeoutMs });
+    const result = await this.request<unknown>("POST", "/dictation/start", body, { timeoutMs: startTimeoutMs });
+    if (!isRecord(result)) {
+      throw new VoiceEngineError("Voice engine start response was invalid");
+    }
+    if (typeof result.id !== "string" || !result.id) {
+      throw new VoiceEngineError("Voice engine start response had no id");
+    }
+    if (typeof result.state !== "string" || !result.state) {
+      throw new VoiceEngineError("Voice engine start response had no state");
+    }
+    return { id: result.id, state: result.state };
   }
 
-  async stopAndTranscribe(): Promise<VoiceStopResult> {
-    const { stopTimeoutMs } = this.voiceTimeouts();
+  async stopAndTranscribe(options: VoiceStopOptions = {}): Promise<VoiceStopResult> {
+    const configured = this.voiceTimeouts();
+    const stopTimeoutMs = options.timeoutMs ?? configured.stopTimeoutMs;
+    const body: Record<string, unknown> = { timeoutMs: stopTimeoutMs };
+    if (options.print !== undefined) body.print = options.print;
     try {
       return await this.withResponse(
         "/dictation/stop",
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ timeoutMs: stopTimeoutMs }),
+          body: JSON.stringify(body),
         },
         { timeoutMs: stopTimeoutMs },
         async (response) => {
@@ -332,13 +364,20 @@ export class VoiceEngineClient implements VoiceLike {
   async processText(text: string, opts: { language?: string } = {}): Promise<string> {
     const body: Record<string, unknown> = { text };
     if (opts.language !== undefined) body.language = opts.language;
-    const result = await this.request<{ text?: unknown }>("POST", "/processing?process=global", body, {
+    const result = await this.request<unknown>("POST", "/processing?process=global", body, {
       timeoutMs: 30000,
     });
-    if (!result || typeof result.text !== "string") {
-      throw new VoiceEngineError("Voice engine processing response had no text");
+    if (!isRecord(result)) {
+      throw new VoiceEngineError("Voice engine processing response was invalid");
     }
-    return result.text;
+    if (result.error !== undefined) {
+      const info = extractError(result, 200);
+      throw new VoiceEngineError(info.message, { code: info.code });
+    }
+    if (typeof result.processed !== "string") {
+      throw new VoiceEngineError("Voice engine processing response had no processed text");
+    }
+    return result.processed;
   }
 
   private voiceTimeouts(): { startTimeoutMs: number; stopTimeoutMs: number } {

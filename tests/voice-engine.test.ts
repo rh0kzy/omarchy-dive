@@ -124,7 +124,8 @@ describe("VoiceEngineClient", () => {
       autoStop: { enabled: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 },
       context: { application: "kitty", windowTitle: "zsh", source: "dictation" },
     };
-    await harness.client.start(options);
+    const started = await harness.client.start(options);
+    expect(started).toEqual({ id: "d1", state: "listening" });
     expect(harness.requests.length).toBe(1);
     const request = harness.requests[0];
     expect(request.method).toBe("POST");
@@ -138,7 +139,8 @@ describe("VoiceEngineClient", () => {
     const harness = createHarness(() => jsonResponse({ id: "d1", state: "listening" }), {
       getContext: async () => ({ application: "firefox", windowTitle: "docs" }),
     });
-    await harness.client.start({ raw: true, print: false });
+    const started = await harness.client.start({ raw: true, print: false });
+    expect(started).toEqual({ id: "d1", state: "listening" });
     expect(JSON.parse(harness.requests[0].body)).toEqual({
       raw: true,
       print: false,
@@ -420,7 +422,8 @@ describe("VoiceEngineClient", () => {
     const harness = createHarness(async (request, recorded) => {
       const url = new URL(request.url);
       if (recorded.pathname === "/processing") {
-        return jsonResponse({ text: "Hello.", processed: "Hello." });
+        // The engine returns the raw input as `text` and the processed result as `processed`.
+        return jsonResponse({ text: "hi", processed: "Hello." });
       }
       if (recorded.pathname === "/transcriptions") {
         transcriptionBody = new Uint8Array(await request.arrayBuffer());
@@ -456,6 +459,102 @@ describe("VoiceEngineClient", () => {
     expect(transcription.headers["content-type"]).toBe("audio/wav");
     expect(transcription.headers.authorization).toBe("Bearer secret-token");
     expect(Array.from(transcriptionBody ?? [])).toEqual(Array.from(wav));
+  });
+
+  test("contract: Rust /processing shape returns processed, not raw text, and rejects error envelopes", async () => {
+    let mode: "ok" | "envelope" | "missing" = "ok";
+    const harness = createHarness((_request, recorded) => {
+      if (recorded.pathname !== "/processing") return jsonResponse({}, 404);
+      if (mode === "ok") return jsonResponse({ text: "teh raw", processed: "the processed" });
+      if (mode === "envelope") {
+        return jsonResponse({ error: { code: "processing-failed", message: "cleanup exploded" } });
+      }
+      return jsonResponse({ text: "teh raw" });
+    });
+    expect(await harness.client.processText("teh raw")).toBe("the processed");
+    mode = "envelope";
+    let envelopeError: unknown = null;
+    try {
+      await harness.client.processText("teh raw");
+    } catch (error) {
+      envelopeError = error;
+    }
+    expect(envelopeError).toBeInstanceOf(VoiceEngineError);
+    expect((envelopeError as Error).message).toContain("cleanup exploded");
+    mode = "missing";
+    let missingError: unknown = null;
+    try {
+      await harness.client.processText("teh raw");
+    } catch (error) {
+      missingError = error;
+    }
+    expect(missingError).toBeInstanceOf(VoiceEngineError);
+    expect((missingError as Error).message).toContain("processed");
+  });
+
+  test("contract: start validates and returns the engine {id,state} shape", async () => {
+    const harness = createHarness(() => jsonResponse({ id: "dict-9", state: "listening" }));
+    expect(await harness.client.start()).toEqual({ id: "dict-9", state: "listening" });
+
+    const invalid = createHarness(() => jsonResponse({ state: "listening" }));
+    let invalidError: unknown = null;
+    try {
+      await invalid.client.start();
+    } catch (error) {
+      invalidError = error;
+    }
+    expect(invalidError).toBeInstanceOf(VoiceEngineError);
+    expect((invalidError as Error).message).toContain("id");
+  });
+
+  test("contract: SSE events use the Rust result/error/state idle shapes", async () => {
+    const harness = createHarness(() => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const encoder = new TextEncoder();
+          const events = [
+            { type: "state", state: "listening", id: "7" },
+            {
+              type: "result",
+              id: "7",
+              transcript: "Hello.",
+              rawTranscript: "hello",
+              durationMs: 500,
+              entryId: 3,
+            },
+            { type: "state", state: "idle", id: "7" },
+            { type: "error", code: "microphone-lost", message: "device gone", id: "8" },
+          ];
+          for (const event of events) {
+            controller.enqueue(encoder.encode("data: " + JSON.stringify(event) + "\n\n"));
+          }
+          controller.close();
+        },
+      });
+      return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+    });
+    const events: VoiceEvent[] = [];
+    const unsubscribe = harness.client.subscribe((event) => events.push(event));
+    await waitFor(() => events.length === 4);
+    unsubscribe();
+    expect(events[1]).toEqual({
+      type: "result",
+      id: "7",
+      transcript: "Hello.",
+      rawTranscript: "hello",
+      durationMs: 500,
+      entryId: 3,
+    });
+    expect(events[2]).toEqual({ type: "state", state: "idle", id: "7" });
+    expect(events[3]).toEqual({ type: "error", code: "microphone-lost", message: "device gone", id: "8" });
+  });
+
+  test("stopAndTranscribe sends the print flag when asked and keeps timeout-only body otherwise", async () => {
+    const harness = createHarness(() => jsonResponse({ status: "ok", transcript: "hi" }));
+    await harness.client.stopAndTranscribe({ print: true });
+    expect(JSON.parse(harness.requests[0].body)).toEqual({ timeoutMs: 65000, print: true });
+    await harness.client.stopAndTranscribe();
+    expect(JSON.parse(harness.requests[1].body)).toEqual({ timeoutMs: 65000 });
   });
 
   test("health GETs /health with auth", async () => {

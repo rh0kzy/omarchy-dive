@@ -16,6 +16,7 @@ import {
   VoiceEngineClient,
   VoiceEvent,
   VoiceLike,
+  VoiceStartResult,
   VoiceStopResult,
 } from "./voice-engine";
 import { ConfirmationRequest, ControlRequest, ControlResponse, makeState, DiveState, StatePatch, startControlServer, writeState } from "./state";
@@ -284,7 +285,7 @@ export class DiveDaemon {
     return next;
   }
 
-  private startVoice(options: StartOptions): Promise<void> {
+  private startVoice(options: StartOptions): Promise<VoiceStartResult> {
     this.voiceStarting += 1;
     return this.queueVoice(async () => {
       let context = options.context;
@@ -295,7 +296,7 @@ export class DiveDaemon {
           context = {};
         }
       }
-      await this.voice.start({
+      return await this.voice.start({
         ...options,
         autoStop: options.autoStop ?? voiceAutoStop(this.config.voice),
         context,
@@ -351,11 +352,48 @@ export class DiveDaemon {
       if (this.listening) this.transcribeListening();
       return;
     }
-    if (event.type === "error") {
-      // Transient engine errors do not write state; stop failures surface through finishTranscript.
+    if (event.type === "result") {
+      if (this.listening) {
+        this.transcribeListening();
+      } else if (this.bargeArmed) {
+        this.bargeArmed = false;
+      }
       return;
     }
-    // partial, level and state events do not change daemon state.
+    if (event.type === "state") {
+      if (event.state === "idle") {
+        if (this.listening) {
+          this.transcribeListening();
+        } else if (this.bargeArmed) {
+          this.bargeArmed = false;
+        }
+      }
+      return;
+    }
+    if (event.type === "error") {
+      const message =
+        typeof event.message === "string" && event.message.trim()
+          ? event.message.trim()
+          : typeof event.code === "string" && event.code
+            ? event.code
+            : "voice engine error";
+      if (this.listening) {
+        this.transcribeListening();
+      } else if (this.bargeArmed) {
+        this.bargeArmed = false;
+        this.setState({
+          phase: "error",
+          error: message,
+          message: undefined,
+          action: undefined,
+          annotations: [],
+          hideHud: false,
+        });
+        void this.queueVoice(() => this.voice.cancel()).catch(() => {});
+      }
+      return;
+    }
+    // partial and level events do not change daemon state.
   }
 
   private transcribeListening(): ControlResponse {
@@ -538,6 +576,7 @@ export class DiveDaemon {
       action: undefined,
       annotations: [],
     });
+    void this.queueVoice(() => this.voice.cancel()).catch(() => {});
   }
 
   private startQuickTask(

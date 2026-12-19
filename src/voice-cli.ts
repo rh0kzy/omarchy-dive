@@ -41,6 +41,12 @@ export interface StartOptionsLike {
   context?: DictationContextLike;
 }
 
+export interface VoiceStartResultLike {
+  id?: string;
+  state?: string;
+  [key: string]: unknown;
+}
+
 export interface VoiceHealthLike {
   status?: string;
   version?: string;
@@ -88,7 +94,7 @@ export interface VoiceCliClient {
     body?: unknown,
     opts?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<T>;
-  start(options?: StartOptionsLike): Promise<unknown>;
+  start(options?: StartOptionsLike): Promise<VoiceStartResultLike>;
   stopAndTranscribe(options?: { print?: boolean; timeoutMs?: number }): Promise<VoiceStopResultLike>;
   cancel(): Promise<unknown>;
   subscribe?(handler: (event: VoiceEventLike) => void): () => void;
@@ -216,8 +222,8 @@ interface RawEngineClient {
     body?: unknown,
     opts?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<T>;
-  start(options?: StartOptionsLike): Promise<unknown>;
-  stopAndTranscribe(): Promise<VoiceStopResultLike>;
+  start(options?: StartOptionsLike): Promise<VoiceStartResultLike>;
+  stopAndTranscribe(options?: { print?: boolean; timeoutMs?: number }): Promise<VoiceStopResultLike>;
   cancel(): Promise<unknown>;
   subscribe?(handler: (event: VoiceEventLike) => void): () => void;
   prepareModel?(
@@ -372,8 +378,15 @@ function wrapEngineClient(raw: RawEngineClient, paths: VoiceCliPaths): VoiceCliC
   const client: VoiceCliClient = {
     health: () => raw.health(),
     request: (method, path, body, opts) => raw.request(method, path, body, opts),
-    start: (options) => raw.start(options),
-    stopAndTranscribe: () => raw.stopAndTranscribe(),
+    start: async (options) => {
+      const result = await raw.start(options);
+      if (!isPlainObject(result)) return {};
+      const parsed: VoiceStartResultLike = { ...result };
+      if (typeof result.id === "string") parsed.id = result.id;
+      if (typeof result.state === "string") parsed.state = result.state;
+      return parsed;
+    },
+    stopAndTranscribe: (options) => raw.stopAndTranscribe(options),
     cancel: () => raw.cancel(),
   };
   if (typeof raw.subscribe === "function") {
@@ -851,6 +864,14 @@ function createTerminationWatcher(): { promise: Promise<void>; dispose: () => vo
   return { promise, dispose };
 }
 
+async function cancelQuietly(deps: VoiceCliDeps): Promise<void> {
+  try {
+    await deps.client.cancel();
+  } catch {
+    // best effort
+  }
+}
+
 async function runDictationStart(raw: boolean, print: boolean, deps: VoiceCliDeps): Promise<number> {
   const autoStop = voiceAutoStop(deps.config);
   const context = deps.getContext ? await deps.getContext() : await defaultActiveWindowContext(deps.run);
@@ -858,13 +879,13 @@ async function runDictationStart(raw: boolean, print: boolean, deps: VoiceCliDep
   let activeId: string | undefined;
   let activeIdReady = false;
   const pendingEvents: VoiceEventLike[] = [];
-  let eventOutcome: "silence" | "error" | undefined;
+  let eventOutcome: "done" | "error" | undefined;
   let eventError: string | undefined;
   let resolveEvent: (() => void) | undefined;
   const eventPromise = new Promise<void>((resolve) => {
     resolveEvent = resolve;
   });
-  const finishEvent = (outcome: "silence" | "error", message?: string): void => {
+  const finishEvent = (outcome: "done" | "error", message?: string): void => {
     if (eventOutcome) return;
     eventOutcome = outcome;
     if (outcome === "error") eventError = message;
@@ -878,8 +899,16 @@ async function runDictationStart(raw: boolean, print: boolean, deps: VoiceCliDep
       finishEvent("error", voiceEventErrorMessage(event));
       return;
     }
+    if (event.type === "result") {
+      finishEvent("done");
+      return;
+    }
+    if (event.type === "state" && event.state === "idle") {
+      finishEvent("done");
+      return;
+    }
     if (event.type === "silence" && autoStop.enabled) {
-      finishEvent("silence");
+      finishEvent("done");
     }
   };
   const canSubscribe = typeof deps.client.subscribe === "function";
@@ -896,8 +925,10 @@ async function runDictationStart(raw: boolean, print: boolean, deps: VoiceCliDep
     });
   }
   let termination: { promise: Promise<void>; dispose: () => void } | undefined;
+  let started = false;
   try {
     const startResult = await deps.client.start({ raw, print, autoStop, context });
+    started = true;
     activeId = extractId(startResult);
     activeIdReady = true;
     for (const event of pendingEvents.splice(0)) evaluateEvent(event);
@@ -933,8 +964,12 @@ async function runDictationStart(raw: boolean, print: boolean, deps: VoiceCliDep
       }
       if (eventOutcome === "error") throw new Error(eventError ?? "voice engine error");
     }
-    const result = await deps.client.stopAndTranscribe();
+    const result = await deps.client.stopAndTranscribe(print ? { print: true } : undefined);
+    if (result && result.status === "error") await cancelQuietly(deps);
     return await outputStopResult(result, print, deps);
+  } catch (error) {
+    if (started) await cancelQuietly(deps);
+    throw error;
   } finally {
     if (termination) termination.dispose();
     if (unsubscribe) unsubscribe();
@@ -947,7 +982,14 @@ function waitForTerminationSignal(): Promise<void> {
 }
 
 async function runDictationStop(print: boolean, deps: VoiceCliDeps): Promise<number> {
-  const result = await deps.client.stopAndTranscribe();
+  let result: VoiceStopResultLike;
+  try {
+    result = await deps.client.stopAndTranscribe(print ? { print: true } : undefined);
+  } catch (error) {
+    await cancelQuietly(deps);
+    throw error;
+  }
+  if (result && result.status === "error") await cancelQuietly(deps);
   return await outputStopResult(result, print, deps);
 }
 
@@ -1155,13 +1197,71 @@ function formatModelList(data: unknown): string {
   return lines.join("\n");
 }
 
-function updateVoiceSelection(deps: VoiceCliDeps, model: string, language: string | undefined): VoiceEngineConfig {
+const KNOWN_LANGUAGES = new Set([
+  "auto",
+  "en", "zh", "yue", "ja", "ko", "es", "fr", "de", "pt", "it", "ar", "hi", "bn", "vi", "ru",
+  "uk", "nl", "pl", "tr", "sv", "da", "no", "fi", "cs", "el", "ro", "hu", "id", "ms", "th",
+  "fa", "he", "bg", "hr", "et", "lv", "lt", "mt", "sk", "sl", "mk", "fil", "km", "az", "ca",
+  "nb", "nn", "ta", "ur", "la", "mi", "ml", "cy", "te", "sr", "kn", "br", "eu", "is", "hy",
+  "ne", "mn", "bs", "kk", "sq", "sw", "gl", "mr", "pa", "si", "sn", "yo", "so", "af", "oc",
+  "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo", "ht", "ps", "tk", "sa", "lb",
+  "my", "bo", "tl", "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su",
+]);
+
+function modelRowLanguages(model: Record<string, unknown>): string[] {
+  if (!Array.isArray(model.languages)) return ["*"];
+  const languages = model.languages.filter(
+    (language): language is string => typeof language === "string" && language.length > 0,
+  );
+  return languages.length > 0 ? languages : ["*"];
+}
+
+function modelSupportsLanguage(languages: string[], language: string): boolean {
+  if (!KNOWN_LANGUAGES.has(language)) return false;
+  if (language === "auto") return languages.includes("auto");
+  return languages.includes("*") || languages.includes(language);
+}
+
+function resolveModelLanguage(
+  languages: string[],
+  currentLanguage: string,
+  explicit: string | undefined,
+): { language?: string; issue?: "unknown" | "unsupported" } {
+  if (explicit !== undefined) {
+    if (!KNOWN_LANGUAGES.has(explicit)) return { issue: "unknown" };
+    if (!modelSupportsLanguage(languages, explicit)) return { issue: "unsupported" };
+    return { language: explicit };
+  }
+  if (modelSupportsLanguage(languages, currentLanguage)) return { language: currentLanguage };
+  if (modelSupportsLanguage(languages, "en")) return { language: "en" };
+  for (const language of languages) {
+    if (language === "*") continue;
+    if (modelSupportsLanguage(languages, language)) return { language };
+  }
+  return { language: "en" };
+}
+
+function reportLanguageIssue(
+  deps: VoiceCliDeps,
+  modelId: string,
+  language: string | undefined,
+  issue: "unknown" | "unsupported",
+): number {
+  if (issue === "unknown") {
+    deps.stderr("unknown language " + String(language) + " (use a code such as en, es or auto)\n");
+  } else {
+    deps.stderr("model " + modelId + " does not support language " + String(language) + "\n");
+  }
+  return 1;
+}
+
+function updateVoiceSelection(deps: VoiceCliDeps, model: string, language: string): VoiceEngineConfig {
   return updateVoiceConfig(deps.paths.voiceConfigPath, (config) => ({
     ...config,
     transcription: {
       ...config.transcription,
       model,
-      ...(language !== undefined ? { language } : {}),
+      language,
     },
   }));
 }
@@ -1187,14 +1287,19 @@ async function commandModel(args: string[], deps: VoiceCliDeps): Promise<number>
     const data = await deps.client.request<unknown>("GET", "/models");
     const models = extractModels(data);
     const found = models.find((model) => isPlainObject(model) && model.id === id);
-    if (!found || !isPlainObject(found) || found.installed !== true) {
+    if (!found || !isPlainObject(found) || found.ready !== true) {
       deps.stderr(
-        "model " + id + " is not installed (run: omarchy-dive voice model install " + id + ")\n",
+        "model " + id + " is not installed or ready (run: omarchy-dive voice model install " + id + ")\n",
       );
       return 1;
     }
-    updateVoiceSelection(deps, id, language);
-    deps.stdout("selected model " + id + (language ? " (language " + language + ")" : "") + "\n");
+    const currentLanguage = loadVoiceConfig(deps.paths.voiceConfigPath).transcription.language;
+    const resolved = resolveModelLanguage(modelRowLanguages(found), currentLanguage, language);
+    if (resolved.issue !== undefined || resolved.language === undefined) {
+      return reportLanguageIssue(deps, id, language ?? currentLanguage, resolved.issue ?? "unsupported");
+    }
+    updateVoiceSelection(deps, id, resolved.language);
+    deps.stdout("selected model " + id + " (language " + resolved.language + ")\n");
     return 0;
   }
   if (sub === "switch") {
@@ -1316,6 +1421,18 @@ async function prepareAndSelectModel(
   language: string | undefined,
   deps: VoiceCliDeps,
 ): Promise<number> {
+  const data = await deps.client.request<unknown>("GET", "/models");
+  const found = extractModels(data).find((model) => isPlainObject(model) && model.id === id);
+  if (!found || !isPlainObject(found)) {
+    deps.stderr("model " + id + " is not available in the model list\n");
+    return 1;
+  }
+  const currentLanguage = loadVoiceConfig(deps.paths.voiceConfigPath).transcription.language;
+  const resolved = resolveModelLanguage(modelRowLanguages(found), currentLanguage, language);
+  if (resolved.issue !== undefined || resolved.language === undefined) {
+    return reportLanguageIssue(deps, id, language ?? currentLanguage, resolved.issue ?? "unsupported");
+  }
+  const effectiveLanguage = resolved.language;
   let failure: string | undefined;
   let terminalOk = false;
   let usedEventStream = false;
@@ -1331,12 +1448,12 @@ async function prepareAndSelectModel(
   const path =
     "/models/" +
     encodeURIComponent(id) +
-    "/prepare" +
-    (language !== undefined ? "?language=" + encodeURIComponent(language) : "");
+    "/prepare?language=" +
+    encodeURIComponent(effectiveLanguage);
   try {
     if (typeof deps.client.prepareModel === "function") {
       usedEventStream = true;
-      await deps.client.prepareModel(id, language, onEvent);
+      await deps.client.prepareModel(id, effectiveLanguage, onEvent);
     } else if (typeof deps.client.streamSse === "function") {
       usedEventStream = true;
       await deps.client.streamSse("POST", path, onEvent);
@@ -1351,11 +1468,11 @@ async function prepareAndSelectModel(
   if (usedEventStream && !terminalOk) {
     throw new Error("model prepare ended without an ok event for " + id);
   }
-  updateVoiceSelection(deps, id, language);
+  updateVoiceSelection(deps, id, effectiveLanguage);
   if (action === "install") {
-    deps.stdout("installed model " + id + (language ? " (language " + language + ")" : "") + "\n");
+    deps.stdout("installed model " + id + " (language " + effectiveLanguage + ")\n");
   } else {
-    deps.stdout("switched to model " + id + (language ? " (language " + language + ")" : "") + "\n");
+    deps.stdout("switched to model " + id + " (language " + effectiveLanguage + ")\n");
   }
   return 0;
 }
@@ -1710,6 +1827,18 @@ async function commandCommands(args: string[], deps: VoiceCliDeps): Promise<numb
         : typeof data.status === "string" && data.status
           ? data.status
           : "ok";
+    if (sub === "check") {
+      const parts: string[] = [];
+      parts.push("loaded=" + (typeof data.loaded === "boolean" ? String(data.loaded) : "unknown"));
+      if (typeof data.error === "string" && data.error) parts.push("error=" + data.error);
+      parts.push("trusted=" + (typeof data.trusted === "boolean" ? String(data.trusted) : "unknown"));
+      const pending = Array.isArray(data.pendingPermissions)
+        ? data.pendingPermissions.map((entry) => String(entry))
+        : [];
+      parts.push("pendingPermissions=" + (pending.length > 0 ? pending.join(", ") : "none"));
+      deps.stdout("commands " + sub + ": " + message + " " + parts.join(" ") + "\n");
+      return 0;
+    }
     deps.stdout("commands " + sub + ": " + message + "\n");
     return 0;
   }
