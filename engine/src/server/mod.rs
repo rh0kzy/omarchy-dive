@@ -8,7 +8,11 @@
 pub mod auth;
 pub mod discovery;
 pub mod http;
+pub mod models;
+pub mod processing;
+pub mod transcriptions;
 
+use std::io::Read;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +30,7 @@ use crate::dictation::controller::DictationController;
 use crate::dictation::events::{DictationState, DictationStatus};
 use crate::history::History;
 use crate::paths::EnginePaths;
+use crate::transforms::TransformationClient;
 
 use auth::authorize;
 use discovery::{DiscoveryDocument, DiscoveryLease, generate_token};
@@ -48,7 +53,7 @@ const HTTP_WORKERS: usize = 4;
 const CONNECTION_QUEUE_CAPACITY: usize = 16;
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-type Streaming = Box<dyn FnOnce(&mut TcpStream, &Arc<HttpContext>) + Send>;
+pub(super) type Streaming = Box<dyn FnOnce(&mut TcpStream, &Arc<HttpContext>) + Send>;
 
 /// Shared state behind one server instance. Fields used by later route modules
 /// are added by the server wiring in the same crate.
@@ -58,6 +63,13 @@ pub(super) struct HttpContext {
     pub(super) config: Mutex<EngineConfig>,
     pub(super) controller: Option<DictationController>,
     pub(super) history: History,
+    pub(super) transforms: Arc<TransformationClient>,
+    pub(super) processing: processing::Processing,
+    pub(super) transcribe: transcriptions::TranscribeFn,
+    pub(super) model_ready: transcriptions::ModelReadyFn,
+    pub(super) prepare: Arc<models::PrepareState>,
+    pub(super) prepare_backend: models::PrepareBackend,
+    pub(super) cleanup_prepare: models::CleanupPrepareBackend,
     pub(super) shutdown: Arc<AtomicBool>,
     pub(super) stream_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
@@ -93,11 +105,12 @@ impl HttpContext {
     }
 }
 
-/// What a request handler returns: an immediate response or a long-lived
-/// streaming response that runs on its own thread.
-enum RequestAction {
+/// What a request handler returns: an immediate response, a long-lived
+/// streaming response that runs on its own thread, or a dropped connection.
+pub(super) enum RequestAction {
     Respond(HttpResponse),
     Stream(Streaming),
+    Close,
 }
 
 /// Options for embedding the server in tests or a custom host.
@@ -105,6 +118,12 @@ pub struct ServerOptions {
     pub publish_discovery: bool,
     pub controller: Option<DictationController>,
     pub history: Option<History>,
+    pub transforms: Option<Arc<TransformationClient>>,
+    pub api_processor: Option<Arc<dyn processing::ApiProcessor>>,
+    pub transcribe: Option<transcriptions::TranscribeFn>,
+    pub model_ready: Option<transcriptions::ModelReadyFn>,
+    pub prepare_backend: Option<models::PrepareBackend>,
+    pub cleanup_prepare: Option<models::CleanupPrepareBackend>,
 }
 
 impl Default for ServerOptions {
@@ -113,6 +132,12 @@ impl Default for ServerOptions {
             publish_discovery: true,
             controller: None,
             history: None,
+            transforms: None,
+            api_processor: None,
+            transcribe: None,
+            model_ready: None,
+            prepare_backend: None,
+            cleanup_prepare: None,
         }
     }
 }
@@ -152,6 +177,28 @@ impl Server {
         let history = options
             .history
             .unwrap_or_else(|| History::from_paths(&paths, config.history_retention));
+        let transforms = options
+            .transforms
+            .unwrap_or_else(|| Arc::new(TransformationClient::from_paths(&paths)));
+        let api_processor = options.api_processor.unwrap_or_else(|| {
+            Arc::new(processing::DefaultApiProcessor::from_paths(
+                &paths,
+                transforms.clone(),
+            ))
+        });
+        let processing = processing::Processing::new(api_processor);
+        let transcribe = options
+            .transcribe
+            .unwrap_or_else(transcriptions::default_backend);
+        let model_ready = options
+            .model_ready
+            .unwrap_or_else(|| Arc::new(transcriptions::default_model_ready));
+        let prepare_backend = options
+            .prepare_backend
+            .unwrap_or_else(|| Arc::new(models::default_prepare));
+        let cleanup_prepare = options
+            .cleanup_prepare
+            .unwrap_or_else(|| Arc::new(models::default_cleanup_prepare));
         let shutdown = Arc::new(AtomicBool::new(false));
         let stream_threads = Arc::new(Mutex::new(Vec::new()));
         let context = Arc::new(HttpContext {
@@ -160,6 +207,13 @@ impl Server {
             config: Mutex::new(config),
             controller: options.controller,
             history,
+            transforms,
+            processing,
+            transcribe,
+            model_ready,
+            prepare: Arc::new(models::PrepareState::default()),
+            prepare_backend,
+            cleanup_prepare,
             shutdown: shutdown.clone(),
             stream_threads: stream_threads.clone(),
         });
@@ -348,6 +402,23 @@ fn prepare_connection(stream: &TcpStream) -> std::io::Result<()> {
     stream.set_write_timeout(Some(CONNECTION_TIMEOUT))
 }
 
+fn drain_unread_body(stream: &mut TcpStream, remaining: usize) {
+    if remaining == 0 || remaining > 256 * 1024 {
+        return;
+    }
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+    let mut left = remaining;
+    let mut buffer = [0_u8; 8 * 1024];
+    while left > 0 {
+        let read_len = left.min(buffer.len());
+        match stream.read(&mut buffer[..read_len]) {
+            Ok(0) => break,
+            Ok(read) => left -= read,
+            Err(_) => break,
+        }
+    }
+}
+
 fn spawn_streaming(
     context: &Arc<HttpContext>,
     mut stream: TcpStream,
@@ -395,7 +466,17 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
             continue;
         }
         let action = match read_request(&mut stream, &context.shutdown) {
-            Ok(request) => handle_request(request, &context),
+            Ok(request) => {
+                let unread = request
+                    .content_length
+                    .map(|length| length.saturating_sub(request.body_prefix.len()))
+                    .unwrap_or(0);
+                let action = handle_request(&mut stream, request, &context);
+                if matches!(action, RequestAction::Respond(_)) {
+                    drain_unread_body(&mut stream, unread);
+                }
+                action
+            }
             Err(RequestReadError::TooLarge) => RequestAction::Respond(HttpResponse::empty(431)),
             Err(RequestReadError::Invalid) => RequestAction::Respond(HttpResponse::empty(400)),
             Err(RequestReadError::Deadline) => RequestAction::Respond(HttpResponse::empty(408)),
@@ -414,21 +495,38 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
             RequestAction::Stream(streaming) => {
                 spawn_streaming(&context, stream, streaming);
             }
+            RequestAction::Close => {}
         }
     }
 }
 
-fn handle_request(request: HttpRequest, context: &HttpContext) -> RequestAction {
+fn handle_request(
+    stream: &mut TcpStream,
+    request: HttpRequest,
+    context: &Arc<HttpContext>,
+) -> RequestAction {
     if let Err(response) = authorize(&request, &context.token) {
         return RequestAction::Respond(response);
     }
     let path = request.path_without_query();
-    let response = match (request.method.as_str(), path) {
-        ("GET", "/health") => HttpResponse::json(200, &health(context)),
-        ("GET", "/capabilities") => HttpResponse::json(200, &capabilities()),
-        _ => HttpResponse::code(404, "not_found"),
-    };
-    RequestAction::Respond(response)
+    if let Some(action) = models::handle(stream, &request, context) {
+        return action;
+    }
+    match (request.method.as_str(), path) {
+        ("POST", "/processing") => match processing::serve(stream, &request, context) {
+            Some(response) => RequestAction::Respond(response),
+            None => RequestAction::Close,
+        },
+        ("POST", "/transcriptions") => match transcriptions::serve(stream, &request, context) {
+            Some(response) => RequestAction::Respond(response),
+            None => RequestAction::Close,
+        },
+        ("GET", "/health") => RequestAction::Respond(HttpResponse::json(200, &health(context))),
+        ("GET", "/capabilities") => {
+            RequestAction::Respond(HttpResponse::json(200, &capabilities()))
+        }
+        _ => RequestAction::Respond(HttpResponse::code(404, "not_found")),
+    }
 }
 
 #[derive(Serialize)]
@@ -818,5 +916,373 @@ mod tests {
             &[],
         );
         assert!(oversized.starts_with("HTTP/1.1 431"));
+    }
+    fn post_json_raw(port: u16, token: &str, path: &str, body: &str) -> String {
+        raw_request(
+            port,
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            ),
+            body.as_bytes(),
+        )
+    }
+
+    struct FakeApiProcessor;
+
+    impl processing::ApiProcessor for FakeApiProcessor {
+        fn process(
+            &self,
+            raw: &str,
+            language: &str,
+            context: &crate::dictation::context::ContextSnapshot,
+            _config: &EngineConfig,
+            _cancelled: &AtomicBool,
+        ) -> String {
+            format!(
+                "{raw} [{language}] {}",
+                context.application.as_deref().unwrap_or("none")
+            )
+        }
+    }
+
+    #[test]
+    fn models_and_devices_match_the_cli_shapes_and_reject_unknown_prepare() {
+        let dir = TempDir::new();
+        let server = Server::start_with(
+            dir.paths(),
+            EngineConfig::default(),
+            ServerOptions {
+                publish_discovery: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let port = server.port();
+        let token = server.token().to_owned();
+        let models = request(port, Some(&token), "GET", "/models");
+        assert!(models.starts_with("HTTP/1.1 200"), "{models}");
+        let models: serde_json::Value = serde_json::from_str(body(&models)).unwrap();
+        assert_eq!(models["models"].as_array().unwrap().len(), 21);
+        let first = &models["models"][0];
+        assert_eq!(first["id"], "parakeet_unified_en");
+        assert_eq!(first["name"], "Parakeet Unified English");
+        assert_eq!(first["languages"][0], "en");
+        assert_eq!(first["streams"], true);
+        assert_eq!(first["installed"], false);
+        assert_eq!(first["ready"], false);
+        assert_eq!(first["sizeBytes"], 731_357_568_u64);
+        assert_eq!(first["wordErrorRate"], 1.60);
+        assert_eq!(models["selected"]["model"], "parakeet_unified_en");
+        assert_eq!(models["selected"]["language"], "en");
+        assert!(models["device"].is_string());
+
+        let devices = request(port, Some(&token), "GET", "/models/devices");
+        let devices: serde_json::Value = serde_json::from_str(body(&devices)).unwrap();
+        assert_eq!(devices["selected"]["model"], "parakeet_unified_en");
+        assert!(devices["device"].is_string());
+        assert!(devices["devices"].is_array());
+
+        let unknown = request(
+            port,
+            Some(&token),
+            "POST",
+            "/models/not_a_model/prepare?language=en",
+        );
+        assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body(&unknown)).unwrap()["code"],
+            "unknown-model"
+        );
+        let malformed = post_json_raw(port, &token, "/models/import", "{not json");
+        assert!(malformed.starts_with("HTTP/1.1 400"));
+        let missing = post_json_raw(port, &token, "/models/import", "{}");
+        assert!(missing.starts_with("HTTP/1.1 400"));
+        let rename_catalog = post_json_raw(
+            port,
+            &token,
+            "/models/parakeet_v2/rename",
+            r#"{"name":"x"}"#,
+        );
+        assert!(rename_catalog.starts_with("HTTP/1.1 400"));
+        let remove_selected = request(port, Some(&token), "DELETE", "/models/parakeet_unified_en");
+        assert!(remove_selected.starts_with("HTTP/1.1 409"));
+    }
+
+    #[test]
+    fn prepare_streams_progress_in_order_and_cancel_reports_ok() {
+        let dir = TempDir::new();
+        let progress_backend: models::PrepareBackend = Arc::new(|_, _, _, _, _, progress| {
+            progress(models::PrepareProgress::Downloading {
+                downloaded_bytes: 100,
+                total_bytes: 200,
+            });
+            progress(models::PrepareProgress::Verifying);
+            progress(models::PrepareProgress::Loading);
+            Ok(())
+        });
+        let server = Server::start_with(
+            dir.paths(),
+            EngineConfig::default(),
+            ServerOptions {
+                publish_discovery: false,
+                prepare_backend: Some(progress_backend),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let port = server.port();
+        let token = server.token().to_owned();
+        let response = request(
+            port,
+            Some(&token),
+            "POST",
+            "/models/parakeet_v2/prepare?language=en",
+        );
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains("Content-Type: text/event-stream"));
+        let events: Vec<serde_json::Value> = body(&response)
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect();
+        let types: Vec<&str> = events
+            .iter()
+            .map(|event| event["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["downloading", "verifying", "loading", "ok"]);
+        assert_eq!(events[0]["downloadedBytes"], 100);
+        assert_eq!(events[0]["percent"], 50.0);
+
+        let cancel = request(port, Some(&token), "POST", "/models/cancel");
+        assert!(cancel.starts_with("HTTP/1.1 200"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body(&cancel)).unwrap()["ok"],
+            true
+        );
+    }
+
+    #[test]
+    fn prepare_is_busy_until_cancelled_and_cleanup_prepare_streams() {
+        let dir = TempDir::new();
+        let (entered, entered_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let progress_backend: models::PrepareBackend = Arc::new(move |_, _, _, _, cancel, _| {
+            entered.send(()).unwrap();
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+            if cancel.load(Ordering::Acquire) {
+                Err("model download canceled".into())
+            } else {
+                Ok(())
+            }
+        });
+        let cleanup_backend: models::CleanupPrepareBackend = Arc::new(|_, _, progress| {
+            progress(models::PrepareProgress::Downloading {
+                downloaded_bytes: 1,
+                total_bytes: 2,
+            });
+            progress(models::PrepareProgress::Verifying);
+            progress(models::PrepareProgress::Loading);
+            Ok(())
+        });
+        let server = Server::start_with(
+            dir.paths(),
+            EngineConfig::default(),
+            ServerOptions {
+                publish_discovery: false,
+                prepare_backend: Some(progress_backend),
+                cleanup_prepare: Some(cleanup_backend),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let port = server.port();
+        let token = server.token().to_owned();
+        let client_token = token.clone();
+        let prepare = std::thread::spawn(move || {
+            request(
+                port,
+                Some(&client_token),
+                "POST",
+                "/models/parakeet_v2/prepare?language=en",
+            )
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let busy = request(
+            port,
+            Some(&token),
+            "POST",
+            "/models/parakeet_v3/prepare?language=en",
+        );
+        assert!(busy.starts_with("HTTP/1.1 409"), "{busy}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body(&busy)).unwrap()["code"],
+            "prepare-busy"
+        );
+        let cancel = request(port, Some(&token), "POST", "/models/cancel");
+        assert!(cancel.starts_with("HTTP/1.1 200"));
+        drop(release);
+        let prepared = prepare.join().unwrap();
+        assert!(prepared.starts_with("HTTP/1.1 200"));
+        assert!(prepared.contains("\"type\":\"error\""));
+        assert!(prepared.contains("cancelled"));
+
+        let cleanup = request(port, Some(&token), "POST", "/models/cleanup-v3/prepare");
+        assert!(cleanup.starts_with("HTTP/1.1 200"), "{cleanup}");
+        assert!(cleanup.contains("\"type\":\"ok\""));
+        assert!(cleanup.contains("\"type\":\"downloading\""));
+    }
+
+    #[test]
+    fn processing_validates_parameters_and_runs_the_fake_processor() {
+        let dir = TempDir::new();
+        let server = Server::start_with(
+            dir.paths(),
+            EngineConfig::default(),
+            ServerOptions {
+                publish_discovery: false,
+                api_processor: Some(Arc::new(FakeApiProcessor)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let port = server.port();
+        let token = server.token().to_owned();
+        let ok = post_json_raw(
+            port,
+            &token,
+            "/processing?process=global",
+            r#"{"text":"hi","language":"de","context":{"application":"Zed"}}"#,
+        );
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body(&ok)).unwrap(),
+            serde_json::json!({ "text": "hi", "processed": "hi [de] Zed" })
+        );
+        for path in [
+            "/processing",
+            "/processing?process=local",
+            "/processing?process=global&process=global",
+            "/processing?process=global&language=bad_lang",
+        ] {
+            let bad = post_json_raw(port, &token, path, r#"{"text":"hi"}"#);
+            assert_eq!(
+                bad.lines().next().unwrap(),
+                "HTTP/1.1 400 Bad Request",
+                "{path}"
+            );
+        }
+        let malformed = post_json_raw(port, &token, "/processing?process=global", "{");
+        assert!(malformed.starts_with("HTTP/1.1 400"));
+        let missing_length = raw_request(
+            port,
+            &format!(
+                "POST /processing?process=global HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+            ),
+            &[],
+        );
+        assert!(missing_length.starts_with("HTTP/1.1 411"));
+        let too_large = raw_request(
+            port,
+            &format!(
+                "POST /processing?process=global HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                MAX_REQUEST_BYTES + 1
+            ),
+            &[],
+        );
+        assert!(too_large.starts_with("HTTP/1.1 413"));
+    }
+
+    #[test]
+    fn transcriptions_validate_audio_and_run_the_fake_backend() {
+        let dir = TempDir::new();
+        let fake_transcribe: transcriptions::TranscribeFn = Arc::new(
+            |_paths, _selection, _device, samples, timestamps, _cancel| {
+                Ok(crate::transcription::Transcript {
+                    text: format!("{} samples {timestamps:?}", samples.len()),
+                    segments: vec![crate::transcription::TranscriptSegment {
+                        start_ms: 0,
+                        end_ms: 100,
+                        text: "hello".into(),
+                    }],
+                    words: vec![],
+                })
+            },
+        );
+        let server = Server::start_with(
+            dir.paths(),
+            EngineConfig::default(),
+            ServerOptions {
+                publish_discovery: false,
+                api_processor: Some(Arc::new(FakeApiProcessor)),
+                transcribe: Some(fake_transcribe),
+                model_ready: Some(Arc::new(|_, _| true)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let port = server.port();
+        let token = server.token().to_owned();
+        let wav = crate::transcription::pieces::wav_bytes(&vec![0.1_f32; 1_600]).unwrap();
+        let wav_request = |path: &str| {
+            raw_request(
+                port,
+                &format!(
+                    "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    wav.len()
+                ),
+                &wav,
+            )
+        };
+        let ok = wav_request(
+            "/transcriptions?model=parakeet_unified_en&language=en&timestamps=segment&process=global",
+        );
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+        let ok: serde_json::Value = serde_json::from_str(body(&ok)).unwrap();
+        assert_eq!(ok["transcript"], "1600 samples Segment");
+        assert_eq!(ok["durationMs"], 100);
+        assert_eq!(ok["timestampGranularity"], "segment");
+        assert_eq!(ok["segments"][0]["endMs"], 100);
+        assert_eq!(ok["processed"], "1600 samples Segment [en] none");
+
+        let bad_wav = raw_request(
+            port,
+            &format!(
+                "POST /transcriptions?model=parakeet_unified_en&language=en HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: audio/wav\r\nContent-Length: 12\r\nConnection: close\r\n\r\n"
+            ),
+            b"not a wav!!!",
+        );
+        assert!(bad_wav.starts_with("HTTP/1.1 400"), "{bad_wav}");
+        let unsupported = raw_request(
+            port,
+            &format!(
+                "POST /transcriptions?model=parakeet_unified_en HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: audio/webm\r\nContent-Length: 4\r\nConnection: close\r\n\r\n"
+            ),
+            &[],
+        );
+        assert!(unsupported.starts_with("HTTP/1.1 415"));
+        let missing_length = raw_request(
+            port,
+            &format!(
+                "POST /transcriptions?model=parakeet_unified_en HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: audio/wav\r\nConnection: close\r\n\r\n"
+            ),
+            &[],
+        );
+        assert!(missing_length.starts_with("HTTP/1.1 411"));
+        let chunked = raw_request(
+            port,
+            &format!(
+                "POST /transcriptions?model=parakeet_unified_en HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nTransfer-Encoding: chunked\r\n\r\n"
+            ),
+            &[],
+        );
+        assert!(chunked.starts_with("HTTP/1.1 400"));
+        let bad_timestamps =
+            wav_request("/transcriptions?model=parakeet_unified_en&timestamps=char");
+        assert!(bad_timestamps.starts_with("HTTP/1.1 400"));
     }
 }
