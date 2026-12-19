@@ -1039,8 +1039,9 @@ mod tests {
             _cancelled: &AtomicBool,
         ) -> String {
             format!(
-                "{raw} [{language}] {}",
-                context.application.as_deref().unwrap_or("none")
+                "{raw} [{language}] {} {}",
+                context.application.as_deref().unwrap_or("none"),
+                context.source.as_str()
             )
         }
     }
@@ -1260,7 +1261,18 @@ mod tests {
         assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(body(&ok)).unwrap(),
-            serde_json::json!({ "text": "hi", "processed": "hi [de] Zed" })
+            serde_json::json!({ "text": "hi", "processed": "hi [de] Zed dictation" })
+        );
+        let typed = post_json_raw(
+            port,
+            &token,
+            "/processing?process=global",
+            r#"{"text":"hi","language":"de","context":{"application":"Zed","source":"typed-text"}}"#,
+        );
+        assert!(typed.starts_with("HTTP/1.1 200"), "{typed}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body(&typed)).unwrap(),
+            serde_json::json!({ "text": "hi", "processed": "hi [de] Zed typed-text" })
         );
         for path in [
             "/processing",
@@ -1346,7 +1358,7 @@ mod tests {
         assert_eq!(ok["durationMs"], 100);
         assert_eq!(ok["timestampGranularity"], "segment");
         assert_eq!(ok["segments"][0]["endMs"], 100);
-        assert_eq!(ok["processed"], "1600 samples Segment [en] none");
+        assert_eq!(ok["processed"], "1600 samples Segment [en] none dictation");
 
         let bad_wav = raw_request(
             port,
@@ -1613,6 +1625,36 @@ mod tests {
         );
         let bad_limit = request(port, Some(&token), "GET", "/history?limit=0");
         assert!(bad_limit.starts_with("HTTP/1.1 400"));
+    }
+
+    #[test]
+    fn dictation_stop_print_marks_history_printed() {
+        let dir = TempDir::new();
+        let paths = dir.paths();
+        let (server, _controller, capture, _config) = start_dictation_server(paths);
+        let port = server.port();
+        let token = server.token().to_owned();
+        let started = post_json(port, &token, "/dictation/start", "{}");
+        assert!(started.starts_with("HTTP/1.1 200"), "{started}");
+        let tone: Vec<f32> = (0..4_000)
+            .map(|index| if index % 2 == 0 { 0.25 } else { -0.25 })
+            .collect();
+        capture.push_chunk(tone);
+        let stopped = post_json(
+            port,
+            &token,
+            "/dictation/stop",
+            r#"{"timeoutMs":3000,"print":true}"#,
+        );
+        assert!(stopped.starts_with("HTTP/1.1 200"), "{stopped}");
+        let stopped: serde_json::Value = serde_json::from_str(body(&stopped)).unwrap();
+        assert_eq!(stopped["status"], "ok");
+        let history = request(port, Some(&token), "GET", "/history");
+        let history: serde_json::Value = serde_json::from_str(body(&history)).unwrap();
+        assert_eq!(history["entries"][0]["kind"], "printed");
+        let latest = request(port, Some(&token), "GET", "/history/latest");
+        let latest: serde_json::Value = serde_json::from_str(body(&latest)).unwrap();
+        assert_eq!(latest["entry"], serde_json::Value::Null);
     }
 
     fn open_events(port: u16, token: &str) -> (TcpStream, Receiver<serde_json::Value>) {

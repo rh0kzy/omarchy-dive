@@ -79,8 +79,9 @@ fn verify_installed_at(
             )));
         }
         return Err(ModelError::msg(format!(
-            "{} is no longer installed. Open Settings to download it.",
-            model.name
+            "{} is no longer installed; run `omarchy-dive voice model install {}`",
+            model.name,
+            model.id.as_str()
         )));
     }
     let directory = path.parent().expect("model directory");
@@ -502,6 +503,43 @@ mod tests {
         assert!(!path.with_extension("gguf.partial").exists());
         let canceled = AtomicBool::new(true);
         assert!(verify_installed(&paths, &model, &canceled).is_err());
+    }
+
+    #[test]
+    fn migration_style_receipt_is_trusted_and_skips_rehashing() {
+        let dir = TempDir::new();
+        let paths = dir.paths();
+        let content = b"migrated catalog model bytes";
+        let model = fixture(content);
+        fs::create_dir_all(&paths.models_dir).unwrap();
+        let path = model_path(&paths, &model);
+        // Same byte length as the artifact but different content: trusting the
+        // migration receipt must short-circuit hashing.
+        fs::write(&path, vec![b'x'; content.len()]).unwrap();
+        let metadata = fs::metadata(&path).unwrap();
+        let modified_ns = verify::modified_ns(&metadata).unwrap();
+        let receipt_json = format!(
+            r#"{{"bytes":{},"sha256":"{}","modified_ns":{}}}"#,
+            content.len(),
+            sha256_hex(content),
+            modified_ns
+        );
+        fs::write(receipt_path(&path), &receipt_json).unwrap();
+        let parsed: verify::VerificationReceipt = serde_json::from_str(&receipt_json).unwrap();
+        assert_eq!(
+            parsed,
+            verify::VerificationReceipt {
+                bytes: content.len() as u64,
+                sha256: sha256_hex(content),
+                modified_ns,
+            }
+        );
+        assert!(verify::artifact_receipt_matches(
+            &path,
+            model_artifact(&model)
+        ));
+        assert!(installed(&paths, &model));
+        assert_eq!(resolve_model_file(&paths, &model), Some(path));
     }
 
     #[test]

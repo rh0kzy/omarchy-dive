@@ -12,7 +12,7 @@ use crate::compat::TransformClient;
 use crate::config::EngineConfig;
 use crate::dictation::context::ContextSnapshot;
 use crate::dictation::modes::ModeRuntime;
-use crate::dictation::processor::{Dictionary, PipelineDeps, Source};
+use crate::dictation::processor::{Dictionary, PipelineDeps};
 use crate::paths::EnginePaths;
 use crate::rewrite::RewriteClient;
 
@@ -70,7 +70,7 @@ impl ApiProcessor for DefaultApiProcessor {
             transformations: Arc::clone(&self.transformations),
         };
         runtime
-            .process_api_cancellable(raw, language, context, cancelled, Source::Dictation, &deps)
+            .process_api_cancellable(raw, language, context, cancelled, context.source, &deps)
             .text
     }
 }
@@ -304,6 +304,57 @@ mod tests {
             assert_eq!(wanted(path), Err("invalid-request"), "{path}");
         }
         assert_eq!(wanted("/processing"), Ok(false));
+    }
+
+    #[test]
+    fn default_api_processor_honors_context_source() {
+        let root = std::env::temp_dir().join(format!(
+            "omarchy-dive-processing-source-{}",
+            std::process::id()
+        ));
+        let paths = EnginePaths {
+            config: root.join("config.json"),
+            data_dir: root.join("data"),
+            models_dir: root.join("models"),
+            legacy_hex_models_dir: root.join("legacy"),
+            history: root.join("history.json"),
+            runtime_dir: root.join("run"),
+            discovery: root.join("run/voice.json"),
+            transforms_dir: root.join("transforms"),
+        };
+        let processor =
+            DefaultApiProcessor::from_paths(&paths, Arc::new(crate::compat::NoopTransformClient));
+        let config = EngineConfig {
+            clean_up_what_i_say: false,
+            labs: crate::config::LabsSettings {
+                tech_words: true,
+                ..Default::default()
+            },
+            ..EngineConfig::default()
+        };
+        let cancelled = AtomicBool::new(false);
+        let typed = ContextSnapshot {
+            source: crate::dictation::processor::Source::TypedText,
+            ..Default::default()
+        };
+        assert_eq!(
+            processor.process("open a p r for the api", "en", &typed, &config, &cancelled),
+            "open a p r for the api"
+        );
+        let dictation = ContextSnapshot {
+            source: crate::dictation::processor::Source::Dictation,
+            ..Default::default()
+        };
+        assert_eq!(
+            processor.process(
+                "open a p r for the api",
+                "en",
+                &dictation,
+                &config,
+                &cancelled
+            ),
+            "open a PR for the API"
+        );
     }
 
     #[test]

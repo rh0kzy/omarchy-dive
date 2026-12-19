@@ -735,8 +735,9 @@ fn resolve_model_path(
     }
     crate::models::resolve_model_file(paths, definition).ok_or_else(|| {
         eyre!(
-            "{} is not installed; run `cargo run -- model install`",
-            definition.name
+            "{} is not installed; run `omarchy-dive voice model install {}`",
+            definition.name,
+            definition.id.as_str()
         )
     })
 }
