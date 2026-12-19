@@ -10,7 +10,10 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 use crate::audio::CpalAudioInput;
 use crate::compat::TransformClient;
 use crate::config::{EngineConfig, TranscriptionSelection, load_config};
-use crate::dictation::controller::{DefaultProcessor, DictationController, EngineTranscriber};
+use crate::dictation::context::ContextSnapshot;
+use crate::dictation::controller::{
+    DefaultProcessor, DictationController, EngineTranscriber, Transcriber,
+};
 use crate::history::History;
 use crate::paths::EnginePaths;
 use crate::server::{Server, ServerOptions};
@@ -118,11 +121,17 @@ fn build_production(paths: EnginePaths, config: EngineConfig) -> Result<Producti
             }
         });
 
+    let engine_for_sessions = Arc::clone(&engine);
+    let session_factory: crate::server::dictations::DictationSessionFactory = Arc::new(move || {
+        let transcriber = EngineTranscriber::new(Arc::clone(&engine_for_sessions));
+        transcriber.begin(&ContextSnapshot::default())
+    });
     let options = ServerOptions {
         controller: Some(controller.clone()),
         history: Some(history),
         transforms: Some(transforms),
         on_config: Some(on_config),
+        dictation_session_factory: Some(session_factory),
         ..Default::default()
     };
     let server = Server::start_with(paths, config, options)

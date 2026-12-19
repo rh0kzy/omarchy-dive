@@ -8,12 +8,14 @@
 pub mod auth;
 pub mod commands_api;
 pub mod dictation_api;
+pub mod dictations;
 pub mod discovery;
 pub mod events;
 pub mod history_api;
 pub mod http;
 pub mod models;
 pub mod processing;
+pub mod streams;
 pub mod transcriptions;
 
 use std::io::Read;
@@ -34,6 +36,7 @@ use crate::dictation::controller::DictationController;
 use crate::dictation::events::{DictationState, DictationStatus};
 use crate::history::History;
 use crate::paths::EnginePaths;
+use crate::transcription::stream::{self, Streams};
 use crate::transforms::TransformationClient;
 
 use auth::authorize;
@@ -74,6 +77,10 @@ pub(super) struct HttpContext {
     pub(super) prepare: Arc<models::PrepareState>,
     pub(super) prepare_backend: models::PrepareBackend,
     pub(super) cleanup_prepare: models::CleanupPrepareBackend,
+    pub(super) streams: Arc<Streams>,
+    pub(super) stream_engine: stream::EngineSource,
+    pub(super) stream_lease: Duration,
+    pub(super) dictations: Arc<dictations::Dictations>,
     pub(super) on_config: Option<Arc<dyn Fn(&EngineConfig) + Send + Sync>>,
     pub(super) shutdown: Arc<AtomicBool>,
     pub(super) stream_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
@@ -133,6 +140,11 @@ pub struct ServerOptions {
     pub prepare_backend: Option<models::PrepareBackend>,
     pub cleanup_prepare: Option<models::CleanupPrepareBackend>,
     pub on_config: Option<Arc<dyn Fn(&EngineConfig) + Send + Sync>>,
+    pub(crate) streams: Option<Arc<Streams>>,
+    pub(crate) stream_engine: Option<stream::EngineSource>,
+    pub(crate) stream_lease: Option<Duration>,
+    pub(crate) dictation_lease: Option<Duration>,
+    pub(crate) dictation_session_factory: Option<dictations::DictationSessionFactory>,
 }
 
 impl Default for ServerOptions {
@@ -148,6 +160,11 @@ impl Default for ServerOptions {
             prepare_backend: None,
             cleanup_prepare: None,
             on_config: None,
+            streams: None,
+            stream_engine: None,
+            stream_lease: None,
+            dictation_lease: None,
+            dictation_session_factory: None,
         }
     }
 }
@@ -160,6 +177,7 @@ pub struct Server {
     discovery: Option<DiscoveryLease>,
     document: DiscoveryDocument,
     stream_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    dictations: Arc<dictations::Dictations>,
 }
 
 impl Server {
@@ -209,6 +227,23 @@ impl Server {
         let cleanup_prepare = options
             .cleanup_prepare
             .unwrap_or_else(|| Arc::new(models::default_cleanup_prepare));
+        let streams = options
+            .streams
+            .unwrap_or_else(|| Arc::new(Streams::default()));
+        let stream_engine = options
+            .stream_engine
+            .unwrap_or_else(|| Arc::new(crate::transcription::stream::shared_engine));
+        let stream_lease = options.stream_lease.unwrap_or_else(streams::default_lease);
+        let dictation_slot = options
+            .controller
+            .as_ref()
+            .map(DictationController::slot)
+            .unwrap_or_default();
+        let dictations = Arc::new(dictations::Dictations::new(
+            dictation_slot,
+            options.dictation_lease.unwrap_or(Duration::from_secs(10)),
+            options.dictation_session_factory,
+        ));
         let shutdown = Arc::new(AtomicBool::new(false));
         let stream_threads = Arc::new(Mutex::new(Vec::new()));
         let context = Arc::new(HttpContext {
@@ -224,6 +259,10 @@ impl Server {
             prepare: Arc::new(models::PrepareState::default()),
             prepare_backend,
             cleanup_prepare,
+            streams,
+            stream_engine,
+            stream_lease,
+            dictations: Arc::clone(&dictations),
             on_config: options.on_config,
             shutdown: shutdown.clone(),
             stream_threads: stream_threads.clone(),
@@ -268,6 +307,7 @@ impl Server {
             discovery,
             document,
             stream_threads,
+            dictations,
         })
     }
 
@@ -296,6 +336,7 @@ impl Server {
         if let Some(discovery) = &self.discovery {
             discovery.remove_if_owned();
         }
+        self.dictations.shutdown();
         self.shutdown.store(true, Ordering::Release);
         wake_acceptor(self.document.port);
         if let Some(watcher) = self.watcher.take()
@@ -417,7 +458,7 @@ fn drain_unread_body(stream: &mut TcpStream, remaining: usize) {
     if remaining == 0 || remaining > 256 * 1024 {
         return;
     }
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(20)));
     let mut left = remaining;
     let mut buffer = [0_u8; 8 * 1024];
     while left > 0 {
@@ -521,6 +562,12 @@ fn handle_request(
     }
     let path = request.path_without_query();
     if let Some(action) = models::handle(stream, &request, context) {
+        return action;
+    }
+    if let Some(action) = streams::handle(stream, &request, context) {
+        return action;
+    }
+    if let Some(action) = dictations::handle(stream, &request, context) {
         return action;
     }
     if let Some(action) = dictation_api::events_action(&request, context) {
@@ -726,6 +773,8 @@ mod tests {
     use crate::dictation::events::{DictationState, VoiceEvent};
     use crate::dictation::processor::{Processed, Source};
     use crate::history::{History, HistoryDraft, HistoryKind};
+    use crate::transcription::engine::Partial;
+    use crate::transcription::stream::{Engine, EngineSource, Live, Streams};
     use crate::transforms::TransformationClient;
 
     static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
@@ -1705,5 +1754,962 @@ mod tests {
         assert_eq!(trusted["trusted"], true);
         let bad = post_json(port, &token, "/commands/init", "{not json");
         assert!(bad.starts_with("HTTP/1.1 400"));
+    }
+    struct TestLiveState {
+        closed: Arc<AtomicBool>,
+        fed: AtomicU64,
+    }
+
+    #[derive(Default)]
+    struct TestStreamState {
+        busy: AtomicBool,
+        not_streaming: AtomicBool,
+        lives: Mutex<Vec<Arc<TestLiveState>>>,
+        offline: Mutex<Vec<usize>>,
+    }
+
+    #[derive(Clone)]
+    struct TestStreamHandle {
+        state: Arc<TestStreamState>,
+    }
+
+    impl TestStreamHandle {
+        fn new() -> Self {
+            Self {
+                state: Arc::new(TestStreamState::default()),
+            }
+        }
+
+        fn source(&self) -> EngineSource {
+            let state = Arc::clone(&self.state);
+            Arc::new(move || {
+                Ok((
+                    Box::new(TestStreamEngine {
+                        state: Arc::clone(&state),
+                    }) as Box<dyn Engine>,
+                    crate::config::TranscriptionSelection::default(),
+                ))
+            })
+        }
+
+        fn preempt(&self) {
+            self.state.busy.store(true, Ordering::SeqCst);
+            for live in self.state.lives.lock().unwrap().iter() {
+                live.closed.store(true, Ordering::SeqCst);
+            }
+        }
+
+        fn set_busy(&self, busy: bool) {
+            self.state.busy.store(busy, Ordering::SeqCst);
+        }
+
+        fn set_not_streaming(&self, value: bool) {
+            self.state.not_streaming.store(value, Ordering::SeqCst);
+        }
+
+        fn live_count(&self) -> usize {
+            self.state.lives.lock().unwrap().len()
+        }
+
+        fn fed_total(&self) -> u64 {
+            self.state
+                .lives
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|live| live.fed.load(Ordering::SeqCst))
+                .sum()
+        }
+    }
+
+    struct TestStreamEngine {
+        state: Arc<TestStreamState>,
+    }
+
+    impl Engine for TestStreamEngine {
+        fn dictation_busy(&self) -> bool {
+            self.state.busy.load(Ordering::SeqCst)
+        }
+
+        fn streams(&self) -> bool {
+            !self.state.not_streaming.load(Ordering::SeqCst)
+        }
+
+        fn holds_model(&self) -> bool {
+            true
+        }
+
+        fn begin(&self) -> Option<Box<dyn Live>> {
+            if !self.streams() {
+                return None;
+            }
+            let state = Arc::new(TestLiveState {
+                closed: Arc::new(AtomicBool::new(false)),
+                fed: AtomicU64::new(0),
+            });
+            self.state.lives.lock().unwrap().push(Arc::clone(&state));
+            Some(Box::new(TestLive(state)))
+        }
+
+        fn transcribe(&self, window: Vec<f32>, stop: &dyn Fn() -> bool) -> Result<String, String> {
+            while self.dictation_busy() {
+                if stop() {
+                    return Err("stopped".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            self.state.offline.lock().unwrap().push(window.len());
+            Ok(format!("offline {}", window.len()))
+        }
+
+        fn quitting(&self) -> bool {
+            false
+        }
+    }
+
+    struct TestLive(Arc<TestLiveState>);
+
+    impl Live for TestLive {
+        fn open(&self) -> bool {
+            !self.0.closed.load(Ordering::SeqCst)
+        }
+
+        fn feed(&mut self, samples: &[f32]) {
+            self.0.fed.fetch_add(samples.len() as u64, Ordering::SeqCst);
+        }
+
+        fn in_flight(&self) -> usize {
+            0
+        }
+
+        fn partial(&self) -> Option<Partial> {
+            Some(Partial {
+                stable: format!("heard {}", self.0.fed.load(Ordering::SeqCst)),
+                tentative: String::new(),
+            })
+        }
+
+        fn finish(self: Box<Self>) -> Result<String, String> {
+            if !self.open() {
+                return Err("preempted".into());
+            }
+            Ok(format!("live {}", self.0.fed.load(Ordering::SeqCst)))
+        }
+    }
+
+    fn owner_request(
+        port: u16,
+        token: &str,
+        method: &str,
+        path: &str,
+        header: &str,
+        owner: &str,
+        extra_headers: &str,
+        body: &[u8],
+    ) -> String {
+        raw_request(
+            port,
+            &format!(
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n{header}: {owner}\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            ),
+            body,
+        )
+    }
+
+    fn f32le(samples: &[f32]) -> Vec<u8> {
+        samples
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn streams_create_validation_lifecycle_events_and_cancel() {
+        let dir = TempDir::new();
+        let handle = TestStreamHandle::new();
+        let server = Server::start_with(
+            dir.paths(),
+            EngineConfig::default(),
+            ServerOptions {
+                publish_discovery: false,
+                stream_engine: Some(handle.source()),
+                stream_lease: Some(Duration::from_secs(10)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let port = server.port();
+        let token = server.token().to_owned();
+        for (body, status, code) in [
+            (
+                r#"{"sampleFormat":"f32le","sampleRate":44100}"#,
+                "400",
+                "unsupported-sample-rate",
+            ),
+            (
+                r#"{"sampleFormat":"wav","sampleRate":16000}"#,
+                "400",
+                "unsupported-sample-format",
+            ),
+            (r#"{"sampleRate":16000}"#, "400", "invalid-request"),
+            (
+                r#"{"sampleFormat":"f32le","sampleRate":16000,"model":"nope"}"#,
+                "400",
+                "unknown-model",
+            ),
+            (
+                r#"{"sampleFormat":"f32le","sampleRate":16000,"language":"zz"}"#,
+                "409",
+                "model-mismatch",
+            ),
+        ] {
+            let response = post_json(port, &token, "/streams", body);
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status}")),
+                "{body}: {response}"
+            );
+            assert!(response.contains(code), "{body}: {response}");
+        }
+        let too_large = raw_request(
+            port,
+            &format!(
+                "POST /streams HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                1025
+            ),
+            &[],
+        );
+        assert!(too_large.starts_with("HTTP/1.1 413"));
+
+        let created = post_json(
+            port,
+            &token,
+            "/streams",
+            r#"{"sampleFormat":"f32le","sampleRate":16000}"#,
+        );
+        assert!(created.starts_with("HTTP/1.1 201"), "{created}");
+        let created: serde_json::Value = serde_json::from_str(body(&created)).unwrap();
+        let id = created["id"].as_u64().unwrap();
+        let owner = created["ownerToken"].as_str().unwrap().to_owned();
+        assert_eq!(created["sampleRate"], 16_000);
+        assert_eq!(created["sampleFormat"], "f32le");
+        assert_eq!(created["model"], "parakeet_unified_en");
+        assert_eq!(created["language"], "en");
+        assert_eq!(created["partials"], true);
+        assert_eq!(created["leaseMs"], 10_000);
+        assert_eq!(owner.len(), 64);
+
+        let busy = post_json(
+            port,
+            &token,
+            "/streams",
+            r#"{"sampleFormat":"f32le","sampleRate":16000}"#,
+        );
+        assert!(busy.starts_with("HTTP/1.1 409"), "{busy}");
+        assert!(busy.contains("stream-busy"));
+
+        let audio_path = format!("/streams/{id}/audio");
+        let wrong_owner = owner_request(
+            port,
+            &token,
+            "POST",
+            &audio_path,
+            "X-Hex-Stream-Token",
+            "wrong",
+            "Content-Type: application/octet-stream\r\n",
+            &[],
+        );
+        assert!(wrong_owner.starts_with("HTTP/1.1 404"));
+        let wrong_type = owner_request(
+            port,
+            &token,
+            "POST",
+            &audio_path,
+            "X-Hex-Stream-Token",
+            &owner,
+            "Content-Type: audio/wav\r\n",
+            &[],
+        );
+        assert!(wrong_type.starts_with("HTTP/1.1 415"));
+        let too_large_audio = raw_request(
+            port,
+            &format!(
+                "POST {audio_path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nX-Hex-Stream-Token: {owner}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                256 * 1024 + 1
+            ),
+            &[],
+        );
+        assert!(too_large_audio.starts_with("HTTP/1.1 413"));
+        assert!(too_large_audio.contains("audio-too-large"));
+        let invalid_audio = owner_request(
+            port,
+            &token,
+            "POST",
+            &audio_path,
+            "X-Hex-Stream-Token",
+            &owner,
+            "Content-Type: application/octet-stream\r\n",
+            &[0_u8; 3],
+        );
+        assert!(invalid_audio.starts_with("HTTP/1.1 400"));
+
+        let half_second = f32le(&[0.0_f32; 8_000]);
+        let pushed = owner_request(
+            port,
+            &token,
+            "POST",
+            &audio_path,
+            "X-Hex-Stream-Token",
+            &owner,
+            "Content-Type: application/octet-stream\r\n",
+            &half_second,
+        );
+        assert!(pushed.starts_with("HTTP/1.1 204"), "{pushed}");
+        let heartbeat = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/streams/{id}/heartbeat"),
+            "X-Hex-Stream-Token",
+            &owner,
+            "",
+            &[],
+        );
+        assert!(heartbeat.starts_with("HTTP/1.1 204"), "{heartbeat}");
+
+        let finished = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/streams/{id}/finish"),
+            "X-Hex-Stream-Token",
+            &owner,
+            "",
+            &[],
+        );
+        assert!(finished.starts_with("HTTP/1.1 200"), "{finished}");
+        let finished: serde_json::Value = serde_json::from_str(body(&finished)).unwrap();
+        assert_eq!(finished["text"], "live 8000");
+        assert_eq!(finished["durationMs"], 500);
+        assert_eq!(finished["segments"][0]["endMs"], 500);
+
+        let events = owner_request(
+            port,
+            &token,
+            "GET",
+            &format!("/streams/{id}/events"),
+            "X-Hex-Stream-Token",
+            &owner,
+            "",
+            &[],
+        );
+        assert!(events.starts_with("HTTP/1.1 200"), "{events}");
+        assert!(events.contains("Content-Type: text/event-stream"));
+        let types: Vec<String> = body(&events)
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| {
+                serde_json::from_str::<serde_json::Value>(data).unwrap()["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(types, ["ready", "segment", "final"]);
+
+        let ended_audio = owner_request(
+            port,
+            &token,
+            "POST",
+            &audio_path,
+            "X-Hex-Stream-Token",
+            &owner,
+            "Content-Type: application/octet-stream\r\n",
+            &[0_u8; 4],
+        );
+        assert!(ended_audio.starts_with("HTTP/1.1 409"));
+        assert!(ended_audio.contains("stream-ended"));
+        let ended_heartbeat = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/streams/{id}/heartbeat"),
+            "X-Hex-Stream-Token",
+            &owner,
+            "",
+            &[],
+        );
+        assert!(ended_heartbeat.starts_with("HTTP/1.1 409"));
+
+        let created = post_json(
+            port,
+            &token,
+            "/streams",
+            r#"{"sampleFormat":"f32le","sampleRate":16000}"#,
+        );
+        let created: serde_json::Value = serde_json::from_str(body(&created)).unwrap();
+        let second_id = created["id"].as_u64().unwrap();
+        let second_owner = created["ownerToken"].as_str().unwrap();
+        let cancelled = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/streams/{second_id}/cancel"),
+            "X-Hex-Stream-Token",
+            second_owner,
+            "",
+            &[],
+        );
+        assert!(cancelled.starts_with("HTTP/1.1 204"), "{cancelled}");
+        let cancelled_finish = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/streams/{second_id}/finish"),
+            "X-Hex-Stream-Token",
+            second_owner,
+            "",
+            &[],
+        );
+        assert!(cancelled_finish.starts_with("HTTP/1.1 409"));
+        assert!(cancelled_finish.contains("stream-cancelled"));
+    }
+
+    fn open_sse_request(port: u16, request: &str) -> (TcpStream, Receiver<serde_json::Value>) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let reader_stream = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(reader_stream);
+        let mut line = String::new();
+        let mut status = String::new();
+        reader.read_line(&mut status).unwrap();
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        loop {
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                if let Some(data) = line.strip_prefix("data: ")
+                    && let Ok(value) = serde_json::from_str::<serde_json::Value>(data)
+                    && sender.send(value).is_err()
+                {
+                    return;
+                }
+            }
+        });
+        (stream, receiver)
+    }
+
+    fn wait_for_samples(handle: &TestStreamHandle, samples: usize) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while handle.fed_total() < samples as u64 || handle.live_count() == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for streaming engine to receive samples ({} / {samples})",
+                handle.fed_total()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn streams_live_partials_lease_expiry_and_dictation_preemption() {
+        let dir = TempDir::new();
+        let handle = TestStreamHandle::new();
+        let short = Duration::from_millis(250);
+        let server = Server::start_with(
+            dir.paths(),
+            EngineConfig::default(),
+            ServerOptions {
+                publish_discovery: false,
+                stream_engine: Some(handle.source()),
+                streams: Some(Arc::new(Streams::with_lease(short))),
+                stream_lease: Some(short),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let port = server.port();
+        let token = server.token().to_owned();
+        let create_stream = || {
+            let created = post_json(
+                port,
+                &token,
+                "/streams",
+                r#"{"sampleFormat":"f32le","sampleRate":16000}"#,
+            );
+            assert!(created.starts_with("HTTP/1.1 201"), "{created}");
+            let value: serde_json::Value = serde_json::from_str(body(&created)).unwrap();
+            (
+                value["id"].as_u64().unwrap(),
+                value["ownerToken"].as_str().unwrap().to_owned(),
+            )
+        };
+
+        // Live events: ready, partial, segment, final.
+        let (id, owner) = create_stream();
+        let (events_stream, events) = open_sse_request(
+            port,
+            &format!(
+                "GET /streams/{id}/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nX-Hex-Stream-Token: {owner}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        let ready = receive_event(&events, |event| event["type"] == "ready");
+        assert_eq!(ready["id"], id);
+        let samples = f32le(&[0.0_f32; 8_000]);
+        let pushed = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/streams/{id}/audio"),
+            "X-Hex-Stream-Token",
+            &owner,
+            "Content-Type: application/octet-stream\r\n",
+            &samples,
+        );
+        assert!(pushed.starts_with("HTTP/1.1 204"), "{pushed}");
+        wait_for_samples(&handle, 8_000);
+        let partial = receive_event(&events, |event| event["type"] == "partial");
+        assert_eq!(partial["segment"], 0);
+        assert_eq!(partial["stable"], "heard 8000");
+        let finished = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/streams/{id}/finish"),
+            "X-Hex-Stream-Token",
+            &owner,
+            "",
+            &[],
+        );
+        assert!(finished.starts_with("HTTP/1.1 200"), "{finished}");
+        let segment = receive_event(&events, |event| event["type"] == "segment");
+        assert_eq!(segment["text"], "live 8000");
+        let final_event = receive_event(&events, |event| event["type"] == "final");
+        assert_eq!(final_event["text"], "live 8000");
+        let _ = events_stream.shutdown(std::net::Shutdown::Both);
+
+        // Lease expiry ends the stream with lease-expired and frees the slot.
+        let (lapsed_id, lapsed_owner) = create_stream();
+        std::thread::sleep(Duration::from_millis(600));
+        let lapsed_finish = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/streams/{lapsed_id}/finish"),
+            "X-Hex-Stream-Token",
+            &lapsed_owner,
+            "",
+            &[],
+        );
+        assert!(lapsed_finish.starts_with("HTTP/1.1 409"), "{lapsed_finish}");
+        assert!(lapsed_finish.contains("lease-expired"), "{lapsed_finish}");
+
+        // Dictation preempts a yielding window; the window falls back offline.
+        let (preempt_id, preempt_owner) = create_stream();
+        let first = f32le(&[0.0_f32; 4_800]);
+        let pushed = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/streams/{preempt_id}/audio"),
+            "X-Hex-Stream-Token",
+            &preempt_owner,
+            "Content-Type: application/octet-stream\r\n",
+            &first,
+        );
+        assert!(pushed.starts_with("HTTP/1.1 204"), "{pushed}");
+        wait_for_samples(&handle, 4_800);
+        handle.preempt();
+        handle.set_not_streaming(true);
+        let second = f32le(&[0.0_f32; 3_200]);
+        let pushed = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/streams/{preempt_id}/audio"),
+            "X-Hex-Stream-Token",
+            &preempt_owner,
+            "Content-Type: application/octet-stream\r\n",
+            &second,
+        );
+        assert!(pushed.starts_with("HTTP/1.1 204"), "{pushed}");
+        let client_token = token.clone();
+        let client_owner = preempt_owner.clone();
+        let finish_thread = std::thread::spawn(move || {
+            owner_request(
+                port,
+                &client_token,
+                "POST",
+                &format!("/streams/{preempt_id}/finish"),
+                "X-Hex-Stream-Token",
+                &client_owner,
+                "",
+                &[],
+            )
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(!finish_thread.is_finished(), "finish ran during dictation");
+        handle.set_busy(false);
+        let finished = finish_thread.join().unwrap();
+        assert!(finished.starts_with("HTTP/1.1 200"), "{finished}");
+        let finished: serde_json::Value = serde_json::from_str(body(&finished)).unwrap();
+        assert!(
+            finished["text"].as_str().unwrap().contains("offline 8000"),
+            "{finished}"
+        );
+    }
+
+    #[derive(Default)]
+    struct TestPartialSession {
+        sent: bool,
+    }
+
+    impl crate::dictation::controller::TranscriptionSession for TestPartialSession {
+        fn feed(&mut self, _samples: &[f32]) {}
+
+        fn take_partial(&mut self) -> Option<crate::dictation::controller::PartialTranscript> {
+            if self.sent {
+                None
+            } else {
+                self.sent = true;
+                Some(crate::dictation::controller::PartialTranscript {
+                    stable: "partial".into(),
+                    tentative: String::new(),
+                })
+            }
+        }
+
+        fn finish(self: Box<Self>, _clip: Vec<f32>) -> Result<TranscriptionResult, String> {
+            Ok(TranscriptionResult {
+                text: "session words".into(),
+                language: Some("en".into()),
+                model: None,
+            })
+        }
+    }
+
+    fn start_pushed_server(
+        paths: EnginePaths,
+        lease: Duration,
+        session_factory: bool,
+    ) -> (Server, DictationController, EngineConfig) {
+        let config = EngineConfig {
+            clean_up_what_i_say: false,
+            ..EngineConfig::default()
+        };
+        let capture = FakeCapture::default();
+        let history = History::from_paths(&paths, config.history_retention);
+        let controller = DictationController::new(
+            paths.clone(),
+            config.clone(),
+            FakeInput { capture },
+            FakeTranscriber,
+        )
+        .with_processor(FakeDictationProcessor)
+        .with_history(history.clone());
+        let fake_transcribe: transcriptions::TranscribeFn = Arc::new(
+            |_paths, _selection, _device, _samples, _timestamps, _cancel| {
+                Ok(crate::transcription::Transcript {
+                    text: "raw pushed words".into(),
+                    ..Default::default()
+                })
+            },
+        );
+        let factory: Option<dictations::DictationSessionFactory> = session_factory.then(|| {
+            Arc::new(|| {
+                Some(Box::new(TestPartialSession::default())
+                    as Box<
+                        dyn crate::dictation::controller::TranscriptionSession,
+                    >)
+            }) as dictations::DictationSessionFactory
+        });
+        let server = Server::start_with(
+            paths,
+            config.clone(),
+            ServerOptions {
+                publish_discovery: false,
+                controller: Some(controller.clone()),
+                history: Some(history),
+                transforms: Some(Arc::new(TransformationClient::default())),
+                api_processor: Some(Arc::new(FakeApiProcessor)),
+                transcribe: Some(fake_transcribe),
+                dictation_lease: Some(lease),
+                dictation_session_factory: factory,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        (server, controller, config)
+    }
+
+    #[test]
+    fn dictations_push_audio_stream_levels_partials_audio_and_share_slot() {
+        let dir = TempDir::new();
+        let (server, _controller, _config) =
+            start_pushed_server(dir.paths(), Duration::from_secs(10), true);
+        let port = server.port();
+        let token = server.token().to_owned();
+
+        // Microphone dictation busy blocks pushed start, and vice versa.
+        let mic = post_json(port, &token, "/dictation/start", "{}");
+        assert!(mic.starts_with("HTTP/1.1 200"), "{mic}");
+        let blocked = post_json(port, &token, "/dictations", r#"{"source":"external"}"#);
+        assert!(blocked.starts_with("HTTP/1.1 409"), "{blocked}");
+        assert!(blocked.contains("dictation-busy"));
+        let _ = post_json(port, &token, "/dictation/cancel", "");
+
+        let started = post_json(
+            port,
+            &token,
+            "/dictations",
+            r#"{"source":"external","partials":true}"#,
+        );
+        assert!(started.starts_with("HTTP/1.1 201"), "{started}");
+        let started: serde_json::Value = serde_json::from_str(body(&started)).unwrap();
+        let id = started["id"].as_u64().unwrap();
+        let owner = started["ownerToken"].as_str().unwrap().to_owned();
+        assert_eq!(started["sampleRate"], 16_000);
+        assert_eq!(owner.len(), 64);
+        let second = post_json(port, &token, "/dictations", r#"{"source":"second"}"#);
+        assert!(second.starts_with("HTTP/1.1 409"), "{second}");
+        assert!(second.contains("dictation-busy"));
+
+        let missing_owner = request(
+            port,
+            Some(&token),
+            "GET",
+            &format!("/dictations/{id}/levels"),
+        );
+        assert!(missing_owner.starts_with("HTTP/1.1 404"), "{missing_owner}");
+        let wrong_owner = owner_request(
+            port,
+            &token,
+            "GET",
+            &format!("/dictations/{id}/levels"),
+            "X-Hex-Dictation-Token",
+            "wrong",
+            "",
+            &[],
+        );
+        assert!(wrong_owner.starts_with("HTTP/1.1 404"));
+
+        let (levels_stream, levels) = open_sse_request(
+            port,
+            &format!(
+                "GET /dictations/{id}/levels HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nX-Hex-Dictation-Token: {owner}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        let (partials_stream, partials) = open_sse_request(
+            port,
+            &format!(
+                "GET /dictations/{id}/partials HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nX-Hex-Dictation-Token: {owner}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        let second_levels = owner_request(
+            port,
+            &token,
+            "GET",
+            &format!("/dictations/{id}/levels"),
+            "X-Hex-Dictation-Token",
+            &owner,
+            "",
+            &[],
+        );
+        assert!(second_levels.starts_with("HTTP/1.1 404"));
+
+        // Attach audio tap before pushing; the pushed chunk arrives as f32le.
+        let mut audio_socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        audio_socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            audio_socket,
+            "GET /dictations/{id}/audio HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nX-Hex-Dictation-Token: {owner}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut header = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !header.ends_with(b"\r\n\r\n") {
+            let read = audio_socket.read(&mut byte).unwrap();
+            assert_eq!(read, 1);
+            header.push(byte[0]);
+        }
+        assert!(
+            header.starts_with(b"HTTP/1.1 200"),
+            "{}",
+            String::from_utf8_lossy(&header)
+        );
+        assert!(
+            String::from_utf8_lossy(&header)
+                .to_ascii_lowercase()
+                .contains("content-type: application/octet-stream")
+        );
+
+        let samples: Vec<f32> = (0..800)
+            .map(|index| if index % 2 == 0 { 0.25 } else { -0.25 })
+            .collect();
+        let bytes = f32le(&samples);
+        let pushed = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/dictations/{id}/audio"),
+            "X-Hex-Dictation-Token",
+            &owner,
+            "Content-Type: application/octet-stream\r\n",
+            &bytes,
+        );
+        assert!(pushed.starts_with("HTTP/1.1 204"), "{pushed}");
+        let level = receive_event(&levels, |event| event.get("rmsDb").is_some());
+        assert!(level["rmsDb"].is_number());
+        assert!(level["peakDb"].is_number());
+        let partial = receive_event(&partials, |_| true);
+        assert_eq!(partial["stable"], "partial");
+        assert_eq!(partial["tentative"], "");
+        let mut echoed = vec![0_u8; bytes.len()];
+        audio_socket.read_exact(&mut echoed).unwrap();
+        assert_eq!(echoed, bytes);
+        let heartbeat = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/dictations/{id}/heartbeat"),
+            "X-Hex-Dictation-Token",
+            &owner,
+            "",
+            &[],
+        );
+        assert!(heartbeat.starts_with("HTTP/1.1 204"), "{heartbeat}");
+
+        let finished = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/dictations/{id}/finish"),
+            "X-Hex-Dictation-Token",
+            &owner,
+            "",
+            &[],
+        );
+        assert!(finished.starts_with("HTTP/1.1 200"), "{finished}");
+        let finished: serde_json::Value = serde_json::from_str(body(&finished)).unwrap();
+        assert_eq!(finished["transcript"], "session words");
+        assert_eq!(finished["durationMs"], 50);
+        let _ = levels_stream.shutdown(std::net::Shutdown::Both);
+        let _ = partials_stream.shutdown(std::net::Shutdown::Both);
+        let _ = audio_socket.shutdown(std::net::Shutdown::Both);
+
+        // Without partials the raw backend finishes the clip, and cancel works.
+        let started = post_json(port, &token, "/dictations", r#"{"source":"raw"}"#);
+        let started: serde_json::Value = serde_json::from_str(body(&started)).unwrap();
+        let raw_id = started["id"].as_u64().unwrap();
+        let raw_owner = started["ownerToken"].as_str().unwrap().to_owned();
+        let pushed = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/dictations/{raw_id}/audio"),
+            "X-Hex-Dictation-Token",
+            &raw_owner,
+            "Content-Type: application/octet-stream\r\n",
+            &f32le(&[0.0_f32; 160]),
+        );
+        assert!(pushed.starts_with("HTTP/1.1 204"), "{pushed}");
+        let finished = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/dictations/{raw_id}/finish"),
+            "X-Hex-Dictation-Token",
+            &raw_owner,
+            "",
+            &[],
+        );
+        assert!(finished.starts_with("HTTP/1.1 200"), "{finished}");
+        let finished: serde_json::Value = serde_json::from_str(body(&finished)).unwrap();
+        assert_eq!(finished["transcript"], "raw pushed words");
+
+        let started = post_json(port, &token, "/dictations", r#"{"source":"cancel"}"#);
+        let started: serde_json::Value = serde_json::from_str(body(&started)).unwrap();
+        let cancel_id = started["id"].as_u64().unwrap();
+        let cancel_owner = started["ownerToken"].as_str().unwrap();
+        let cancelled = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/dictations/{cancel_id}/cancel"),
+            "X-Hex-Dictation-Token",
+            cancel_owner,
+            "",
+            &[],
+        );
+        assert!(cancelled.starts_with("HTTP/1.1 204"), "{cancelled}");
+        let cancelled_finish = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/dictations/{cancel_id}/finish"),
+            "X-Hex-Dictation-Token",
+            cancel_owner,
+            "",
+            &[],
+        );
+        assert!(
+            cancelled_finish.starts_with("HTTP/1.1 409"),
+            "{cancelled_finish}"
+        );
+        assert!(cancelled_finish.contains("dictation-cancelled"));
+    }
+
+    #[test]
+    fn dictations_lease_expires_and_releases_the_slot() {
+        let dir = TempDir::new();
+        let (server, _controller, _config) =
+            start_pushed_server(dir.paths(), Duration::from_millis(250), false);
+        let port = server.port();
+        let token = server.token().to_owned();
+        let started = post_json(port, &token, "/dictations", r#"{"source":"lease"}"#);
+        assert!(started.starts_with("HTTP/1.1 201"), "{started}");
+        let started: serde_json::Value = serde_json::from_str(body(&started)).unwrap();
+        let id = started["id"].as_u64().unwrap();
+        let owner = started["ownerToken"].as_str().unwrap().to_owned();
+        std::thread::sleep(Duration::from_millis(600));
+        let heartbeat = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/dictations/{id}/heartbeat"),
+            "X-Hex-Dictation-Token",
+            &owner,
+            "",
+            &[],
+        );
+        assert!(heartbeat.starts_with("HTTP/1.1 409"), "{heartbeat}");
+        let finished = owner_request(
+            port,
+            &token,
+            "POST",
+            &format!("/dictations/{id}/finish"),
+            "X-Hex-Dictation-Token",
+            &owner,
+            "",
+            &[],
+        );
+        assert!(finished.starts_with("HTTP/1.1 409"), "{finished}");
+        assert!(finished.contains("lease-expired"), "{finished}");
+        let next = post_json(port, &token, "/dictations", r#"{"source":"next"}"#);
+        assert!(next.starts_with("HTTP/1.1 201"), "{next}");
     }
 }
