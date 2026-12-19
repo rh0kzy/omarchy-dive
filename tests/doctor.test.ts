@@ -227,7 +227,8 @@ describe("doctor Omarchy checks", () => {
     const cleanup = checks.find((check) => check.name === "cleanup");
     expect(cleanup?.ok).toBe(false);
     expect(cleanup?.required).toBe(false);
-    expect(cleanup?.detail).toContain("omarchy-dive voice model install");
+    expect(cleanup?.detail).toContain("voice service unavailable");
+    expect(cleanup?.detail).not.toContain("omarchy-dive voice model install");
 
     const audio = checks.find((check) => check.name === "voice-audio");
     expect(audio?.ok).toBe(false);
@@ -260,7 +261,9 @@ describe("doctor Omarchy checks", () => {
     const missingCleanup = missing.find((check) => check.name === "cleanup");
     expect(missingCleanup?.ok).toBe(false);
     expect(missingCleanup?.required).toBe(false);
-    expect(missingCleanup?.detail).toContain("omarchy-dive voice model install");
+    expect(missingCleanup?.detail).toContain("auto-prepared");
+    expect(missingCleanup?.detail).toContain("/models/cleanup-v3/prepare");
+    expect(missingCleanup?.detail).not.toContain("omarchy-dive voice model install");
 
     const downloading = await runDoctor(
       doctorEnv({}, {

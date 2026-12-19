@@ -72,6 +72,32 @@ describe("voice engine documentation", () => {
     expect(readme).toContain("Parakeet");
   });
 
+  test("user-facing guidance and docs describe the local voice engine accurately", () => {
+    const cli = readRepoFile("src/cli.ts");
+    expect(cli).not.toMatch(/\bHex dictation\b/i);
+    expect(cli).toContain("Toggle voice dictation");
+
+    const install = readRepoFile("scripts/install.sh");
+    expect(install).not.toMatch(/\bHex listening\b/i);
+
+    const doctor = readRepoFile("src/doctor.ts");
+    expect(doctor).not.toMatch(/cleanup model not installed \(run omarchy-dive voice model install/);
+    expect(doctor).toContain("/models/cleanup-v3/prepare");
+
+    const transcriber = readRepoFile("engine/src/transcription/local_transcriber.rs");
+    expect(transcriber).not.toContain("cargo run -- model install");
+    expect(transcriber).toContain("omarchy-dive voice model install");
+
+    const installRust = readRepoFile("engine/src/models/install.rs");
+    expect(installRust).not.toContain("Open Settings");
+    expect(installRust).toContain("omarchy-dive voice model install");
+
+    const readme = readRepoFile("README.md");
+    expect(readme).not.toContain("copies or hardlinks");
+    expect(readme).toContain("apply <file\\|->");
+    expect(readme).toContain("`spoken_symbols`");
+  });
+
   test("installer script has no Hex or parec runtime requirement", () => {
     const install = readRepoFile("scripts/install.sh");
     for (const pattern of OLD_COMMAND_REQUIREMENTS) {

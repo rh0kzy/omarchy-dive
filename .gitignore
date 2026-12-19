@@ -23,6 +23,3 @@ engine/target/
 # Local test artifacts
 tmp/
 coverage/
-
-# Rust voice engine build output
-engine/target/

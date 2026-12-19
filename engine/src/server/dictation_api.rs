@@ -116,12 +116,11 @@ pub(super) fn handle(
                 Ok(body) => body,
                 Err(response) => return Some(RequestAction::Respond(response)),
             };
-            let _ = body.print;
             let timeout_ms = body
                 .timeout_ms
                 .unwrap_or(DEFAULT_STOP_TIMEOUT_MS)
                 .clamp(1, 10 * 60 * 1_000);
-            match controller.stop(Duration::from_millis(timeout_ms)) {
+            match controller.stop_with_print(Duration::from_millis(timeout_ms), body.print) {
                 Ok(outcome) => outcome_response(outcome),
                 Err(error) => error_response(error),
             }

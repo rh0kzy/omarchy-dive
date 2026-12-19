@@ -159,7 +159,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
       for (const event of events) {
         for (const handler of [...handlers]) handler(event);
       }
-      return options.startResult ?? { id: "dict-1", state: "listening" };
+      return (options.startResult ?? { id: "dict-1", state: "listening" }) as never;
     },
     stopAndTranscribe: async () => {
       stopCalls += 1;
@@ -419,6 +419,58 @@ describe("voice dictate", () => {
     );
   });
 
+  test("start completes on engine result and state idle events from a stop phrase", async () => {
+    await withHarness(
+      {
+        silenceEvents: [{ type: "result", id: "dict-1", transcript: "result transcript" }],
+        stopResult: { status: "ok", transcript: "cached result" },
+      },
+      async (h) => {
+        const code = await runVoiceCli(["dictate", "start"], h.deps);
+        expect(code).toBe(0);
+        expect(h.stopCalls).toBe(1);
+        expect(h.typed).toEqual(["cached result"]);
+        expect(h.cancelCalls).toBe(0);
+      },
+    );
+    await withHarness(
+      {
+        silenceEvents: [{ type: "state", state: "idle", id: "dict-1" }],
+        stopResult: { status: "ok", transcript: "idle transcript" },
+      },
+      async (h) => {
+        const code = await runVoiceCli(["dictate", "start", "--print"], h.deps);
+        expect(code).toBe(0);
+        expect(h.stopCalls).toBe(1);
+        expect(h.out).toBe("idle transcript\n");
+      },
+    );
+  });
+
+  test("start cancels the engine after an error event and a stop error result", async () => {
+    await withHarness(
+      { silenceEvents: [{ type: "error", id: "dict-1", message: "capture failed" }] },
+      async (h) => {
+        const code = await runVoiceCli(["dictate", "start"], h.deps);
+        expect(code).toBe(1);
+        expect(h.err).toContain("capture failed");
+        expect(h.cancelCalls).toBe(1);
+      },
+    );
+    await withHarness(
+      {
+        silenceEvents: [{ type: "silence", id: "dict-1" }],
+        stopResult: { status: "error", message: "timed out" },
+      },
+      async (h) => {
+        const code = await runVoiceCli(["dictate", "start"], h.deps);
+        expect(code).toBe(1);
+        expect(h.err).toContain("timed out");
+        expect(h.cancelCalls).toBe(1);
+      },
+    );
+  });
+
   test("start times out when silence never arrives", async () => {
     const base = defaultConfig();
     const config: Config = {
@@ -673,13 +725,13 @@ describe("voice model management", () => {
       transcription: { model: "old", language: "en" },
     };
     await withHarness({ voiceConfigRaw: raw }, async (h) => {
-      const code = await runVoiceCli(["model", "use", "parakeet_unified_en", "--language", "es"], h.deps);
+      const code = await runVoiceCli(["model", "use", "parakeet_unified_en", "--language", "en"], h.deps);
       expect(code).toBe(0);
       expect(h.requests[0]).toEqual({ method: "GET", path: "/models", body: undefined });
       const saved = h.rawConfig();
       expect(saved.future_key).toEqual({ keep: true });
       expect((saved.transcription as Record<string, unknown>).model).toBe("parakeet_unified_en");
-      expect((saved.transcription as Record<string, unknown>).language).toBe("es");
+      expect((saved.transcription as Record<string, unknown>).language).toBe("en");
       expect(h.out).toContain("parakeet_unified_en");
     });
   });
@@ -719,7 +771,7 @@ describe("voice model management", () => {
     await withHarness({}, async (h) => {
       const code = await runVoiceCli(["model", "install", "whisper_large_v3_turbo"], h.deps);
       expect(code).toBe(0);
-      expect(h.prepareCalls).toEqual([{ id: "whisper_large_v3_turbo", language: undefined }]);
+      expect(h.prepareCalls).toEqual([{ id: "whisper_large_v3_turbo", language: "en" }]);
       expect(h.out).toContain("installed");
       expect(h.out).toContain("whisper_large_v3_turbo");
       const saved = h.rawConfig();
@@ -729,7 +781,7 @@ describe("voice model management", () => {
     await withHarness({}, async (h) => {
       const code = await runVoiceCli(["model", "install"], h.deps);
       expect(code).toBe(0);
-      expect(h.prepareCalls).toEqual([{ id: "parakeet_unified_en", language: undefined }]);
+      expect(h.prepareCalls).toEqual([{ id: "parakeet_unified_en", language: "en" }]);
     });
   });
 
@@ -775,6 +827,142 @@ describe("voice model management", () => {
         expect(code).toBe(1);
         expect(h.err).toContain("ok event");
         expect((h.rawConfig().transcription as Record<string, unknown>).model).toBe("keep");
+      },
+    );
+  });
+
+  test("model use resolves language from row languages, keeps supported, falls back to English and validates explicit language", async () => {
+    const multilingual = {
+      models: [
+        {
+          id: "custom-0123456789abcdef",
+          name: "Custom Multilingual",
+          languages: ["*", "auto"],
+          installed: true,
+          ready: true,
+          sizeBytes: 10,
+        },
+        {
+          id: "parakeet_unified_en",
+          name: "Parakeet Unified English",
+          languages: ["en"],
+          installed: true,
+          ready: true,
+          sizeBytes: 10,
+        },
+      ],
+      selected: { model: "custom-0123456789abcdef", language: "de" },
+      device: "gpu",
+    };
+    await withHarness(
+      { models: multilingual, voiceConfigRaw: { version: 1, transcription: { model: "x", language: "de" } } },
+      async (h) => {
+        const keep = await runVoiceCli(["model", "use", "custom-0123456789abcdef"], h.deps);
+        expect(keep).toBe(0);
+        expect((h.rawConfig().transcription as Record<string, unknown>).language).toBe("de");
+
+        const fallback = await runVoiceCli(["model", "use", "parakeet_unified_en"], h.deps);
+        expect(fallback).toBe(0);
+        const saved = h.rawConfig().transcription as Record<string, unknown>;
+        expect(saved.model).toBe("parakeet_unified_en");
+        expect(saved.language).toBe("en");
+      },
+    );
+    await withHarness(
+      {
+        models: multilingual,
+        voiceConfigRaw: { version: 1, transcription: { model: "x", language: "de" } },
+      },
+      async (h) => {
+        const before = JSON.stringify(h.rawConfig());
+        const unsupported = await runVoiceCli(
+          ["model", "use", "parakeet_unified_en", "--language", "de"],
+          h.deps,
+        );
+        expect(unsupported).toBe(1);
+        expect(h.err).toContain("does not support language de");
+        expect(JSON.stringify(h.rawConfig())).toBe(before);
+
+        h.resetOutput();
+        const unknown = await runVoiceCli(["model", "use", "custom-0123456789abcdef", "--language", "zz"], h.deps);
+        expect(unknown).toBe(1);
+        expect(h.err).toContain("unknown language zz");
+        expect(JSON.stringify(h.rawConfig())).toBe(before);
+      },
+    );
+  });
+
+  test("model use rejects installed but not-ready models", async () => {
+    const models = {
+      models: [
+        {
+          id: "parakeet_unified_en",
+          name: "Parakeet Unified English",
+          languages: ["en"],
+          installed: true,
+          ready: false,
+        },
+      ],
+      selected: { model: "old", language: "en" },
+    };
+    await withHarness(
+      { models, voiceConfigRaw: { version: 1, transcription: { model: "old", language: "en" } } },
+      async (h) => {
+        const code = await runVoiceCli(["model", "use", "parakeet_unified_en"], h.deps);
+        expect(code).toBe(1);
+        expect(h.err).toContain("not installed or ready");
+        expect((h.rawConfig().transcription as Record<string, unknown>).model).toBe("old");
+      },
+    );
+  });
+
+  test("model switch/install resolve language before prepare and reject unsupported explicit languages", async () => {
+    await withHarness(
+      { voiceConfigRaw: { version: 1, transcription: { model: "other", language: "de" } } },
+      async (h) => {
+        const code = await runVoiceCli(["model", "switch", "parakeet_unified_en"], h.deps);
+        expect(code).toBe(0);
+        expect(h.prepareCalls).toEqual([{ id: "parakeet_unified_en", language: "en" }]);
+        expect((h.rawConfig().transcription as Record<string, unknown>).language).toBe("en");
+      },
+    );
+    await withHarness(
+      { voiceConfigRaw: { version: 1, transcription: { model: "other", language: "de" } } },
+      async (h) => {
+        const before = JSON.stringify(h.rawConfig());
+        const code = await runVoiceCli(
+          ["model", "switch", "parakeet_unified_en", "--language", "de"],
+          h.deps,
+        );
+        expect(code).toBe(1);
+        expect(h.err).toContain("does not support language de");
+        expect(h.prepareCalls).toEqual([]);
+        expect(JSON.stringify(h.rawConfig())).toBe(before);
+      },
+    );
+    await withHarness(
+      {
+        models: {
+          models: [
+            {
+              id: "custom-0123456789abcdef",
+              name: "Custom",
+              languages: ["es", "fr"],
+              installed: false,
+              ready: false,
+            },
+          ],
+          selected: { model: "old", language: "de" },
+        },
+        voiceConfigRaw: { version: 1, transcription: { model: "old", language: "de" } },
+      },
+      async (h) => {
+        const code = await runVoiceCli(["model", "install", "custom-0123456789abcdef"], h.deps);
+        expect(code).toBe(0);
+        expect(h.prepareCalls).toEqual([{ id: "custom-0123456789abcdef", language: "es" }]);
+        const saved = h.rawConfig().transcription as Record<string, unknown>;
+        expect(saved.model).toBe("custom-0123456789abcdef");
+        expect(saved.language).toBe("es");
       },
     );
   });
@@ -1118,6 +1306,45 @@ describe("voice commands", () => {
     await withHarness({}, async (h) => {
       expect(await runVoiceCli(["commands", "bogus"], h.deps)).toBe(2);
     });
+  });
+
+  test("commands check human output shows loaded, error, trust and pending permissions", async () => {
+    await withHarness(
+      {
+        request: async () => ({
+          loaded: false,
+          error: "config invalid",
+          transformations: [],
+          pendingPermissions: ["fetch localhost", "run ffmpeg"],
+          trusted: false,
+        }),
+      },
+      async (h) => {
+        const code = await runVoiceCli(["commands", "check"], h.deps);
+        expect(code).toBe(0);
+        expect(h.out).toContain("loaded=false");
+        expect(h.out).toContain("error=config invalid");
+        expect(h.out).toContain("trusted=false");
+        expect(h.out).toContain("pendingPermissions=fetch localhost, run ffmpeg");
+      },
+    );
+    await withHarness(
+      {
+        request: async () => ({
+          loaded: true,
+          transformations: [],
+          pendingPermissions: [],
+          trusted: true,
+        }),
+      },
+      async (h) => {
+        const code = await runVoiceCli(["commands", "check"], h.deps);
+        expect(code).toBe(0);
+        expect(h.out).toContain("loaded=true");
+        expect(h.out).toContain("trusted=true");
+        expect(h.out).toContain("pendingPermissions=none");
+      },
+    );
   });
 
   test("reports a failed command check response", async () => {
