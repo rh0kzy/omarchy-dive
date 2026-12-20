@@ -364,6 +364,14 @@ export interface CaptureTarget {
   targetArgs: string[];
 }
 
+export async function resolveCaptureMonitor(
+  config: CaptureConfig,
+  run: RunCommand = runCommand,
+  monitorOverride?: Monitor,
+): Promise<Monitor> {
+  return resolveBaseMonitor(config, run, monitorOverride, createActiveWindowLoader(run));
+}
+
 async function resolveBaseMonitor(
   config: CaptureConfig,
   run: RunCommand,
@@ -372,20 +380,12 @@ async function resolveBaseMonitor(
 ): Promise<Monitor> {
   if (monitorOverride) return monitorOverride;
   const monitors = await getMonitors(run);
-  let activePlacement: ActiveWindowPlacement | null = null;
-  if (!config.monitor) {
-    const snapshot = config.mode === "window" ? await activeWindows.strict() : await activeWindows.bestEffort();
-    activePlacement = placementFromSnapshot(snapshot);
+  if (config.monitor && monitors.some((m) => m.name === config.monitor)) {
+    return pickMonitor(monitors, config.monitor);
   }
-  return pickMonitor(monitors, config.monitor, activePlacement);
-}
-
-export async function resolveCaptureMonitor(
-  config: CaptureConfig,
-  run: RunCommand = runCommand,
-  monitorOverride?: Monitor,
-): Promise<Monitor> {
-  return resolveBaseMonitor(config, run, monitorOverride, createActiveWindowLoader(run));
+  // No pin or unknown pin name: follow the active window, then focused, then first.
+  const snapshot = config.mode === "window" ? await activeWindows.strict() : await activeWindows.bestEffort();
+  return pickMonitor(monitors, config.monitor, placementFromSnapshot(snapshot));
 }
 
 async function resolveCaptureTarget(

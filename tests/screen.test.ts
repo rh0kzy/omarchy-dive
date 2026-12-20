@@ -612,6 +612,37 @@ describe("multi-monitor layout and capture", () => {
     expect(buf.equals(expected)).toBe(true);
   });
 
+  test("unknown capture.monitor falls back to active-window monitor then focused/first", async () => {
+    const captureWith = async (run: RunCommand) => {
+      const calls: Array<{ cmd: string; args: string[] }> = [];
+      const wrapped: RunCommand = async (cmd, args) => {
+        calls.push({ cmd, args });
+        return run(cmd, args);
+      };
+      const shot = await captureScreen({
+        config: { format: "jpeg", quality: 80, mode: "monitor", monitor: "GHOST-1" },
+        maxBytes: 100000,
+        run: wrapped,
+        tmpDir: "/tmp/opencode/dive-test-shots",
+        readFile: () => Buffer.from("fakejpeg"),
+        unlink: () => {},
+      });
+      return { shot, calls };
+    };
+
+    const activeSecondary = await captureWith(multiMonitorRun({ at: [-2400, 120], size: [900, 700], monitor: 1 }));
+    expect(activeSecondary.shot.monitor.name).toBe("HDMI-A-1");
+    expect(activeSecondary.calls.find((c) => c.cmd === "grim")?.args.slice(0, 6)).toEqual(["-t", "jpeg", "-q", "80", "-o", "HDMI-A-1"]);
+    expect(activeSecondary.calls.filter((c) => c.cmd === "hyprctl" && c.args[0] === "activewindow").length).toBe(1);
+
+    const fallbackFocused = await captureWith(multiMonitorRun(null));
+    expect(fallbackFocused.shot.monitor.name).toBe("eDP-1");
+
+    const noFocus = dualMonitors.map((m) => ({ ...m, focused: false }));
+    const fallbackFirst = await captureWith(multiMonitorRun({}, noFocus));
+    expect(fallbackFirst.shot.monitor.name).toBe("eDP-1");
+  });
+
   test("capture.monitor pinned still wins over an active window on another monitor", async () => {
     const calls: Array<{ cmd: string; args: string[] }> = [];
     const run = multiMonitorRun({ at: [-2400, 120], size: [900, 700], monitor: 1 }, dualMonitors, calls);
