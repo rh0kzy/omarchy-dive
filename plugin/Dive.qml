@@ -324,6 +324,35 @@ Item {
       anchors.topMargin: 10
       width: Math.max(root.orbSize, pill.width)
       height: Math.max(root.contentHeight, root.pillTop + root.displayedPillHeight + 4)
+      opacity: 0
+      transform: Translate { id: hudSlide; y: -(hudRoot.height + 24) }
+
+      states: State {
+        name: "visible"
+        when: root.hudVisible
+        PropertyChanges { target: hudRoot; opacity: 1 }
+        PropertyChanges { target: hudSlide; y: 0 }
+      }
+
+      transitions: Transition {
+        to: "visible"
+        ParallelAnimation {
+          NumberAnimation {
+            target: hudRoot
+            property: "opacity"
+            to: 1
+            duration: Style.duration(160)
+            easing.type: Easing.OutCubic
+          }
+          NumberAnimation {
+            target: hudSlide
+            property: "y"
+            to: 0
+            duration: Style.duration(220)
+            easing.type: Easing.OutQuint
+          }
+        }
+      }
 
       Item {
         id: orbRoot
