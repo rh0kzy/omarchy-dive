@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig, type Config } from "../src/config";
-import { DiveDaemon, type QuickRequest } from "../src/daemon";
+import { DiveDaemon, formatTiming, type QuickRequest } from "../src/daemon";
 import type { AgentHooks, AgentResult } from "../src/agent";
 import type { HexStopResult } from "../src/hex";
 import { readState, sendControlCommand } from "../src/state";
@@ -1569,4 +1569,16 @@ test("reloads config before starting a task after provider use", async () => {
     await daemon.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("formatTiming renders rounded compact phase timings", () => {
+  const line = formatTiming({
+    steps: 3,
+    captureMs: 12.6,
+    settleMs: 4.2,
+    modelMs: 2100.4,
+    toolsMs: 35.5,
+    totalMs: 2200.9,
+  });
+  expect(line).toBe("omarchy-dive timings: steps=3 total=2201ms model=2100ms capture=13ms settle=4ms tools=36ms");
 });

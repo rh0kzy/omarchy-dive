@@ -1,7 +1,7 @@
 # Perception & Latency Upgrade (Route 1) — Design
 
 **Date:** 2026-12-20
-**Status:** Proposed (awaiting approval)
+**Status:** Approved 2026-12-20, implemented
 **Related:** `docs/skydive-vs-omarchy-dive-2026-12-20.md` §5.1 item 1, §6 item 1
 
 ## Intent
@@ -92,7 +92,7 @@ Conclusions:
 - Add `captureSettledScreen(options): Promise<{ screenshot: Screenshot; stillChanging: boolean; settleMs: number }>`:
   - Start `lastChangedAt = now`, previous = null.
   - Loop until `quietMs` (default 120 ms) elapsed since the later of start and
-    last detected change, or `timeoutMs` (default 700 ms) reached; sleep
+    last detected change, or `settleTimeoutMs` (default 700 ms) reached; sleep
     `pollMs` (default 60 ms) between probes; stop early if `signal.aborted`.
   - Probe failure/blocked app propagates like normal capture errors; aborted
     signal throws the usual `AbortError`.

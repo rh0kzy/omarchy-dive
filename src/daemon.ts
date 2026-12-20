@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { appendAudit, type AuditEntry, summarizeToolCall } from "./audit";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { Agent, AgentHooks, AgentResult } from "./agent";
+import { Agent, AgentHooks, AgentResult, AgentTiming } from "./agent";
 import { Actuator } from "./actuator";
 import { Config, getPaths, loadConfig, DivePaths } from "./config";
 import { HexAdapter, HexStopResult } from "./hex";
@@ -54,6 +54,24 @@ export interface DaemonOptions {
 
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function formatTiming(timing: AgentTiming): string {
+  return (
+    "omarchy-dive timings: steps=" +
+    String(timing.steps) +
+    " total=" +
+    String(Math.round(timing.totalMs)) +
+    "ms model=" +
+    String(Math.round(timing.modelMs)) +
+    "ms capture=" +
+    String(Math.round(timing.captureMs)) +
+    "ms settle=" +
+    String(Math.round(timing.settleMs)) +
+    "ms tools=" +
+    String(Math.round(timing.toolsMs)) +
+    "ms"
+  );
 }
 
 function defaultCreateRunner(config: Config, env: NodeJS.ProcessEnv): DaemonTaskRunner {
@@ -710,6 +728,9 @@ export class DiveDaemon {
             name: summary.name,
             detail: summary.detail,
           });
+        },
+        onTiming: (timing) => {
+          if (mySeq === this.seq) console.error(formatTiming(timing));
         },
       };
       const result = await runner(transcript, controller.signal, hooks);

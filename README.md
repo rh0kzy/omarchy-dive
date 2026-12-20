@@ -21,7 +21,7 @@
   <img alt="Omarchy 4.6+" src="https://img.shields.io/badge/Omarchy-4.6%2B-9ECE6A?style=flat-square">
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
   <img alt="Bun 1.4+" src="https://img.shields.io/badge/Bun-1.4%2B-black?style=flat-square">
-  <img alt="Tests 117 passing" src="https://img.shields.io/badge/tests-117%20passing-brightgreen?style=flat-square">
+  <img alt="Tests 195 passing" src="https://img.shields.io/badge/tests-195%20passing-brightgreen?style=flat-square">
   <img alt="Plugin rh0kzy.dive" src="https://img.shields.io/badge/plugin-rh0kzy.dive-7d82d9?style=flat-square">
 </p>
 
@@ -51,7 +51,7 @@
 ## Why Omarchy Dive
 
 - **Voice-first by design:** one hotkey starts Hex dictation; 1.4 s of silence after you finish speaking automatically transcribes and launches the task. No paste, no extra click.
-- **Sees your desktop, acts on it:** each step sends a `grim` screenshot to a vision model and executes its tool calls with Hyprland + `ydotool` + `wl-clipboard`.
+- **Sees your desktop, acts on it:** each step sends a `grim` screenshot to a vision model and executes its tool calls with Hyprland + `ydotool` + `wl-clipboard`; after actions it waits briefly for the screen to settle and tells the model when the UI is still changing.
 - **Bring the AI you already use:** OpenCode Go works out of the box; OpenAI, Anthropic (native Messages API), Google, OpenRouter, DeepSeek, Fireworks, MiniMax, Synthetic, Z.ai, Mistral, xAI, Groq, Ollama and any OpenAI-compatible server are one `provider use` away — reusing keys already in env vars, the Omarchy Voice keyring, Omarchy agent files, or OpenCode auth.
 - **Native Omarchy shell plugin HUD:** the redesigned tall pixel D (Omarchy wordmark grid, five-band accent shading and an animated diagonal sheen like Omarchy's splash/About branding and `ttfx` screensaver effects), status pill, Stop button and click-through annotations render inside `omarchy-shell` with live Omarchy theme colors and translations. No second Quickshell process.
 - **Theme-following icon:** registered as an Omarchy icon template (accent gradient `{{ icon_main }}` → `{{ icon_main_end }}`, same as the Papercraft icon set), redrawn by `omarchy-theme-set-icons` on every theme switch.
@@ -66,7 +66,7 @@
 | **Voice** | Hex dictation (`hex dictation start` / `stop --print`), local transcription, `parec` RMS silence detector with adaptive noise floor, auto-stop after `voice.silenceMs` (default 1400 ms) only after speech was detected. Voice barge-in: speaking while a task runs aborts it on the spot and starts listening for a new instruction (spoken stop phrases cancel). |
 | **Quick write** | `omarchy-dive quick` dictates cleaned text at the cursor (Hex + VAD, no screenshots); `--rewrite` edits selected/copied text from a spoken instruction; `--raw` skips the cleanup model; works on Wayland/Hyprland. |
 | **Branding** | Tall pixel D on Omarchy's 15-unit wordmark grid (11×16 cells, 3-unit strokes, stepped right corners), five-band accent shading from Omarchy's `Logo.qml`, animated diagonal sheen while active, and a `{{ icon_main }}` → `{{ icon_main_end }}` icon template for dock/app theming. |
-| **Screen** | `grim` capture of the focused monitor (or pinned `capture.monitor`), optional `capture.mode: "window"` focused-window capture, screenshot pixel → Hyprland logical coordinate mapping for fractional scaling. |
+| **Screen** | `grim` capture of the focused monitor (or pinned `capture.monitor`), optional `capture.mode: "window"` focused-window capture, settle-aware capture after actions (in-memory PPM `grim` motion probes, bounded wait, motion note to the model), screenshot pixel → Hyprland logical coordinate mapping for fractional scaling. |
 | **Tools** | `click`, `move_mouse`, `type_text`, `press_key`, `scroll`, `drag`, `open_app`, `annotate` (circle / arrow / text), `clear_annotations`, `wait`, `finish` (plus `request_approval` only when the safety gate is opted in). Up to 30 steps per task. |
 | **Input reliability** | Clipboard paste (`wl-copy` + Ctrl+V / Ctrl+Shift+V) for `type_text` so `@` and symbols work regardless of keyboard layout; original clipboard restored. |
 | **HUD** | Omarchy shell `panel` plugin (`keepLoaded: true`): transparent theme-accent tall pixel D (five-band accent shading + animated diagonal sheen while active), status pill (Listening / Thinking / tool labels / errors / final messages), Stop button, click-through annotation layer; lock-screen probe cancels active tasks. |
@@ -312,7 +312,7 @@ Tools exposed: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `s
 - **Omarchy only:** Arch Linux + Hyprland/Wayland + Quickshell `omarchy-shell` 4.6+; no X11, other distros, macOS, or Windows.
 - **Hex only for transcripts:** Omarchy’s `superwhisper`/`voxtype` dictation backends paste text themselves and cannot supply the `--print` transcript; `doctor` warns if `omarchy default dictation` is not `hex`.
 - **Single monitor capture:** focused monitor by default or one pinned `capture.monitor`; mixed-DPI multi-monitor layouts are not comprehensively tested. Optional window-only capture covers the focused window.
-- **Stepwise screenshots, not video:** non-streaming chat completions with one fresh screenshot per step (not Skydive-style continuous video/audio streaming).
+- **Stepwise screenshots, not video:** non-streaming chat completions with one fresh screenshot per step; after actions in-memory PPM probes wait briefly for the screen to settle and note when it was still changing, but there is no Skydive-style continuous video/audio streaming. Per-task phase timings are logged to stderr (`omarchy-dive timings: …`, journald for the service).
 - **Mic tuning:** voice auto-stop uses `parec` RMS thresholds tuned on a local USB mic; adjust thresholds if your mic is unusually quiet/hot.
 - **Barge-in latency:** partial speech is not streamed — speaking aborts the running task immediately, but the new instruction starts only after you pause (`voice.silenceMs`). Raise `voice.speechRmsThreshold` or set `voice.bargeIn: false` if background audio false-triggers.
 - **Quick-write plain text:** rewrite replaces the selection/copied text as plain text (formatting is lost); terminals and password fields remain the app's responsibility; selection reading requires `wl-paste` (already a runtime requirement).
@@ -326,7 +326,7 @@ There is **no compile step**: the daemon/CLI is TypeScript executed directly by 
 
 ```bash
 # from the repo root
-bun test                         # 117 offline unit tests (20 files)
+bun test                         # 195 offline unit tests (23 files)
 bun run src/cli.ts doctor        # environment + provider + plugin checks
 bun run src/cli.ts daemon        # foreground daemon for debugging
 omarchy plugin validate .        # manifest + plugin layout check
@@ -358,7 +358,7 @@ src/
   agent.ts                    capture → model → tools loop + system prompt
   tools.ts                    tool schemas + execution
   actuator.ts                 hyprctl cursor, ydotool click/key/scroll/drag, app launch
-  screen.ts / hex.ts / mic.ts / voice.ts   capture, dictation, VAD
+  screen.ts / motion.ts / hex.ts / mic.ts / voice.ts   capture, settle probes/diff, dictation, VAD
   daemon.ts / state.ts        state machine, control socket, atomic state
   doctor.ts                   Omarchy/plugin/provider/tool checks
   mcp.ts / mcp-tools.ts       stdio MCP server + tool layer
@@ -367,7 +367,7 @@ systemd/omarchy-dive.service.in
 scripts/                      install.sh, uninstall.sh, hypr-bindings.lua
 docs/                         omarchy-guide.md, e2e.md, upstream-pitch.md, superpowers/{specs,plans}
 docs/assets/                  Omarchy logo/icon + Dive logo for docs
-tests/                        117 offline tests (config, provider, adapters, agent, daemon, tools, mcp, installer, …)
+tests/                        195 offline tests (config, provider, adapters, agent, daemon, tools, mcp, installer, …)
 ```
 
 ## Logos & credits
