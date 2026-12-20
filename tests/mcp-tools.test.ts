@@ -87,11 +87,11 @@ describe("mcp-tools", () => {
 
   test("screenshot returns image content and updates the session", async () => {
     const session: McpToolSession = {};
-    let seenOptions: CaptureOptions | null = null;
+    const seen: { options: CaptureOptions | null } = { options: null };
     const result = await callMcpTool("screenshot", {}, deps({
       session,
       capture: async (options) => {
-        seenOptions = options;
+        seen.options = options;
         return shot;
       },
     }));
@@ -99,7 +99,7 @@ describe("mcp-tools", () => {
     expect(result.content[0]).toEqual({ type: "image", data: "AAAA", mimeType: "image/jpeg" });
     expect(result.content[1]).toEqual({ type: "text", text: "Monitor eDP-1 1920x1080 scale 1.25" });
     expect(session).toEqual({ monitor, screenshotWidth: 1920, screenshotHeight: 1080 });
-    expect(seenOptions?.blockedApps).toContain("keepassxc");
+    expect(seen.options?.blockedApps).toContain("keepassxc");
   });
 
   test("screenshot and actions follow the active window's monitor on multi-monitor layouts", async () => {

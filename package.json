@@ -8,6 +8,16 @@
   "scripts": {
     "test": "bun test",
     "doctor": "bun run src/cli.ts doctor",
-    "daemon": "bun run src/cli.ts daemon"
+    "daemon": "bun run src/cli.ts daemon",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "validate:plugin": "bun run scripts/validate-plugin.ts ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@types/bun": "^1.5.0",
+    "typescript": "^7.1.2"
   }
 }

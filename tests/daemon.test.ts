@@ -498,7 +498,7 @@ describe("DiveDaemon", () => {
     let offRun = "";
     const offDaemon = new DiveDaemon({
       createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
-      config: { ...noBarge(), safety: { requireConfirmation: false, riskyKeywords: noBarge().safety.riskyKeywords } },
+      config: { ...noBarge(), safety: { ...noBarge().safety, requireConfirmation: false } },
       paths: offPaths.paths,
       hex: offHex.hex,
       sleep: async () => {},
@@ -1580,7 +1580,7 @@ test("reloads config before starting a task after provider use", async () => {
   const { dir, paths } = makePaths();
   const { hex } = makeHex();
   writeFileSync(paths.configPath, JSON.stringify({ provider: "anthropic", model: "claude-test" }));
-  let seenConfig: Config | null = null;
+  const seen: { config: Config | null } = { config: null };
   const daemon = new DiveDaemon({
     config: noBarge(),
     paths,
@@ -1588,16 +1588,16 @@ test("reloads config before starting a task after provider use", async () => {
     sleep: async () => {},
     createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
     createRunner: (config) => async () => {
-      seenConfig = config;
+      seen.config = config;
       return { finalMessage: "ok", steps: 1 };
     },
   });
   await daemon.start();
   try {
     await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "hello" });
-    await waitFor(() => daemon.getState().phase === "idle" && seenConfig !== null);
-    expect(seenConfig?.provider).toBe("anthropic");
-    expect(seenConfig?.model).toBe("claude-test");
+    await waitFor(() => daemon.getState().phase === "idle" && seen.config !== null);
+    expect(seen.config?.provider).toBe("anthropic");
+    expect(seen.config?.model).toBe("claude-test");
   } finally {
     await daemon.close();
     rmSync(dir, { recursive: true, force: true });

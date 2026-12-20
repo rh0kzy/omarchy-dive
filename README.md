@@ -21,7 +21,8 @@
   <img alt="Omarchy 4.6+" src="https://img.shields.io/badge/Omarchy-4.6%2B-9ECE6A?style=flat-square">
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
   <img alt="Bun 1.4+" src="https://img.shields.io/badge/Bun-1.4%2B-black?style=flat-square">
-  <img alt="Tests 207 passing" src="https://img.shields.io/badge/tests-207%20passing-brightgreen?style=flat-square">
+  <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/rh0kzy/omarchy-dive/ci.yml?branch=main&style=flat-square">
+  <img alt="Tests 218 passing" src="https://img.shields.io/badge/tests-218%20passing-brightgreen?style=flat-square">
   <img alt="Plugin rh0kzy.dive" src="https://img.shields.io/badge/plugin-rh0kzy.dive-7d82d9?style=flat-square">
 </p>
 
@@ -326,13 +327,23 @@ There is **no compile step**: the daemon/CLI is TypeScript executed directly by 
 
 ```bash
 # from the repo root
-bun test                         # 207 offline unit tests (23 files)
+bun test                         # 218 offline unit tests (24 files)
+bun install --frozen-lockfile    # dev tooling only (TypeScript, Biome; no runtime deps)
+bun run typecheck                # tsc --noEmit
+bun run lint                     # Biome lint
+bun run format:check             # Biome format check (new scripts; legacy src/tests excluded)
+bun run validate:plugin          # repo-local plugin manifest/layout validator
+bun run scripts/bench-latency.ts # capture benchmark (--provider for opt-in model timing)
 bun run src/cli.ts doctor        # environment + provider + plugin checks
 bun run src/cli.ts daemon        # foreground daemon for debugging
-omarchy plugin validate .        # manifest + plugin layout check
+omarchy plugin validate .        # manifest + plugin layout check (clean folder; move node_modules aside locally)
 omarchy plugin list --json       # verify rh0kzy.dive is enabled
 omarchy-shell -q dive refresh    # reload HUD state from disk
 ```
+
+- **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs typecheck, lint, format check, unit tests, installer tests and plugin validation (falling back to `bun run validate:plugin` when `omarchy` is unavailable). Tag pushes `v*` run [`.github/workflows/release.yml`](.github/workflows/release.yml) to attach a source tarball and `SHA256SUMS` to the GitHub Release.
+- **Formatting scope:** `biome.json` lints `src/`, `tests/` and `scripts/`; its formatter check covers new scripts only so existing `src/`/`tests/` are not bulk-reformatted.
+- **Plugin validation with dev dependencies installed:** `omarchy plugin validate .` rejects symlinks anywhere in the folder, including `node_modules/.bin`; use `bun run validate:plugin` locally, or run the official validator against a clean copy / temporarily moved `node_modules`.
 
 - **Try changes without installing:** edit files in `plugin/` and copy to `~/.config/omarchy/plugins/rh0kzy.dive/plugin/` (shell hot-reloads plugin files; if a cached component does not update, `omarchy restart shell`). The running daemon executes `src/` directly, so `systemctl --user restart omarchy-dive.service` picks up code changes.
 - **Custom paths for development:** `OMARCHY_DIVE_CONFIG=/tmp/dive.json`, `OMARCHY_DIVE_RUNTIME_DIR=/tmp/omarchy-dive`, `OMARCHY_DIVE_STATE_PATH=/tmp/omarchy-dive/state.json`.
@@ -364,10 +375,11 @@ src/
   mcp.ts / mcp-tools.ts       stdio MCP server + tool layer
 bin/omarchy-dive              Bun CLI wrapper
 systemd/omarchy-dive.service.in
-scripts/                      install.sh, uninstall.sh, hypr-bindings.lua
-docs/                         omarchy-guide.md, e2e.md, upstream-pitch.md, superpowers/{specs,plans}
+.github/workflows/            ci.yml (typecheck/lint/format/tests/plugin), release.yml (v* tag release artifacts)
+scripts/                      install.sh, uninstall.sh, hypr-bindings.lua, validate-plugin.ts, demo-task.sh, bench-latency.ts
+docs/                         omarchy-guide.md, e2e.md, benchmark.md, demo-task.md, upstream-pitch.md, superpowers/{specs,plans}
 docs/assets/                  Omarchy logo/icon + Dive logo for docs
-tests/                        207 offline tests (config, provider, adapters, agent, daemon, tools, mcp, installer, …)
+tests/                        218 offline tests (config, provider, adapters, agent, daemon, tools, mcp, installer, …)
 ```
 
 ## Logos & credits
@@ -390,6 +402,8 @@ tests/                        207 offline tests (config, provider, adapters, age
 
 - [`docs/omarchy-guide.md`](docs/omarchy-guide.md) — how Omarchy 4.6 works: command groups, plugin system, AI/voice/models layer, bundled skills, capabilities and limits, Omarchy Dive compatibility audit.
 - [`docs/e2e.md`](docs/e2e.md) — end-to-end verification log (unit tests, live install, HUD render/Stop/Allow-Deny, theme logo, full-access mode).
+- [`docs/benchmark.md`](docs/benchmark.md) — capture and opt-in provider latency benchmark methodology, 2026-12-20 results, caveats and earlier reference numbers.
+- [`docs/demo-task.md`](docs/demo-task.md) — safe task-success demo (`scripts/demo-task.sh`): watch `omarchy-dive timings`, expected output, Stop/cleanup.
 - [`docs/superpowers/specs/2026-12-18-omarchy-dive-design.md`](docs/superpowers/specs/2026-12-18-omarchy-dive-design.md) — design spec.
 - [`docs/superpowers/plans/2026-12-18-omarchy-dive.md`](docs/superpowers/plans/2026-12-18-omarchy-dive.md) — implementation plan.
 - [`docs/upstream-pitch.md`](docs/upstream-pitch.md) — draft proposal for first-party Omarchy inclusion (`omarchy.dive` / `omarchy dive`); **not posted yet**.
