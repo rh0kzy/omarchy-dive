@@ -3,24 +3,21 @@ import { appendAudit, type AuditEntry, summarizeToolCall } from "./audit";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { Agent, AgentHooks, AgentResult } from "./agent";
 import { Actuator } from "./actuator";
-import { Config, getPaths, loadConfig, VoiceConfig, DivePaths } from "./config";
-import { activeWindowContext } from "./context";
+import { Config, getPaths, loadConfig, DivePaths } from "./config";
+import { HexAdapter, HexStopResult } from "./hex";
+import { MicWatcher, ParecMicWatcher } from "./mic";
 import { resolveProviderToken } from "./provider";
-import { readSelectionText, rewriteDictation } from "./quick";
+import { cleanDictation, readSelectionText, rewriteDictation } from "./quick";
 import { detectRiskKeywords } from "./safety";
 import { isStopPhrase } from "./voice";
-import { startRewriteCallback, type RewriteCallback, type StartRewriteCallbackOptions } from "./voice-rewrite";
-import {
-  DictationContext,
-  StartOptions,
-  VoiceEngineClient,
-  VoiceEvent,
-  VoiceLike,
-  VoiceStartResult,
-  VoiceStopResult,
-} from "./voice-engine";
 import { ConfirmationRequest, ControlRequest, ControlResponse, makeState, DiveState, StatePatch, startControlServer, writeState } from "./state";
 import type { ControlServer } from "./state";
+
+export interface HexLike {
+  start: () => Promise<void>;
+  stopAndTranscribe: () => Promise<HexStopResult>;
+  cancel: () => Promise<void>;
+}
 
 export type DaemonTaskRunner = (
   transcript: string,
@@ -42,10 +39,9 @@ export interface DaemonOptions {
   config: Config;
   env?: NodeJS.ProcessEnv;
   paths?: DivePaths;
-  voice?: VoiceLike;
-  getContext?: () => Promise<DictationContext>;
-  createRewriteCallback?: (options: StartRewriteCallbackOptions) => Promise<RewriteCallback | null>;
+  hex?: HexLike;
   createRunner?: (config: Config, env: NodeJS.ProcessEnv) => DaemonTaskRunner;
+  createMicWatcher?: (config: Config) => MicWatcher;
   sleep?: (ms: number) => Promise<void>;
   writeStateFn?: typeof writeState;
   notifyPlugin?: (state: DiveState) => void;
@@ -56,22 +52,8 @@ export interface DaemonOptions {
   appendAudit?: (entry: AuditEntry) => void;
 }
 
-interface StartedVoice {
-  result: VoiceStartResult;
-  events: VoiceEvent[];
-}
-
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-export function voiceAutoStop(voice: VoiceConfig): NonNullable<StartOptions["autoStop"]> {
-  return {
-    enabled: voice.autoStopOnSilence,
-    silenceMs: voice.silenceMs,
-    speechRmsThreshold: voice.speechRmsThreshold,
-    silenceRmsThreshold: voice.silenceRmsThreshold,
-  };
 }
 
 function defaultCreateRunner(config: Config, env: NodeJS.ProcessEnv): DaemonTaskRunner {
@@ -86,7 +68,9 @@ function defaultCreateRunner(config: Config, env: NodeJS.ProcessEnv): DaemonTask
 function defaultCreateQuickRunner(config: Config, env: NodeJS.ProcessEnv): DaemonQuickRunner {
   return async (request) => {
     if (request.mode === "dictate") {
-      return request.transcript.trim();
+      if (!request.cleanup) return request.transcript.trim();
+      const token = await resolveProviderToken(config, { env });
+      return cleanDictation({ text: request.transcript, config, token, signal: request.signal });
     }
     if (!request.sourceText.trim()) throw new Error("No selected or copied text to rewrite.");
     const token = await resolveProviderToken(config, { env });
@@ -104,11 +88,10 @@ export class DiveDaemon {
   readonly paths: DivePaths;
   private config: Config;
   private env: NodeJS.ProcessEnv;
-  private voice: VoiceLike;
+  private hex: HexLike;
   private createRunner: (config: Config, env: NodeJS.ProcessEnv) => DaemonTaskRunner;
-  private contextProvider: () => Promise<DictationContext>;
-  private createRewriteCallbackFn: (options: StartRewriteCallbackOptions) => Promise<RewriteCallback | null>;
-  private rewriteCallback: RewriteCallback | null = null;
+  private createMicWatcher: (config: Config) => MicWatcher;
+  private voiceWatcher: MicWatcher | null = null;
   private sleep: (ms: number) => Promise<void>;
   private writeStateFn: typeof writeState;
   private notifyPlugin: (state: DiveState) => void;
@@ -117,11 +100,8 @@ export class DiveDaemon {
   private state: DiveState;
   private listening = false;
   private seq = 0;
-  private voiceQueue: Promise<unknown> = Promise.resolve();
-  private voiceStarting = 0;
-  private voiceEventsOff: (() => void) | null = null;
-  private activeDictationId: string | null = null;
-  private pendingStartEvents: VoiceEvent[] | null = null;
+  private hexQueue: Promise<unknown> = Promise.resolve();
+  private hexStarting = 0;
   private bargeArmed = false;
   private taskAbort: AbortController | null = null;
   private pendingTask: { transcript: string; request: ConfirmationRequest } | null = null;
@@ -136,10 +116,9 @@ export class DiveDaemon {
     this.config = options.config;
     this.env = options.env ?? process.env;
     this.paths = options.paths ?? getPaths(this.env);
-    this.voice = options.voice ?? new VoiceEngineClient({ env: this.env, paths: this.paths });
-    this.contextProvider = options.getContext ?? (() => activeWindowContext());
-    this.createRewriteCallbackFn = options.createRewriteCallback ?? startRewriteCallback;
+    this.hex = options.hex ?? new HexAdapter({ config: this.config });
     this.createRunner = options.createRunner ?? defaultCreateRunner;
+    this.createMicWatcher = options.createMicWatcher ?? ((cfg) => new ParecMicWatcher(cfg.voice));
     this.sleep = options.sleep ?? defaultSleep;
     this.writeStateFn = options.writeStateFn ?? writeState;
     this.notifyPlugin = options.notifyPlugin ?? (() => {});
@@ -183,71 +162,27 @@ export class DiveDaemon {
     } catch {
       // ignore chmod failures
     }
-    if (this.voice.subscribe) {
-      try {
-        const off = this.voice.subscribe((event) => this.onVoiceEvent(event));
-        this.voiceEventsOff = typeof off === "function" ? off : null;
-      } catch (error) {
-        console.error(
-          "omarchy-dive: failed to subscribe to voice events: " + (error instanceof Error ? error.message : String(error)),
-        );
-      }
-    }
     this.writeState();
     this.server = await startControlServer(this.paths.controlSocket, (request) => this.handleControl(request));
-    try {
-      this.rewriteCallback = await this.createRewriteCallbackFn({
-        config: () => this.config,
-        env: this.env,
-        discoveryPath: this.paths.rewriteDiscovery,
-      });
-    } catch (error) {
-      this.rewriteCallback = null;
-      console.error(
-        "omarchy-dive: failed to start rewrite callback: " + (error instanceof Error ? error.message : String(error)),
-      );
-    }
   }
 
   async close(): Promise<void> {
-    const wasActive = this.listening || this.bargeArmed || this.voiceStarting > 0;
+    const wasActive = this.listening || this.bargeArmed || this.hexStarting > 0;
     this.seq += 1;
     this.listening = false;
     this.bargeArmed = false;
-    this.activeDictationId = null;
-    this.pendingStartEvents = null;
     this.quickPending = null;
+    this.stopVoiceWatcher();
     this.pendingTask = null;
     this.resolvePendingApproval(false);
     this.abortTask();
-    if (wasActive) await this.queueVoice(() => this.voice.cancel()).catch(() => {});
-    const rewriteCallback = this.rewriteCallback;
-    this.rewriteCallback = null;
-    if (rewriteCallback) {
-      try {
-        await rewriteCallback.close();
-      } catch {
-        // best effort
-      }
-    }
-    this.unsubscribeVoiceEvents();
+    if (wasActive) await this.queueHex(() => this.hex.cancel()).catch(() => {});
     if (this.server) {
       const server = this.server;
       this.server = null;
       await server.close();
     }
     this.setState({ phase: "idle", action: undefined, error: undefined, hideHud: false, message: undefined, annotations: [] });
-  }
-
-  private unsubscribeVoiceEvents(): void {
-    const off = this.voiceEventsOff;
-    this.voiceEventsOff = null;
-    if (!off) return;
-    try {
-      off();
-    } catch {
-      // best effort
-    }
   }
 
   private writeState(): void {
@@ -285,57 +220,70 @@ export class DiveDaemon {
     }
   }
 
-  private queueVoice<T>(operation: () => Promise<T>): Promise<T> {
-    const next = this.voiceQueue.then(operation, operation);
-    this.voiceQueue = next.then(
+  private queueHex<T>(operation: () => Promise<T>): Promise<T> {
+    const next = this.hexQueue.then(operation, operation);
+    this.hexQueue = next.then(
       () => undefined,
       () => undefined,
     );
     return next;
   }
 
-  private startVoice(options: StartOptions): Promise<StartedVoice> {
-    this.voiceStarting += 1;
-    return this.queueVoice(async (): Promise<StartedVoice> => {
-      let context = options.context;
-      if (context === undefined) {
-        try {
-          context = await this.contextProvider();
-        } catch {
-          context = {};
-        }
-      }
-      const events: VoiceEvent[] = [];
-      this.pendingStartEvents = events;
-      try {
-        const result = await this.voice.start({
-          ...options,
-          autoStop: options.autoStop ?? voiceAutoStop(this.config.voice),
-          context,
-        });
-        return { result, events };
-      } finally {
-        if (this.pendingStartEvents === events) this.pendingStartEvents = null;
-      }
-    }).finally(() => {
-      this.voiceStarting -= 1;
+  private startHex(): Promise<void> {
+    this.hexStarting += 1;
+    return this.queueHex(() => this.hex.start()).finally(() => {
+      this.hexStarting -= 1;
     });
+  }
+
+  private stopVoiceWatcher(): void {
+    const watcher = this.voiceWatcher;
+    if (!watcher) return;
+    this.voiceWatcher = null;
+    try {
+      watcher.stop();
+    } catch {
+      // best effort
+    }
   }
 
   private async armBargeIn(mySeq: number, controller: AbortController): Promise<void> {
     if (!this.config.voice.bargeIn || !this.config.voice.autoStopOnSilence) return;
     if (this.listening || this.bargeArmed) return;
     this.bargeArmed = true;
-    let started: StartedVoice;
     try {
-      started = await this.startVoice({ raw: false, print: true });
+      await this.startHex();
     } catch {
       if (mySeq === this.seq && this.taskAbort === controller && this.bargeArmed) this.bargeArmed = false;
       return;
     }
-    if (mySeq !== this.seq || this.taskAbort !== controller || !this.bargeArmed) return;
-    this.activeDictationId = started.result.id;
-    this.replayVoiceEvents(started.events);
+    if (!this.bargeArmed || mySeq !== this.seq || this.taskAbort !== controller) return;
+    let watcher: MicWatcher;
+    try {
+      watcher = this.createMicWatcher(this.config);
+    } catch {
+      if (mySeq === this.seq && this.taskAbort === controller) this.disarmBargeIn();
+      return;
+    }
+    this.voiceWatcher = watcher;
+    const onSilence = () => {
+      if (this.voiceWatcher !== watcher) return;
+      this.voiceWatcher = null;
+      if (!this.listening) return;
+      this.transcribeListening();
+    };
+    try {
+      watcher.start(
+        onSilence,
+        () => {
+          if (this.voiceWatcher !== watcher || !this.bargeArmed) return;
+          this.interruptForVoice();
+        },
+      );
+    } catch {
+      if (this.voiceWatcher === watcher) this.voiceWatcher = null;
+      if (mySeq === this.seq && this.taskAbort === controller) this.disarmBargeIn();
+    }
   }
 
   private interruptForVoice(): void {
@@ -357,89 +305,37 @@ export class DiveDaemon {
   }
 
   private disarmBargeIn(): void {
+    this.stopVoiceWatcher();
     if (!this.bargeArmed) return;
     this.bargeArmed = false;
-    if (!this.listening) this.activeDictationId = null;
-    void this.queueVoice(() => this.voice.cancel()).catch(() => {});
+    void this.queueHex(() => this.hex.cancel()).catch(() => {});
   }
 
-  private onVoiceEvent(event: VoiceEvent): void {
-    if (!event || typeof event !== "object") return;
-    if (this.pendingStartEvents !== null) {
-      this.pendingStartEvents.push(event);
+  private startVoiceWatcher(): void {
+    this.stopVoiceWatcher();
+    if (!this.config.voice.autoStopOnSilence) return;
+    let watcher: MicWatcher;
+    try {
+      watcher = this.createMicWatcher(this.config);
+    } catch {
       return;
     }
-    this.handleVoiceEvent(event);
-  }
-
-  private replayVoiceEvents(events: VoiceEvent[]): void {
-    for (const event of events.splice(0)) this.handleVoiceEvent(event);
-  }
-
-  private handleVoiceEvent(event: VoiceEvent): void {
-    if (!this.activeDictationId) return;
-    const rawId = event.id;
-    if (rawId !== undefined && rawId !== null && String(rawId) !== this.activeDictationId) {
-      return;
-    }
-    if (event.type === "speech-start") {
-      if (this.bargeArmed) this.interruptForVoice();
-      return;
-    }
-    if (event.type === "silence") {
-      if (this.listening) this.transcribeListening();
-      return;
-    }
-    if (event.type === "result") {
-      if (this.listening) {
+    this.voiceWatcher = watcher;
+    try {
+      watcher.start(() => {
+        if (this.voiceWatcher !== watcher) return;
+        this.voiceWatcher = null;
+        if (!this.listening) return;
         this.transcribeListening();
-      } else if (this.bargeArmed) {
-        this.bargeArmed = false;
-        this.activeDictationId = null;
-      }
-      return;
+      });
+    } catch {
+      if (this.voiceWatcher === watcher) this.voiceWatcher = null;
     }
-    if (event.type === "state") {
-      if (event.state === "idle") {
-        if (this.listening) {
-          this.transcribeListening();
-        } else if (this.bargeArmed) {
-          this.bargeArmed = false;
-          this.activeDictationId = null;
-        }
-      }
-      return;
-    }
-    if (event.type === "error") {
-      const message =
-        typeof event.message === "string" && event.message.trim()
-          ? event.message.trim()
-          : typeof event.code === "string" && event.code
-            ? event.code
-            : "voice engine error";
-      if (this.listening) {
-        this.transcribeListening();
-      } else if (this.bargeArmed) {
-        this.bargeArmed = false;
-        this.activeDictationId = null;
-        this.setState({
-          phase: "error",
-          error: message,
-          message: undefined,
-          action: undefined,
-          annotations: [],
-          hideHud: false,
-        });
-        void this.queueVoice(() => this.voice.cancel()).catch(() => {});
-      }
-      return;
-    }
-    // partial and level events do not change daemon state.
   }
 
   private transcribeListening(): ControlResponse {
     this.listening = false;
-    this.activeDictationId = null;
+    this.stopVoiceWatcher();
     const mySeq = ++this.seq;
     this.setState({
       phase: "working",
@@ -473,16 +369,16 @@ export class DiveDaemon {
     }
     this.refreshConfig();
     const wasListening = this.listening;
-    const hadPendingStart = this.voiceStarting > 0;
+    const hadPendingStart = this.hexStarting > 0;
     this.listening = false;
-    this.activeDictationId = null;
+    this.stopVoiceWatcher();
     this.quickPending = null;
     this.disarmBargeIn();
     this.seq += 1;
     this.pendingTask = null;
     this.resolvePendingApproval(false);
     this.abortTask();
-    if (wasListening || hadPendingStart) void this.queueVoice(() => this.voice.cancel()).catch(() => {});
+    if (wasListening || hadPendingStart) void this.queueHex(() => this.hex.cancel()).catch(() => {});
     const mySeq = this.seq;
 
     let sourceText = "";
@@ -508,10 +404,8 @@ export class DiveDaemon {
       cleanup: request.raw === true ? false : this.config.quick.cleanup,
     };
     this.quickPending = pending;
-    const raw = request.raw === true ? true : mode === "dictate" ? !this.config.quick.cleanup : false;
-    let started: StartedVoice;
     try {
-      started = await this.startVoice({ raw, print: mode === "rewrite" });
+      await this.startHex();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (mySeq === this.seq && this.quickPending === pending) this.quickPending = null;
@@ -522,7 +416,6 @@ export class DiveDaemon {
     }
     if (mySeq !== this.seq) return { ok: false, error: "Cancelled" };
     this.listening = true;
-    this.activeDictationId = started.result.id;
     const message = mode === "dictate" ? "Dictating..." : "Say how to rewrite it...";
     this.setState({
       phase: "listening",
@@ -533,26 +426,25 @@ export class DiveDaemon {
       annotations: [],
       hideHud: false,
     });
-    this.replayVoiceEvents(started.events);
+    this.startVoiceWatcher();
     return { ok: true, message };
   }
 
   private async beginListen(): Promise<ControlResponse> {
     if (this.listening) return this.transcribeListening();
 
-    const hadPendingStart = this.voiceStarting > 0;
+    const hadPendingStart = this.hexStarting > 0;
     this.seq += 1;
     const mySeq = this.seq;
-    this.activeDictationId = null;
     this.pendingTask = null;
     this.quickPending = null;
     this.resolvePendingApproval(false);
     this.abortTask();
     this.disarmBargeIn();
-    if (hadPendingStart) void this.queueVoice(() => this.voice.cancel()).catch(() => {});
-    let started: StartedVoice;
+    this.stopVoiceWatcher();
+    if (hadPendingStart) void this.queueHex(() => this.hex.cancel()).catch(() => {});
     try {
-      started = await this.startVoice({ raw: false, print: true });
+      await this.startHex();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (mySeq === this.seq) {
@@ -562,7 +454,6 @@ export class DiveDaemon {
     }
     if (mySeq !== this.seq) return { ok: false, error: "Cancelled" };
     this.listening = true;
-    this.activeDictationId = started.result.id;
     this.setState({
       phase: "listening",
       transcript: undefined,
@@ -572,17 +463,12 @@ export class DiveDaemon {
       annotations: [],
       hideHud: false,
     });
-    this.replayVoiceEvents(started.events);
+    this.startVoiceWatcher();
     return { ok: true, message: "Listening..." };
   }
 
   private async finishTranscript(mySeq: number): Promise<void> {
-    let result: VoiceStopResult;
-    try {
-      result = await this.queueVoice(() => this.voice.stopAndTranscribe());
-    } catch (error) {
-      result = { status: "error", message: error instanceof Error ? error.message : String(error) };
-    }
+    const result = await this.queueHex(() => this.hex.stopAndTranscribe());
     if (mySeq !== this.seq) return;
     const quick = this.quickPending;
     if (result.status === "ok") {
@@ -626,7 +512,6 @@ export class DiveDaemon {
       action: undefined,
       annotations: [],
     });
-    void this.queueVoice(() => this.voice.cancel()).catch(() => {});
   }
 
   private startQuickTask(
@@ -875,17 +760,17 @@ export class DiveDaemon {
   private stopAll(): ControlResponse {
     const wasListening = this.listening;
     const wasBargeArmed = this.bargeArmed;
-    const hadPendingStart = this.voiceStarting > 0;
+    const hadPendingStart = this.hexStarting > 0;
     this.listening = false;
     this.bargeArmed = false;
-    this.activeDictationId = null;
     this.quickPending = null;
+    this.stopVoiceWatcher();
     this.seq += 1;
     this.pendingTask = null;
     this.resolvePendingApproval(false);
     this.abortTask();
     if (wasListening || wasBargeArmed || hadPendingStart) {
-      void this.queueVoice(() => this.voice.cancel()).catch(() => {});
+      void this.queueHex(() => this.hex.cancel()).catch(() => {});
     }
     this.setState({
       phase: "idle",
@@ -902,12 +787,12 @@ export class DiveDaemon {
   private ask(text: string | undefined): ControlResponse {
     if (typeof text !== "string" || !text.trim()) return { ok: false, error: "text is required" };
     if (text.length > 5000) return { ok: false, error: "text too long" };
-    const hadPendingStart = this.voiceStarting > 0;
+    const hadPendingStart = this.hexStarting > 0;
     if (this.listening || hadPendingStart) {
       this.listening = false;
-      this.activeDictationId = null;
-      void this.queueVoice(() => this.voice.cancel()).catch(() => {});
+      void this.queueHex(() => this.hex.cancel()).catch(() => {});
     }
+    this.stopVoiceWatcher();
     this.seq += 1;
     this.pendingTask = null;
     this.quickPending = null;

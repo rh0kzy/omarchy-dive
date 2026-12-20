@@ -1,10 +1,7 @@
 import { accessSync, constants, existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { loadConfig, getPaths, Config, DivePaths } from "./config";
 import { runCommand, RunCommand } from "./exec";
 import { checkProvider, isLocalApiBaseUrl } from "./provider";
-import { VoiceEngineClient, VoiceHealth } from "./voice-engine";
 
 export interface DoctorCheck {
   name: string;
@@ -22,7 +19,6 @@ export interface DoctorDeps {
   paths?: DivePaths;
   fileExists?: (path: string) => boolean;
   accessWritable?: (path: string) => boolean;
-  voiceHealth?: () => Promise<VoiceHealth>;
 }
 
 const defaultWhich = (cmd: string): string | null => {
@@ -49,17 +45,6 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
         return false;
       }
     });
-  const home = env.HOME || homedir();
-  const checkVoiceHealth =
-    deps.voiceHealth ??
-    (() => new VoiceEngineClient({ env, paths, fetch: fetchImpl }).health());
-  let voiceHealthResult: VoiceHealth | null = null;
-  let voiceHealthError: string | null = null;
-  try {
-    voiceHealthResult = await checkVoiceHealth();
-  } catch (error) {
-    voiceHealthError = error instanceof Error ? error.message : String(error);
-  }
   const checks: DoctorCheck[] = [];
   const add = (name: string, ok: boolean, detail: string, required = true) => {
     checks.push({ name, ok, required, detail });
@@ -100,9 +85,44 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
     false,
   );
 
-  const dictationDefault = await run("omarchy", ["default", "dictation"], { timeoutMs: 5000 });
-  const dictationBackend =
-    dictationDefault.code === 0 && !dictationDefault.timedOut ? dictationDefault.stdout.trim() : "";
+  const dict = await run("omarchy", ["default", "dictation"], { timeoutMs: 5000 });
+  const dictBackend = dict.code === 0 ? dict.stdout.trim() : "";
+  add(
+    "dictation",
+    dictBackend === "hex",
+    dictBackend === "hex"
+      ? "backend=hex"
+      : "backend=" + (dictBackend || "unknown") + " (Omarchy Dive records transcripts with Hex; set: omarchy default dictation hex)",
+    false,
+  );
+
+  const hexStatus = await run("hex", ["status", "--json"], { timeoutMs: 5000 });
+  let hexOk = hexStatus.code === 0 && !hexStatus.timedOut;
+  let hexDetail = hexOk
+    ? "hex status ok"
+    : "hex status failed (exit " + String(hexStatus.code ?? "?") + ": " + (hexStatus.stderr.trim() || hexStatus.error || "timeout") + ")";
+  if (hexOk) {
+    try {
+      const parsed = JSON.parse(hexStatus.stdout) as {
+        app_version?: string;
+        status?: string;
+        permissions?: { ready?: boolean };
+        model?: { name?: string };
+      };
+      hexOk = parsed.permissions?.ready === true;
+      hexDetail =
+        "Hex " +
+        (parsed.app_version ?? "?") +
+        ", permissions " +
+        (parsed.permissions?.ready ? "ready" : "not ready") +
+        ", model " +
+        (parsed.model?.name ?? "?");
+    } catch (error) {
+      hexOk = false;
+      hexDetail = "Could not parse hex status JSON: " + (error instanceof Error ? error.message : String(error));
+    }
+  }
+  add("hex", hexOk, hexDetail);
 
   const providerResult = await checkProvider(config, { env, run, fetchImpl });
   add("provider", providerResult.ok, providerResult.detail);
@@ -175,87 +195,11 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
   const wlCopy = which("wl-copy");
   const wlPaste = which("wl-paste");
   add("clipboard", Boolean(wlCopy && wlPaste), "wl-copy=" + (wlCopy ? "yes" : "no") + ", wl-paste=" + (wlPaste ? "yes" : "no") + " (needed for layout-independent text typing)");
-
-  const voiceEngineBinary = which("omarchy-dive-voice");
-  const localVoiceEngine = join(home, ".local", "bin", "omarchy-dive-voice");
-  const voiceEnginePath = voiceEngineBinary ?? (fileExists(localVoiceEngine) ? localVoiceEngine : null);
+  const parec = which("parec");
   add(
-    "voice-engine",
-    Boolean(voiceEnginePath),
-    voiceEnginePath ? "found " + voiceEnginePath : "not found (run scripts/install.sh or build engine)",
-  );
-
-  const systemctlHint = "systemctl --user start omarchy-dive-voice.service";
-  const voiceServiceOk = voiceHealthResult !== null;
-  let voiceServiceDetail: string;
-  if (voiceServiceOk) {
-    voiceServiceDetail =
-      "voice service ok, model=" +
-      String(voiceHealthResult?.model?.id ?? "unknown") +
-      " (" +
-      String(voiceHealthResult?.model?.name ?? "unknown") +
-      ")";
-  } else {
-    const reason = voiceHealthError ?? "not running";
-    voiceServiceDetail = reason.includes(systemctlHint)
-      ? reason
-      : "voice service unavailable: " + reason + " (start it with: " + systemctlHint + ")";
-  }
-  add("voice-service", voiceServiceOk, voiceServiceDetail);
-
-  const voiceModel = voiceHealthResult?.model;
-  const voiceModelReady = Boolean(voiceModel && (voiceModel.ready === true || voiceModel.installed === true));
-  add(
-    "voice-model",
-    voiceModelReady,
-    voiceModelReady
-      ? "model=" + String(voiceModel?.id ?? "unknown") + " (" + String(voiceModel?.name ?? "unknown") + ") ready"
-      : "not installed (run omarchy-dive voice model install)",
-  );
-
-  let cleanupOk = false;
-  let cleanupDetail: string;
-  if (!voiceHealthResult) {
-    cleanupDetail = "cleanup model status unknown (voice service unavailable)";
-  } else {
-    const cleanup = voiceHealthResult.cleanup;
-    if (cleanup?.downloading === true) {
-      cleanupDetail = "cleanup model downloading (ready automatically once the download finishes)";
-    } else if (cleanup?.ready === true) {
-      cleanupOk = true;
-      cleanupDetail = "cleanup ready";
-    } else if (cleanup?.installed === true) {
-      cleanupOk = true;
-      cleanupDetail = "cleanup installed";
-    } else {
-      cleanupDetail =
-        "cleanup model not installed (auto-prepared on first use, or POST /models/cleanup-v3/prepare)";
-    }
-  }
-  add("cleanup", cleanupOk, cleanupDetail, false);
-
-  const voiceAudio = voiceHealthResult?.audio;
-  const voiceAudioOk = voiceAudio?.available === true;
-  let voiceAudioDetail: string;
-  if (!voiceHealthResult) {
-    voiceAudioDetail = "audio status unknown (voice service unavailable)";
-  } else if (voiceAudioOk) {
-    voiceAudioDetail = "audio available" + (voiceAudio?.microphone ? " (microphone=" + voiceAudio.microphone + ")" : "");
-  } else {
-    voiceAudioDetail =
-      "audio unavailable" +
-      (voiceAudio?.microphone ? " (microphone=" + voiceAudio.microphone + ")" : "") +
-      " (check microphone/PipeWire audio)";
-  }
-  add("voice-audio", voiceAudioOk, voiceAudioDetail, false);
-
-  const legacyHex = Boolean(which("hex")) || dictationBackend === "hex";
-  add(
-    "hex-legacy",
-    true,
-    legacyHex
-      ? "Hex is still installed/selected; Omarchy Dive no longer requires it; data can be migrated with omarchy-dive voice migrate-hex"
-      : "hex not required",
+    "audio",
+    Boolean(parec),
+    parec ? "parec found " + parec + " (voice silence auto-stop)" : "parec not found (voice silence auto-stop disabled; install pulseaudio-utils or pipewire-pulse tools)",
     false,
   );
 

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { type ChatCallOptions, type ChatResult, type chatCompletion } from "../src/chat";
 import { defaultConfig } from "../src/config";
 import type { RunCommand } from "../src/exec";
-import { readSelectionText, rewriteDictation } from "../src/quick";
+import { cleanDictation, readSelectionText, rewriteDictation } from "../src/quick";
 
 function stubChat(content: string, onCall?: (opts: ChatCallOptions) => void): typeof chatCompletion {
   return (async (opts: ChatCallOptions): Promise<ChatResult> => {
@@ -17,6 +17,22 @@ function stubChat(content: string, onCall?: (opts: ChatCallOptions) => void): ty
 }
 
 describe("quick helpers", () => {
+  test("cleanDictation asks for cleaned text only with no tools", async () => {
+    let seen: ChatCallOptions | null = null;
+    const chat = stubChat("  Hello there.\n", (opts) => {
+      seen = opts;
+    });
+    const out = await cleanDictation({ text: "hello there", config: defaultConfig(), token: "t", chat });
+    expect(out).toBe("Hello there.");
+    expect(seen!.tools).toEqual([]);
+    expect(seen!.maxTokens).toBe(2048);
+    expect(seen!.sessionId.startsWith("omarchy-dive-quick-")).toBe(true);
+    const system = String(seen!.messages[0].content);
+    const user = seen!.messages[1].content;
+    expect(system).toMatch(/clean up dictated text/i);
+    expect(user).toBe("hello there");
+  });
+
   test("rewriteDictation includes source text and instruction", async () => {
     let seen: ChatCallOptions | null = null;
     const chat = stubChat("  Short reply.  ", (opts) => {
@@ -68,8 +84,11 @@ describe("quick helpers", () => {
     expect(await readSelectionText(timedOut)).toBe("");
   });
 
-  test("rewriteDictation rejects empty model output", async () => {
+  test("quick helpers reject empty model output", async () => {
     const chat = stubChat("   \n");
+    await expect(
+      cleanDictation({ text: "hello", config: defaultConfig(), token: "t", chat }),
+    ).rejects.toThrow("Quick write model returned empty text");
     await expect(
       rewriteDictation({ text: "x", instruction: "y", config: defaultConfig(), token: "t", chat }),
     ).rejects.toThrow("Quick write model returned empty text");
