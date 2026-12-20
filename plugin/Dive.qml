@@ -37,10 +37,21 @@ Item {
   property real orbScale: 1.0
   property real sheenT: -170
   property int displayedPillHeight: root.pillHeight
+  property bool settingsOpen: false
+  property string settingProvider: "opencode"
+  property string settingModel: "deepseek-v4.1-flash"
+  property string settingCaptureMode: "monitor"
+  property bool settingConfirm: true
+  property bool settingAutoStop: true
+  property bool settingBargeIn: true
+  property string settingSpeakReplies: "off"
+  property string settingLanguage: "en"
+  readonly property string configRoot: Quickshell.env("XDG_CONFIG_HOME") || ((Quickshell.env("HOME") || "") + "/.config")
+  readonly property string configPath: Quickshell.env("OMARCHY_DIVE_CONFIG") || (root.configRoot + "/omarchy/dive.json")
 
   readonly property bool hasConfirmation: root.confirmationId !== ""
   readonly property bool active: root.phase === "listening" || root.phase === "working" || root.phase === "confirming" || root.phase === "error"
-  readonly property bool hudVisible: !root.hideHud && (root.active || (root.phase === "idle" && root.showIdleMessage && (root.message !== "" || root.transcript !== "")))
+  readonly property bool hudVisible: !root.hideHud && (root.active || root.settingsOpen || (root.phase === "idle" && root.showIdleMessage && (root.message !== "" || root.transcript !== "")))
   readonly property bool annotationsVisible: !root.hideHud && root.annotations.length > 0
 
   Commons.Translations {
@@ -77,6 +88,57 @@ Item {
     var text = String(value || "").replace(/\s+/g, " ").trim()
     if (text.length > 32) return text.slice(0, 31) + "\u2026"
     return text
+  }
+
+  function applyConfig(raw) {
+    var parsed = null
+    try {
+      parsed = JSON.parse(String(raw || ""))
+    } catch (e) {
+      parsed = null
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) parsed = {}
+    var capture = parsed.capture && typeof parsed.capture === "object" ? parsed.capture : {}
+    var safety = parsed.safety && typeof parsed.safety === "object" ? parsed.safety : {}
+    var voice = parsed.voice && typeof parsed.voice === "object" ? parsed.voice : {}
+    root.settingProvider = root.safeText(parsed.provider || "opencode", 64)
+    root.settingModel = root.safeText(parsed.model || "deepseek-v4.1-flash", 120)
+    root.settingCaptureMode = capture.mode === "window" ? "window" : "monitor"
+    root.settingConfirm = safety.requireConfirmation !== false
+    root.settingAutoStop = voice.autoStopOnSilence !== false
+    root.settingBargeIn = voice.bargeIn !== false
+    root.settingSpeakReplies = (voice.speakReplies === "final" || voice.speakReplies === "all") ? voice.speakReplies : "off"
+    root.settingLanguage = (typeof voice.language === "string" && voice.language.length > 0) ? root.safeText(voice.language, 16) : "en"
+  }
+
+  function setSetting(key, value) {
+    Quickshell.execDetached(["omarchy-dive", "settings", "set", String(key), String(value)])
+  }
+
+  function cycleCaptureMode() {
+    var next = root.settingCaptureMode === "window" ? "monitor" : "window"
+    root.settingCaptureMode = next
+    root.setSetting("capture.mode", next)
+  }
+
+  function cycleSpeakReplies() {
+    var next = root.settingSpeakReplies === "off" ? "final" : (root.settingSpeakReplies === "final" ? "all" : "off")
+    root.settingSpeakReplies = next
+    root.setSetting("voice.speakReplies", next)
+  }
+
+  function speakRepliesLabel() {
+    if (root.settingSpeakReplies === "final") return strings.t("settings.speakReplies.final")
+    if (root.settingSpeakReplies === "all") return strings.t("settings.speakReplies.all")
+    return strings.t("settings.speakReplies.off")
+  }
+
+  function cycleLanguage() {
+    var choices = ["en", "fr", "ar", "es"]
+    var index = choices.indexOf(root.settingLanguage)
+    var next = index < 0 ? choices[0] : choices[(index + 1) % choices.length]
+    root.settingLanguage = next
+    root.setSetting("voice.language", next)
   }
 
   function computeStatus() {
@@ -134,6 +196,7 @@ Item {
     root.annotations = []
     root.hideHud = false
     root.showIdleMessage = false
+    root.settingsOpen = false
   }
 
   function close() {
@@ -235,6 +298,16 @@ Item {
     onLoadFailed: root.close()
   }
 
+  FileView {
+    id: configFile
+    path: root.configPath
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.applyConfig(text())
+    onLoadFailed: root.applyConfig("")
+  }
+
   Timer {
     id: hideTimer
     interval: 6500
@@ -308,6 +381,11 @@ Item {
       root.close()
       return "ok"
     }
+    function settings(): string {
+      root.settingsOpen = !root.settingsOpen
+      if (root.settingsOpen) configFile.reload()
+      return "ok"
+    }
   }
 
   OverlayWindow {
@@ -315,15 +393,18 @@ Item {
     shown: root.hudVisible
     shownKeyboardFocus: WlrKeyboardFocus.None
     WlrLayershell.namespace: "omarchy-dive-hud"
-    mask: Region { item: pill }
+    mask: Region {
+      item: pill
+      Region { item: root.settingsOpen ? settingsCard : null }
+    }
 
     Item {
       id: hudRoot
       anchors.horizontalCenter: parent.horizontalCenter
       anchors.top: parent.top
       anchors.topMargin: 10
-      width: Math.max(root.orbSize, pill.width)
-      height: Math.max(root.contentHeight, root.pillTop + root.displayedPillHeight + 4)
+      width: Math.max(root.orbSize, pill.width, root.settingsOpen ? settingsCard.width : 0)
+      height: Math.max(root.contentHeight, root.pillTop + root.displayedPillHeight + 4, root.settingsOpen ? root.pillTop + root.displayedPillHeight + 8 + settingsCard.height + 4 : 0)
       opacity: 0
       transform: Translate { id: hudSlide; y: -(hudRoot.height + 24) }
 
@@ -417,7 +498,7 @@ Item {
         id: pill
         y: root.pillTop
         x: Math.round((hudRoot.width - width) / 2)
-        width: label.width + 18 + 12 + 28 + 8 + (root.hasConfirmation ? 118 : 0)
+        width: label.width + 18 + 12 + (root.hasConfirmation ? 118 : 0) + 36 + 28 + 8
         height: Math.max(root.pillHeight, label.implicitHeight + 16)
         radius: Math.min(height / 2, 22)
         onHeightChanged: root.displayedPillHeight = height
@@ -455,7 +536,7 @@ Item {
           width: 112
           height: 28
           anchors.verticalCenter: parent.verticalCenter
-          x: stopButton.x - 118
+          x: stopButton.x - 36 - 118
 
           Rectangle {
             width: 53
@@ -511,6 +592,37 @@ Item {
         }
 
         Rectangle {
+          id: gearButton
+          width: 28
+          height: 28
+          radius: 14
+          color: "transparent"
+          border.width: 1
+          border.color: Commons.Color.popups.border
+          anchors.verticalCenter: parent.verticalCenter
+          x: stopButton.x - 8 - width
+
+          Text {
+            anchors.centerIn: parent
+            text: "\u2699"
+            textFormat: Text.PlainText
+            color: Commons.Color.popups.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            renderType: Text.NativeRendering
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+              root.settingsOpen = !root.settingsOpen
+              if (root.settingsOpen) configFile.reload()
+            }
+          }
+        }
+
+        Rectangle {
           id: stopButton
           width: 28
           height: 28
@@ -539,6 +651,94 @@ Item {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
             onClicked: Quickshell.execDetached(["omarchy-dive", "stop"])
+          }
+        }
+      }
+
+      Rectangle {
+        id: settingsCard
+        visible: root.settingsOpen
+        x: Math.round((hudRoot.width - width) / 2)
+        y: root.pillTop + root.displayedPillHeight + 8
+        width: 320
+        height: settingsColumn.implicitHeight + 20
+        radius: 14
+        border.width: 1
+        border.color: Commons.Color.popups.border
+        color: Commons.Color.popups.background
+
+        Column {
+          id: settingsColumn
+          x: 12
+          y: 10
+          width: parent.width - 24
+          spacing: 2
+
+          Text {
+            text: strings.t("settings.title")
+            textFormat: Text.PlainText
+            color: Commons.Color.popups.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.heading
+            font.weight: Font.DemiBold
+            bottomPadding: 4
+          }
+
+          SettingRow {
+            label: strings.t("settings.provider")
+            valueText: root.settingProvider
+            interactiveRow: false
+          }
+
+          SettingRow {
+            label: strings.t("settings.model")
+            valueText: root.settingModel
+            interactiveRow: false
+          }
+
+          SettingRow {
+            label: strings.t("settings.capture")
+            valueText: root.settingCaptureMode === "window" ? strings.t("settings.capture.window") : strings.t("settings.capture.monitor")
+            onActivated: root.cycleCaptureMode()
+          }
+
+          SettingToggleRow {
+            label: strings.t("settings.confirm")
+            checked: root.settingConfirm
+            onToggled: {
+              root.settingConfirm = !root.settingConfirm
+              root.setSetting("safety.requireConfirmation", root.settingConfirm ? "true" : "false")
+            }
+          }
+
+          SettingToggleRow {
+            label: strings.t("settings.autoStop")
+            checked: root.settingAutoStop
+            onToggled: {
+              root.settingAutoStop = !root.settingAutoStop
+              root.setSetting("voice.autoStopOnSilence", root.settingAutoStop ? "true" : "false")
+            }
+          }
+
+          SettingToggleRow {
+            label: strings.t("settings.bargeIn")
+            checked: root.settingBargeIn
+            onToggled: {
+              root.settingBargeIn = !root.settingBargeIn
+              root.setSetting("voice.bargeIn", root.settingBargeIn ? "true" : "false")
+            }
+          }
+
+          SettingRow {
+            label: strings.t("settings.speakReplies")
+            valueText: root.speakRepliesLabel()
+            onActivated: root.cycleSpeakReplies()
+          }
+
+          SettingRow {
+            label: strings.t("settings.language")
+            valueText: root.settingLanguage
+            onActivated: root.cycleLanguage()
           }
         }
       }
@@ -617,6 +817,100 @@ Item {
           ctx.restore()
         }
       }
+    }
+  }
+
+  component SettingRow: Rectangle {
+    id: row
+    property string label: ""
+    property string valueText: ""
+    property bool interactiveRow: true
+    signal activated()
+    width: parent ? parent.width : 0
+    height: 30
+    radius: 8
+    color: row.interactiveRow && rowMouse.containsMouse ? Style.hoverFill : "transparent"
+
+    Text {
+      anchors.left: parent.left
+      anchors.leftMargin: 6
+      anchors.right: valueLabel.left
+      anchors.rightMargin: 8
+      anchors.verticalCenter: parent.verticalCenter
+      text: row.label
+      textFormat: Text.PlainText
+      color: Commons.Color.popups.text
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+      elide: Text.ElideRight
+    }
+
+    Text {
+      id: valueLabel
+      anchors.right: parent.right
+      anchors.rightMargin: 6
+      anchors.verticalCenter: parent.verticalCenter
+      width: Math.min(row.width * 0.52, Math.max(1, implicitWidth))
+      horizontalAlignment: Text.AlignRight
+      text: row.valueText
+      textFormat: Text.PlainText
+      color: row.interactiveRow ? Commons.Color.accent : Commons.Color.popups.text
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+      elide: Text.ElideMiddle
+    }
+
+    MouseArea {
+      id: rowMouse
+      anchors.fill: parent
+      hoverEnabled: row.interactiveRow
+      enabled: row.interactiveRow
+      cursorShape: row.interactiveRow ? Qt.PointingHandCursor : Qt.ArrowCursor
+      onClicked: row.activated()
+    }
+  }
+
+  component SettingToggleRow: Rectangle {
+    id: toggleRow
+    property string label: ""
+    property bool checked: false
+    signal toggled()
+    width: parent ? parent.width : 0
+    height: 32
+    radius: 8
+    color: toggleMouse.containsMouse ? Style.hoverFill : "transparent"
+
+    Text {
+      anchors.left: parent.left
+      anchors.leftMargin: 6
+      anchors.right: toggleSwitch.left
+      anchors.rightMargin: 8
+      anchors.verticalCenter: parent.verticalCenter
+      text: toggleRow.label
+      textFormat: Text.PlainText
+      color: Commons.Color.popups.text
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+      elide: Text.ElideRight
+    }
+
+    ToggleSwitch {
+      id: toggleSwitch
+      anchors.right: parent.right
+      anchors.rightMargin: 4
+      anchors.verticalCenter: parent.verticalCenter
+      checked: toggleRow.checked
+      interactive: false
+      cursorRing: false
+      trackHeight: 20
+    }
+
+    MouseArea {
+      id: toggleMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: toggleRow.toggled()
     }
   }
 }

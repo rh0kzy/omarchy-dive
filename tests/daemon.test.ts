@@ -20,6 +20,7 @@ function makePaths() {
       controlSocket: join(dir, "run", "control.sock"),
       stateDir: join(dir, "state"),
       auditPath: join(dir, "state", "audit.jsonl"),
+      usagePath: join(dir, "state", "usage.json"),
     },
   };
 }

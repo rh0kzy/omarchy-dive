@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { defaultConfig } from "../src/config";
-import { runDoctor } from "../src/doctor";
+import { formatDoctor, runDoctor } from "../src/doctor";
 import type { ExecResult, RunCommand } from "../src/exec";
 
 function result(partial: Partial<ExecResult> = {}): ExecResult {
@@ -131,4 +131,66 @@ test("reports local vs cloud data flow", async () => {
     config: { ...defaultConfig(), provider: "ollama", apiBaseUrl: "http://127.0.0.1:11434/v1" },
   });
   expect(local.find((c) => c.name === "data-flow")?.detail).toContain("local: screenshots/transcripts stay on this machine");
+});
+
+test("failing checks include exact remediation fixes and formatDoctor prints them only when failed", async () => {
+  const checks = await runDoctor({
+    ...doctorEnv({
+      "omarchy version": { code: 1, stderr: "not found" },
+      "omarchy-shell shell ping": { code: 1, stderr: "shell not running" },
+      "omarchy default dictation": { code: 0, stdout: "superwhisper\n" },
+      "systemctl --user is-active ydotool.service": { code: 3, stdout: "inactive\n" },
+      "omarchy plugin list --json": { code: 0, stdout: "[]" },
+      "hex status --json": {
+        stdout: JSON.stringify({
+          app_version: "3.9.1",
+          permissions: { ready: false },
+          model: { name: "test" },
+        }),
+      },
+    }),
+    which: (cmd: string) => (cmd === "ydotool" || cmd === "grim" || cmd === "wl-copy" || cmd === "wl-paste" || cmd === "parec" ? null : "/usr/bin/" + cmd),
+    accessWritable: (path: string) => path !== "/dev/uinput",
+  });
+  const byName = (name: string) => checks.find((c) => c.name === name)!;
+
+  expect(byName("omarchy").fix).toContain("omarchy update");
+  expect(byName("hex").fix).toContain("omarchy install dictation hex");
+  expect(byName("hex").fix).toContain("hex status --json");
+  expect(byName("grim").fix).toBe("omarchy pkg add grim");
+  expect(byName("ydotool").fix).toContain("omarchy pkg add ydotool");
+  expect(byName("ydotool").fix).toContain('sudo usermod -aG input "$USER"');
+  expect(byName("ydotool").fix).toContain("systemctl --user enable --now ydotool.service");
+  expect(byName("clipboard").fix).toBe("omarchy pkg add wl-clipboard");
+  expect(byName("audio").fix).toBe("omarchy pkg add libpulse");
+  expect(byName("plugin").fix).toContain("scripts/install.sh");
+  expect(byName("plugin").fix).toContain("omarchy plugin enable rh0kzy.dive");
+  expect(byName("omarchy-shell").fix).toBe("omarchy restart shell");
+  expect(byName("dictation").fix).toBe("omarchy default dictation hex");
+  expect(byName("plugin").detail).toContain("scripts/install.sh");
+  expect(byName("omarchy").fix).toBeDefined();
+
+  const formatted = formatDoctor(checks);
+  expect(formatted).toContain("fix: omarchy pkg add grim");
+  expect(formatted).toContain("fix: omarchy pkg add ydotool");
+  expect(formatted).toContain("systemctl --user enable --now ydotool.service");
+  expect(formatted).not.toContain("fix: undefined");
+
+  const okChecks = await runDoctor(doctorEnv());
+  expect(okChecks.every((c) => c.fix === undefined)).toBe(true);
+  expect(formatDoctor(okChecks)).not.toContain("fix:");
+  const json = JSON.parse(JSON.stringify(checks));
+  expect(json.find((c: { name: string }) => c.name === "grim").fix).toBe("omarchy pkg add grim");
+});
+
+test("provider failure carries auth hint fix", async () => {
+  const checks = await runDoctor({
+    ...doctorEnv(),
+    env: { HOME: "/home/u" } as NodeJS.ProcessEnv,
+    fetch: undefined,
+  });
+  const provider = checks.find((c) => c.name === "provider");
+  expect(provider?.ok).toBe(false);
+  expect(provider?.fix).toContain("OPENCODE_API_KEY");
+  expect(provider?.fix).toContain("omarchy-dive provider test");
 });

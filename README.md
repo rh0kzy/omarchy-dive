@@ -183,7 +183,11 @@ omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable
 | **Rewrite selection** | Select or copy text, then `omarchy-dive quick --rewrite` (**Super+Alt+Shift+W**), speak how to change it (e.g. "make it shorter"), and the rewritten plain text is pasted in its place. |
 | **Audit history** | `omarchy-dive history [--limit N] [--json]` prints recent tool calls from the local redacted audit log (`$XDG_STATE_HOME/omarchy-dive/audit.jsonl`: tool name + coordinates/counts, never typed text or messages). |
 | **Typed request** | `omarchy-dive ask "open the calculator"` — runs the same agent loop without voice. |
-| **Status / health** | `omarchy-dive status --json` · `omarchy-dive doctor` |
+| **Status / health** | `omarchy-dive status --json` · `omarchy-dive doctor` (each failing check prints an exact `fix:` remediation command; `--json` includes `fix`) · `omarchy-dive setup [--yes] [--no-install]` |
+| **Setup wizard** | `omarchy-dive setup` runs the doctor checks, prints the data-flow/privacy notice (provider endpoint, local vs cloud, what is sent), runs `provider test` and the doctor summary. When the plugin is missing it offers to run `scripts/install.sh` (plugin, daemon service, bindings snippet) after confirmation; use `--yes` to accept non-interactively or `--no-install` to only diagnose. |
+| **Settings** | `omarchy-dive settings` (interactive on a TTY) · `settings list [--json]` · `settings get <key>` · `settings set <key> <value>`. Keys: `provider`, `model`, `capture.mode`, `capture.monitor`, `safety.requireConfirmation`, `voice.autoStopOnSilence`, `voice.bargeIn`, `voice.silenceMs`, `voice.speakReplies`, `voice.language`. Writes atomically with mode 0600, preserving unknown config fields; the daemon reloads on the next task. The HUD gear button (or `omarchy-shell -q dive settings`) opens a compact settings popup. |
+| **Local TTS** | `voice.speakReplies`: `"off"` (default), `"final"` (speaks final replies and errors), or `"all"` (also short state cues); `voice.language` sets the local `espeak-ng` voice language (optional dependency; missing `espeak-ng` is silently ignored). Stop/barge-in kills speech immediately. HUD labels follow Omarchy's i18n catalogs (`plugin/i18n/`), not `voice.language`. |
+| **Usage** | `omarchy-dive usage [--json] [--reset]` shows local totals (requests/tasks, prompt/completion/total tokens, estimated cost when the provider reports it, last task timing/model/provider) from `$XDG_STATE_HOME/omarchy-dive/usage.json` (mode 0600). No telemetry or network calls. |
 | **Provider management** | `omarchy-dive provider list [--json]` · `provider use <provider> [model]` · `provider test` |
 | **HUD IPC** | `omarchy-shell -q dive refresh` / `close` / `update '<json>'` |
 | **Confirmation gate** | On by default: risky task keywords pause for Allow/Deny and mid-task sensitive actions call `request_approval`. Set `"safety": { "requireConfirmation": false }` for full access (no prompts). Stop remains the emergency cancel. |
@@ -251,7 +255,9 @@ Config path: `~/.config/omarchy/dive.json` (override with `OMARCHY_DIVE_CONFIG`)
     "bargeIn": true,
     "silenceMs": 1400,
     "speechRmsThreshold": 700,
-    "silenceRmsThreshold": 450
+    "silenceRmsThreshold": 450,
+    "speakReplies": "off",
+    "language": "en"
   },
   "quick": { "cleanup": true }
 }
@@ -263,6 +269,8 @@ Config path: `~/.config/omarchy/dive.json` (override with `OMARCHY_DIVE_CONFIG`)
 - `safety.blockedApps`: default list of password-manager apps (`keepassxc`, `bitwarden`, `1password`, `lastpass`, `protonpass`, `seahorse`, `kwallet`, `enpass`, `dashlane`). Screen capture is refused while the focused window matches a pattern (case-insensitive substring of Hyprland `class` or `initialClass` — never `title`). Set `[]` to disable.
 - `voice.autoStopOnSilence`: default `true`; `silenceMs` how long silence must last after speech before auto-submitting; raise `speechRmsThreshold` / `silenceRmsThreshold` for noisy rooms. Set `autoStopOnSilence: false` to require an explicit toggle every time.
 - `voice.bargeIn`: default `true`; while a task runs Hex and the VAD watcher stay armed so starting to speak aborts the running task immediately and dictates a new instruction ("stop"/"cancel"/"never mind" cancel it without calling the model). Requires `voice.autoStopOnSilence: true`. Set `false` in noisy rooms where background speech false-triggers.
+- `voice.speakReplies`: default `"off"`; `"final"` speaks the final task message and errors with local `espeak-ng` (optional dependency; silence if missing), `"all"` also adds short state cues. Speech never blocks and is killed by Stop, barge-in or a new listen. `voice.language` (default `"en"`, e.g. `fr`, `ar`, `es`) selects the local TTS language only; the HUD locale follows Omarchy's i18n catalogs (`plugin/i18n/*.json`).
+- Use `omarchy-dive settings` to change these safely (atomic write, 0600, unknown fields preserved), or `omarchy-dive settings set voice.speakReplies final`. `omarchy-dive setup` runs doctor checks with exact `fix:` remediation commands (uinput/input group, ydotool package/service, Hex permissions, grim/wl-clipboard/libpulse, plugin install, provider auth) plus the privacy/data-flow notice.
 - `quick.cleanup`: default `true`; quick-write dictation sends the transcript to the configured provider for punctuation/filler cleanup before typing. Set `false` or pass `--raw` to paste the raw Hex transcript without calling a model. `--rewrite` reads the primary selection (`wl-paste --primary`) with clipboard fallback, records a spoken instruction, then pastes plain text at the cursor via the clipboard-safe actuator.
 
 Local OpenAI-compatible / LM Studio / vLLM example:
@@ -305,6 +313,7 @@ Tools exposed: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `s
 - **Credentials** are never written to logs or state. `secret-tool` receives only fixed lookup arguments; provider keys are read from the sources above at runtime.
 - **Password-manager guard:** screen capture is refused before `grim` runs while the focused window matches `safety.blockedApps` (defaults include keepassxc, bitwarden, 1password, lastpass, protonpass, seahorse, kwallet, enpass, dashlane; matched case-insensitively on Hyprland `class`/`initialClass`, never `title`).
 - **Local audit log:** each tool call is appended to `$XDG_STATE_HOME/omarchy-dive/audit.jsonl` as a redacted summary (tool name + coordinates/counts — never typed text, final messages, transcripts or credentials); inspect it with `omarchy-dive history [--limit N] [--json]`.
+- **Local usage counters:** model response usage (tokens and provider-reported cost when present) is accumulated in `$XDG_STATE_HOME/omarchy-dive/usage.json` (mode 0600, directory 0700) with per-request totals and last-task timing/provider/model; inspect or reset with `omarchy-dive usage [--json] [--reset]`. Nothing is sent anywhere and no telemetry is collected.
 - **Know where data goes:** `omarchy-dive doctor` prints a `data-flow` check naming the configured provider endpoint and whether it is local (`localhost` / `127.0.0.1`) or cloud; the installer prints the same notice.
 
 ## Limitations

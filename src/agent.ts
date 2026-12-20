@@ -1,5 +1,5 @@
 import { Actuator } from "./actuator";
-import { Config } from "./config";
+import { Config, ProviderName } from "./config";
 import { Annotation } from "./state";
 import { captureScreen, captureSettledScreen, Screenshot } from "./screen";
 import { chatCompletion, ChatMessage, createAbortError, ToolCall } from "./chat";
@@ -33,6 +33,12 @@ export interface AgentDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
+export interface AgentUsageEvent {
+  provider: ProviderName;
+  model: string;
+  usage: unknown;
+}
+
 export interface AgentHooks {
   onAction?: (action: string) => void;
   onAnnotations?: (annotations: Annotation[]) => void;
@@ -41,6 +47,7 @@ export interface AgentHooks {
   onRequestApproval?: (request: { action: string; detail: string }) => Promise<boolean>;
   onToolCall?: (call: ToolCall) => void;
   onTiming?: (timing: AgentTiming) => void;
+  onUsage?: (event: AgentUsageEvent) => void;
 }
 
 export interface AgentResult {
@@ -204,6 +211,11 @@ export class Agent {
         });
         modelMs += Math.max(0, Date.now() - modelStarted);
         steps += 1;
+        try {
+          hooks.onUsage?.({ provider: this.config.provider, model: this.config.model, usage: response.usage });
+        } catch {
+          // usage reporting must never mask the task result
+        }
         messages.push(response.assistantMessage as ChatMessage);
 
         if (response.toolCalls.length === 0) {
