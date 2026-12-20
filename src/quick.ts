@@ -15,6 +15,7 @@ export interface CleanDictationInput {
   token: string | null;
   signal?: AbortSignal;
   chat?: typeof chatCompletion;
+  onUsage?: (usage: unknown) => void;
 }
 
 export async function cleanDictation(input: CleanDictationInput): Promise<string> {
@@ -32,6 +33,11 @@ export async function cleanDictation(input: CleanDictationInput): Promise<string
     signal: input.signal,
     maxTokens: QUICK_MAX_TOKENS,
   });
+  try {
+    input.onUsage?.(response.usage);
+  } catch {
+    // usage reporting must never fail quick write
+  }
   const content = response.content.trim();
   if (!content) throw new Error("Quick write model returned empty text");
   return content;
@@ -44,6 +50,7 @@ export interface RewriteDictationInput {
   token: string | null;
   signal?: AbortSignal;
   chat?: typeof chatCompletion;
+  onUsage?: (usage: unknown) => void;
 }
 
 export async function rewriteDictation(input: RewriteDictationInput): Promise<string> {
@@ -61,6 +68,11 @@ export async function rewriteDictation(input: RewriteDictationInput): Promise<st
     signal: input.signal,
     maxTokens: QUICK_MAX_TOKENS,
   });
+  try {
+    input.onUsage?.(response.usage);
+  } catch {
+    // usage reporting must never fail quick write
+  }
   const content = response.content.trim();
   if (!content) throw new Error("Quick write model returned empty text");
   return content;

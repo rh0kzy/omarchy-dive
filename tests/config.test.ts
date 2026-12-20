@@ -28,7 +28,34 @@ describe("config", () => {
     expect(cfg.safety.riskyKeywords).toContain("send");
     expect(cfg.safety.riskyKeywords).toContain("delete");
     expect(cfg.safety.riskyKeywords).toContain("password");
-    expect(cfg.voice).toEqual({ autoStopOnSilence: true, bargeIn: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 });
+    expect(cfg.voice).toEqual({
+      autoStopOnSilence: true,
+      bargeIn: true,
+      silenceMs: 1400,
+      speechRmsThreshold: 700,
+      silenceRmsThreshold: 450,
+      speakReplies: "off",
+      language: "en",
+    });
+  });
+
+  test("voice tts defaults and validation", () => {
+    expect(defaultConfig().voice.speakReplies).toBe("off");
+    expect(defaultConfig().voice.language).toBe("en");
+    withConfigFile(JSON.stringify({ voice: { speakReplies: "all", language: "fr" } }), (path) => {
+      const cfg = loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path });
+      expect(cfg.voice.speakReplies).toBe("all");
+      expect(cfg.voice.language).toBe("fr");
+    });
+    for (const value of [
+      { voice: { speakReplies: "sometimes" } },
+      { voice: { language: "" } },
+      { voice: { language: "not a language" } },
+    ]) {
+      withConfigFile(JSON.stringify(value), (path) => {
+        expect(() => loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path })).toThrow(ConfigError);
+      });
+    }
   });
 
   test("voice barge-in defaults on", () => {
@@ -92,8 +119,14 @@ describe("config", () => {
     expect(paths.controlSocket).toBe("/run/u/omarchy-dive/control.sock");
     expect(paths.stateDir).toBe("/state/omarchy-dive");
     expect(paths.auditPath).toBe("/state/omarchy-dive/audit.jsonl");
-    const overridden = getPaths({ HOME: "/home/u", OMARCHY_DIVE_AUDIT_PATH: "/tmp/a.jsonl" });
+    expect(paths.usagePath).toBe("/state/omarchy-dive/usage.json");
+    const overridden = getPaths({
+      HOME: "/home/u",
+      OMARCHY_DIVE_AUDIT_PATH: "/tmp/a.jsonl",
+      OMARCHY_DIVE_USAGE_PATH: "/tmp/u.json",
+    });
     expect(overridden.auditPath).toBe("/tmp/a.jsonl");
+    expect(overridden.usagePath).toBe("/tmp/u.json");
   });
 
   test("paths honor OMARCHY_DIVE overrides", () => {
@@ -122,7 +155,15 @@ describe("config", () => {
         expect(cfg.model).toBe("deepseek-v4.1-flash");
         expect(cfg.safety.requireConfirmation).toBe(true);
         expect(cfg.safety.riskyKeywords).toEqual(["send"]);
-        expect(cfg.voice).toEqual({ autoStopOnSilence: false, bargeIn: true, silenceMs: 900, speechRmsThreshold: 700, silenceRmsThreshold: 450 });
+        expect(cfg.voice).toEqual({
+          autoStopOnSilence: false,
+          bargeIn: true,
+          silenceMs: 900,
+          speechRmsThreshold: 700,
+          silenceRmsThreshold: 450,
+          speakReplies: "off",
+          language: "en",
+        });
       },
     );
   });

@@ -4,7 +4,17 @@ import { loadConfig, ConfigError, getPaths, ProviderName } from "./config";
 import { checkProvider } from "./provider";
 import { formatProviderList, listProviders, useProvider } from "./provider-cli";
 import { formatDoctor, runDoctor } from "./doctor";
+import {
+  formatSettingValue,
+  formatSettingsList,
+  getSetting,
+  listSettings,
+  runSettingsInteractive,
+  setSetting,
+} from "./settings";
+import { runSetup } from "./setup";
 import { sendControlCommand } from "./state";
+import { buildUsageReport, formatUsageReport, readUsage, resetUsage } from "./usage";
 
 const HELP = [
   "omarchy-dive — open-source real-time voice computer-use assistant for Omarchy",
@@ -20,6 +30,9 @@ const HELP = [
   "  stop              Stop the current task / cancel listening",
   "  status [--json]   Show daemon state",
   "  doctor [--json]   Check required tools and configuration",
+  "  setup [--yes] [--no-install]  Guided setup: checks, privacy notice, provider test, optional install",
+  "  settings [get <key>|set <key> <value>|list [--json]]  View/change settings (interactive on a TTY)",
+  "  usage [--json] [--reset]  Show local token/cost usage totals (no telemetry)",
   "  mcp               Run the MCP server on stdio (for OpenCode and other MCP clients)",
   "  provider list     List AI providers and detected credentials",
   "  provider use <provider> [model]  Switch provider/model in the config file",
@@ -28,12 +41,78 @@ const HELP = [
   "",
 ].join("\n");
 
-async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[]): Promise<number> {
   const [command = "help", ...args] = argv;
   const flags = new Set(args.filter((a) => a.startsWith("--")));
   try {
     if (command === "help" || flags.has("--help") || command === "-h") {
       console.log(HELP);
+      return 0;
+    }
+    if (command === "setup") {
+      const result = await runSetup({
+        yes: flags.has("--yes"),
+        noInstall: flags.has("--no-install"),
+      });
+      return result.exitCode;
+    }
+    if (command === "settings") {
+      const positional = args.filter((arg) => !arg.startsWith("--"));
+      const sub = positional[0];
+      if (!sub) {
+        if (flags.has("--json")) {
+          console.log(JSON.stringify(listSettings(), null, 2));
+          return 0;
+        }
+        if (process.stdin.isTTY && process.stdout.isTTY) {
+          return await runSettingsInteractive();
+        }
+        console.log(formatSettingsList(listSettings()));
+        return 0;
+      }
+      if (sub === "get") {
+        const key = positional[1];
+        if (!key) {
+          console.error("Usage: omarchy-dive settings get <key>");
+          return 2;
+        }
+        const config = loadConfig();
+        console.log(formatSettingValue(getSetting(config, key)));
+        return 0;
+      }
+      if (sub === "set") {
+        const key = positional[1];
+        if (!key || positional.length < 3) {
+          console.error("Usage: omarchy-dive settings set <key> <value>");
+          return 2;
+        }
+        const value = positional.slice(2).join(" ");
+        const config = setSetting(key, value);
+        console.log(key + " = " + formatSettingValue(getSetting(config, key)));
+        return 0;
+      }
+      if (sub === "list") {
+        const settings = listSettings();
+        if (flags.has("--json")) console.log(JSON.stringify(settings, null, 2));
+        else console.log(formatSettingsList(settings));
+        return 0;
+      }
+      console.error("Usage: omarchy-dive settings [get <key> | set <key> <value> | list [--json]]");
+      return 2;
+    }
+    if (command === "usage") {
+      const config = loadConfig();
+      const paths = getPaths();
+      let record = readUsage(paths.usagePath);
+      const wasReset = flags.has("--reset");
+      if (wasReset) record = resetUsage(paths.usagePath);
+      const report = buildUsageReport(record, config, paths.usagePath);
+      if (flags.has("--json")) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        if (wasReset) console.log("Usage reset.");
+        console.log(formatUsageReport(report));
+      }
       return 0;
     }
     if (command === "doctor") {

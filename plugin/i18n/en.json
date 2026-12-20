@@ -21,5 +21,19 @@
   "tool.annotate": "Annotating",
   "tool.clear_annotations": "Clearing annotations",
   "tool.wait": "Waiting",
-  "tool.finish": "Finishing"
+  "tool.finish": "Finishing",
+  "settings.title": "Settings",
+  "settings.provider": "Provider",
+  "settings.model": "Model",
+  "settings.capture": "Capture",
+  "settings.capture.monitor": "Monitor",
+  "settings.capture.window": "Window",
+  "settings.confirm": "Confirm risky actions",
+  "settings.autoStop": "Auto-stop on silence",
+  "settings.bargeIn": "Voice barge-in",
+  "settings.speakReplies": "Speak replies",
+  "settings.speakReplies.off": "Off",
+  "settings.speakReplies.final": "Final reply",
+  "settings.speakReplies.all": "All cues",
+  "settings.language": "TTS language"
 }

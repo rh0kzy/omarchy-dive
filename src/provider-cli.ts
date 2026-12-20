@@ -1,6 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { Config, ConfigError, PROVIDER_DEFAULTS, ProviderName, loadConfig } from "./config";
+import {
+  Config,
+  ConfigError,
+  PROVIDER_DEFAULTS,
+  ProviderName,
+  loadConfig,
+  readConfigObject,
+  writeConfigObject,
+} from "./config";
 import { PROVIDER_PRESETS, ProviderAuthOptions, ProviderProtocol, inspectProviderCredentials } from "./provider";
 
 export interface ProviderStatus {
@@ -50,7 +56,11 @@ export async function listProviders(
   return statuses;
 }
 
-export async function useProvider(path: string, provider: ProviderName, model?: string): Promise<Config> {
+export function applyProviderToRaw(
+  raw: Record<string, unknown>,
+  provider: ProviderName,
+  model?: string,
+): Record<string, unknown> {
   if (!Object.prototype.hasOwnProperty.call(PROVIDER_DEFAULTS, provider)) {
     throw new ConfigError(
       "Unknown provider: " +
@@ -64,29 +74,17 @@ export async function useProvider(path: string, provider: ProviderName, model?: 
     if (typeof model !== "string" || !model.trim()) throw new ConfigError("model must be a non-empty string");
     nextModel = model.trim();
   }
-  let raw: Record<string, unknown> = {};
-  if (existsSync(path)) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(readFileSync(path, "utf8"));
-    } catch (error) {
-      throw new ConfigError(
-        "Failed to parse " + path + ": " + (error instanceof Error ? error.message : String(error)),
-      );
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new ConfigError(path + " must contain a JSON object");
-    }
-    raw = { ...(parsed as Record<string, unknown>) };
-  }
-  raw.provider = provider;
-  if (nextModel !== undefined) raw.model = nextModel;
-  delete raw.apiBaseUrl;
-  delete raw.apiKeyEnv;
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = path + ".tmp-" + String(process.pid);
-  writeFileSync(tmp, JSON.stringify(raw, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, path);
+  const next: Record<string, unknown> = { ...raw, provider };
+  if (nextModel !== undefined) next.model = nextModel;
+  delete next.apiBaseUrl;
+  delete next.apiKeyEnv;
+  return next;
+}
+
+export async function useProvider(path: string, provider: ProviderName, model?: string): Promise<Config> {
+  const raw = readConfigObject(path);
+  const next = applyProviderToRaw(raw, provider, model);
+  writeConfigObject(path, next);
   return loadConfig({ OMARCHY_DIVE_CONFIG: path } as NodeJS.ProcessEnv);
 }
 

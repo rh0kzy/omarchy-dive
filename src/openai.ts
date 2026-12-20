@@ -84,6 +84,7 @@ export async function chatCompletionOpenAI(options: ChatCallOptions): Promise<Ch
     let parsed: {
       choices?: Array<{ finish_reason?: string; message?: { role?: string; content?: unknown; tool_calls?: unknown } }>;
       usage?: unknown;
+      [key: string]: unknown;
     };
     try {
       parsed = JSON.parse(text);
@@ -100,12 +101,24 @@ export async function chatCompletionOpenAI(options: ChatCallOptions): Promise<Ch
       content: typeof message.content === "string" ? message.content : null,
       ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
     };
+    let usage = parsed.usage;
+    const topCost: Record<string, unknown> = {};
+    for (const key of ["cost", "total_cost", "cost_usd", "totalCost", "costUsd"]) {
+      if (parsed[key] !== undefined) topCost[key] = parsed[key];
+    }
+    if (Object.keys(topCost).length > 0) {
+      if (usage && typeof usage === "object" && !Array.isArray(usage)) {
+        usage = { ...topCost, ...(usage as Record<string, unknown>) };
+      } else if (usage === undefined) {
+        usage = topCost;
+      }
+    }
     return {
       content,
       toolCalls,
       finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : null,
       assistantMessage,
-      usage: parsed.usage,
+      usage,
     };
   } finally {
     clearTimeout(timer);

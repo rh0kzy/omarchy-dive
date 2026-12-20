@@ -1,9 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DEFAULT_RISKY_KEYWORDS } from "./safety";
 
 export type ReasoningEffort = "low" | "high" | "max";
+export type SpeakReplies = "off" | "final" | "all";
 export type ProviderName =
   | "opencode"
   | "openai"
@@ -40,6 +41,8 @@ export interface VoiceConfig {
   silenceMs: number;
   speechRmsThreshold: number;
   silenceRmsThreshold: number;
+  speakReplies: SpeakReplies;
+  language: string;
 }
 
 export interface QuickConfig {
@@ -71,6 +74,7 @@ export interface DivePaths {
   controlSocket: string;
   stateDir: string;
   auditPath: string;
+  usagePath: string;
 }
 
 export class ConfigError extends Error {
@@ -163,7 +167,15 @@ export function defaultConfig(): Config {
         "seahorse", "kwallet", "enpass", "dashlane",
       ],
     },
-    voice: { autoStopOnSilence: true, bargeIn: true, silenceMs: 1400, speechRmsThreshold: 700, silenceRmsThreshold: 450 },
+    voice: {
+      autoStopOnSilence: true,
+      bargeIn: true,
+      silenceMs: 1400,
+      speechRmsThreshold: 700,
+      silenceRmsThreshold: 450,
+      speakReplies: "off",
+      language: "en",
+    },
     quick: { cleanup: true },
     maxScreenshotBytes: 8 * 1024 * 1024,
   };
@@ -186,6 +198,7 @@ export function getPaths(env: NodeJS.ProcessEnv = process.env): DivePaths {
     controlSocket: join(runtimeRoot, "control.sock"),
     stateDir,
     auditPath: env.OMARCHY_DIVE_AUDIT_PATH || join(stateDir, "audit.jsonl"),
+    usagePath: env.OMARCHY_DIVE_USAGE_PATH || join(stateDir, "usage.json"),
   };
 }
 
@@ -305,6 +318,18 @@ function applyConfigFile(base: Config, raw: unknown): Config {
         next.voice[key] = Math.floor(value);
       }
     }
+    if (raw.voice.speakReplies !== undefined) {
+      if (raw.voice.speakReplies !== "off" && raw.voice.speakReplies !== "final" && raw.voice.speakReplies !== "all") {
+        fail("config.voice.speakReplies must be off, final or all");
+      }
+      next.voice.speakReplies = raw.voice.speakReplies;
+    }
+    if (raw.voice.language !== undefined) {
+      if (typeof raw.voice.language !== "string" || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(raw.voice.language.trim())) {
+        fail("config.voice.language must be a language code such as en, fr, ar or es");
+      }
+      next.voice.language = raw.voice.language.trim();
+    }
   }
   if (raw.quick !== undefined) {
     if (!isRecord(raw.quick)) fail("config.quick must be an object");
@@ -327,4 +352,35 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     fail("Failed to parse " + path + ": " + (error instanceof Error ? error.message : String(error)));
   }
   return applyConfigFile(base, parsed);
+}
+
+/** Read a raw config JSON object without applying defaults or validation. */
+export function readConfigObject(path: string): Record<string, unknown> {
+  if (!existsSync(path)) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new ConfigError("Failed to parse " + path + ": " + (error instanceof Error ? error.message : String(error)));
+  }
+  if (!isRecord(parsed)) throw new ConfigError(path + " must contain a JSON object");
+  return parsed;
+}
+
+/** Validate a raw config object against defaults, returning the effective Config. */
+export function validateConfig(raw: unknown): Config {
+  return applyConfigFile(defaultConfig(), raw);
+}
+
+/** Write a raw config object atomically with mode 0600, preserving unknown fields. */
+export function writeConfigObject(path: string, raw: Record<string, unknown>): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = path + ".tmp-" + String(process.pid) + "-" + String(Date.now());
+  writeFileSync(tmp, JSON.stringify(raw, null, 2) + "\n", { mode: 0o600 });
+  try {
+    chmodSync(tmp, 0o600);
+  } catch {
+    // best effort mode enforcement
+  }
+  renameSync(tmp, path);
 }

@@ -10,6 +10,8 @@ import { resolveProviderToken } from "./provider";
 import { cleanDictation, readSelectionText, rewriteDictation } from "./quick";
 import { detectRiskKeywords } from "./safety";
 import { isStopPhrase } from "./voice";
+import { LastTaskStatus, TaskUsageSummary, normalizeUsage, recordModelRequest, recordTask } from "./usage";
+import { EspeakTts, TtsSpeaker } from "./tts";
 import { ConfirmationRequest, ControlRequest, ControlResponse, makeState, DiveState, StatePatch, startControlServer, writeState } from "./state";
 import type { ControlServer } from "./state";
 
@@ -31,6 +33,7 @@ export interface QuickRequest {
   sourceText: string;
   cleanup: boolean;
   signal: AbortSignal;
+  onUsage?: (usage: unknown) => void;
 }
 
 export type DaemonQuickRunner = (request: QuickRequest) => Promise<string>;
@@ -50,6 +53,7 @@ export interface DaemonOptions {
   typeText?: (text: string) => Promise<void>;
   createQuickRunner?: (config: Config, env: NodeJS.ProcessEnv) => DaemonQuickRunner;
   appendAudit?: (entry: AuditEntry) => void;
+  tts?: TtsSpeaker;
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -88,7 +92,13 @@ function defaultCreateQuickRunner(config: Config, env: NodeJS.ProcessEnv): Daemo
     if (request.mode === "dictate") {
       if (!request.cleanup) return request.transcript.trim();
       const token = await resolveProviderToken(config, { env });
-      return cleanDictation({ text: request.transcript, config, token, signal: request.signal });
+      return cleanDictation({
+        text: request.transcript,
+        config,
+        token,
+        signal: request.signal,
+        onUsage: request.onUsage,
+      });
     }
     if (!request.sourceText.trim()) throw new Error("No selected or copied text to rewrite.");
     const token = await resolveProviderToken(config, { env });
@@ -98,6 +108,7 @@ function defaultCreateQuickRunner(config: Config, env: NodeJS.ProcessEnv): Daemo
       config,
       token,
       signal: request.signal,
+      onUsage: request.onUsage,
     });
   };
 }
@@ -129,6 +140,7 @@ export class DiveDaemon {
   private typeTextFn: (text: string) => Promise<void>;
   private createQuickRunnerFn: (config: Config, env: NodeJS.ProcessEnv) => DaemonQuickRunner;
   private appendAuditFn: (entry: AuditEntry) => void;
+  private tts: TtsSpeaker;
 
   constructor(options: DaemonOptions) {
     this.config = options.config;
@@ -143,6 +155,7 @@ export class DiveDaemon {
     this.readSelectionFn = options.readSelection ?? readSelectionText;
     this.typeTextFn = options.typeText ?? ((text) => new Actuator().type(text));
     this.createQuickRunnerFn = options.createQuickRunner ?? defaultCreateQuickRunner;
+    this.tts = options.tts ?? new EspeakTts();
     this.appendAuditFn =
       options.appendAudit ??
       ((entry) => {
@@ -186,6 +199,7 @@ export class DiveDaemon {
 
   async close(): Promise<void> {
     const wasActive = this.listening || this.bargeArmed || this.hexStarting > 0;
+    this.stopSpeaking();
     this.seq += 1;
     this.listening = false;
     this.bargeArmed = false;
@@ -221,6 +235,59 @@ export class DiveDaemon {
     };
     if (this.state.phase !== "confirming") this.state.confirmation = undefined;
     this.writeState();
+  }
+
+  private recordUsageRequest(provider: string, model: string, usage: unknown): void {
+    const path = this.paths.usagePath;
+    if (!path) return;
+    try {
+      recordModelRequest(path, { provider, model, usage });
+    } catch {
+      // usage tracking must never break a task
+    }
+  }
+
+  private recordUsageTask(input: {
+    provider: string;
+    model: string;
+    status: LastTaskStatus;
+    timing?: AgentTiming;
+    summary: TaskUsageSummary;
+  }): void {
+    const path = this.paths.usagePath;
+    if (!path) return;
+    try {
+      recordTask(path, {
+        provider: input.provider,
+        model: input.model,
+        status: input.status,
+        timing: input.timing,
+        summary: input.summary,
+      });
+    } catch {
+      // usage tracking must never break a task
+    }
+  }
+
+  private speak(text: string, kind: "final" | "error" | "cue"): void {
+    const mode = this.config.voice.speakReplies;
+    if (mode === "off") return;
+    if (kind === "cue" && mode !== "all") return;
+    const value = text.trim();
+    if (!value) return;
+    try {
+      this.tts.speak(value, this.config.voice.language);
+    } catch {
+      // TTS is optional and must never fail a task
+    }
+  }
+
+  private stopSpeaking(): void {
+    try {
+      this.tts.stop();
+    } catch {
+      // TTS is optional
+    }
   }
 
   private resolvePendingApproval(approved: boolean): void {
@@ -306,6 +373,7 @@ export class DiveDaemon {
 
   private interruptForVoice(): void {
     this.seq += 1;
+    this.stopSpeaking();
     const controller = this.taskAbort;
     this.taskAbort = null;
     this.bargeArmed = false;
@@ -386,6 +454,7 @@ export class DiveDaemon {
       return { ok: false, error: "mode must be dictate or rewrite" };
     }
     this.refreshConfig();
+    this.stopSpeaking();
     const wasListening = this.listening;
     const hadPendingStart = this.hexStarting > 0;
     this.listening = false;
@@ -412,6 +481,7 @@ export class DiveDaemon {
           annotations: [],
           hideHud: false,
         });
+        this.speak("No selected or copied text to rewrite.", "error");
         return { ok: false, error: "No selected or copied text to rewrite." };
       }
     }
@@ -429,6 +499,7 @@ export class DiveDaemon {
       if (mySeq === this.seq && this.quickPending === pending) this.quickPending = null;
       if (mySeq === this.seq) {
         this.setState({ phase: "error", error: message, message: undefined, action: undefined, annotations: [] });
+        this.speak(message, "error");
       }
       return { ok: false, error: message };
     }
@@ -451,6 +522,7 @@ export class DiveDaemon {
   private async beginListen(): Promise<ControlResponse> {
     if (this.listening) return this.transcribeListening();
 
+    this.stopSpeaking();
     const hadPendingStart = this.hexStarting > 0;
     this.seq += 1;
     const mySeq = this.seq;
@@ -467,6 +539,7 @@ export class DiveDaemon {
       const message = error instanceof Error ? error.message : String(error);
       if (mySeq === this.seq) {
         this.setState({ phase: "error", error: message, message: undefined, action: undefined, annotations: [] });
+        this.speak(message, "error");
       }
       return { ok: false, error: message };
     }
@@ -530,6 +603,7 @@ export class DiveDaemon {
       action: undefined,
       annotations: [],
     });
+    this.speak(result.message, "error");
   }
 
   private startQuickTask(
@@ -564,13 +638,15 @@ export class DiveDaemon {
     controller: AbortController,
   ): Promise<void> {
     try {
-      const runner = this.createQuickRunnerFn(this.config, this.env);
+      const cfg = this.config;
+      const runner = this.createQuickRunnerFn(cfg, this.env);
       const output = await runner({
         mode: pending.mode,
         transcript,
         sourceText: pending.sourceText,
         cleanup: pending.cleanup,
         signal: controller.signal,
+        onUsage: (usage) => this.recordUsageRequest(cfg.provider, cfg.model, usage),
       });
       if (mySeq !== this.seq) return;
       if (!output.trim()) throw new Error("Quick write produced no text");
@@ -608,6 +684,7 @@ export class DiveDaemon {
         annotations: [],
         hideHud: false,
       });
+      this.speak(err.message, "error");
     }
   }
 
@@ -642,6 +719,7 @@ export class DiveDaemon {
           hideHud: false,
           confirmation: request,
         });
+        this.speak("Waiting for confirmation.", "cue");
         return "confirming";
       }
     }
@@ -709,6 +787,21 @@ export class DiveDaemon {
   }
 
   private async executeTask(transcript: string, mySeq: number, controller: AbortController): Promise<void> {
+    const taskMeta = { provider: this.config.provider, model: this.config.model };
+    const taskUsage: TaskUsageSummary = { requests: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+    let taskTiming: AgentTiming | undefined;
+    let taskRecorded = false;
+    const finishTaskUsage = (status: LastTaskStatus) => {
+      if (taskRecorded) return;
+      taskRecorded = true;
+      this.recordUsageTask({
+        provider: taskMeta.provider,
+        model: taskMeta.model,
+        status,
+        timing: taskTiming,
+        summary: taskUsage,
+      });
+    };
     try {
       const runner = this.createRunner(this.config, this.env);
       const hooks: AgentHooks = {
@@ -742,10 +835,27 @@ export class DiveDaemon {
           });
         },
         onTiming: (timing) => {
+          taskTiming = timing;
           console.error(formatTiming(timing));
+        },
+        onUsage: (event) => {
+          taskUsage.requests += 1;
+          taskMeta.provider = event.provider;
+          taskMeta.model = event.model;
+          const normalized = normalizeUsage(event.usage);
+          if (normalized) {
+            taskUsage.promptTokens += normalized.promptTokens;
+            taskUsage.completionTokens += normalized.completionTokens;
+            taskUsage.totalTokens += normalized.totalTokens;
+            if (normalized.costUsd !== undefined) {
+              taskUsage.costUsd = (taskUsage.costUsd ?? 0) + normalized.costUsd;
+            }
+          }
+          this.recordUsageRequest(event.provider, event.model, event.usage);
         },
       };
       const result = await runner(transcript, controller.signal, hooks);
+      finishTaskUsage(mySeq === this.seq ? "ok" : "stopped");
       if (mySeq !== this.seq) return;
       this.disarmBargeIn();
       if (this.taskAbort === controller) this.taskAbort = null;
@@ -757,12 +867,15 @@ export class DiveDaemon {
         annotations: [],
         hideHud: false,
       });
+      this.speak(result.finalMessage, "final");
     } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      const aborted = err.name === "AbortError" || controller.signal.aborted;
+      finishTaskUsage(aborted ? "stopped" : "error");
       if (mySeq !== this.seq) return;
       this.disarmBargeIn();
       if (this.taskAbort === controller) this.taskAbort = null;
-      const err = error instanceof Error ? error : new Error(String(error));
-      if (err.name === "AbortError" || controller.signal.aborted) {
+      if (aborted) {
         this.setState({
           phase: "idle",
           message: "Stopped.",
@@ -780,6 +893,7 @@ export class DiveDaemon {
         annotations: [],
         hideHud: false,
       });
+      this.speak(err.message, "error");
     }
   }
 
@@ -787,6 +901,8 @@ export class DiveDaemon {
     const wasListening = this.listening;
     const wasBargeArmed = this.bargeArmed;
     const hadPendingStart = this.hexStarting > 0;
+    const wasActive = wasListening || wasBargeArmed || hadPendingStart || this.taskAbort !== null;
+    this.stopSpeaking();
     this.listening = false;
     this.bargeArmed = false;
     this.quickPending = null;
@@ -807,12 +923,14 @@ export class DiveDaemon {
       hideHud: false,
       confirmation: undefined,
     });
+    if (wasActive) this.speak("Stopped.", "cue");
     return { ok: true, message: "Stopped." };
   }
 
   private ask(text: string | undefined): ControlResponse {
     if (typeof text !== "string" || !text.trim()) return { ok: false, error: "text is required" };
     if (text.length > 5000) return { ok: false, error: "text too long" };
+    this.stopSpeaking();
     const hadPendingStart = this.hexStarting > 0;
     if (this.listening || hadPendingStart) {
       this.listening = false;
