@@ -21,7 +21,7 @@
   <img alt="Omarchy 4.6+" src="https://img.shields.io/badge/Omarchy-4.6%2B-9ECE6A?style=flat-square">
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
   <img alt="Bun 1.4+" src="https://img.shields.io/badge/Bun-1.4%2B-black?style=flat-square">
-  <img alt="Tests 206 passing" src="https://img.shields.io/badge/tests-206%20passing-brightgreen?style=flat-square">
+  <img alt="Tests 207 passing" src="https://img.shields.io/badge/tests-207%20passing-brightgreen?style=flat-square">
   <img alt="Plugin rh0kzy.dive" src="https://img.shields.io/badge/plugin-rh0kzy.dive-7d82d9?style=flat-square">
 </p>
 
@@ -67,7 +67,7 @@
 | **Quick write** | `omarchy-dive quick` dictates cleaned text at the cursor (Hex + VAD, no screenshots); `--rewrite` edits selected/copied text from a spoken instruction; `--raw` skips the cleanup model; works on Wayland/Hyprland. |
 | **Branding** | Tall pixel D on Omarchy's 15-unit wordmark grid (11×16 cells, 3-unit strokes, stepped right corners), five-band accent shading from Omarchy's `Logo.qml`, animated diagonal sheen while active, and a `{{ icon_main }}` → `{{ icon_main_end }}` icon template for dock/app theming. |
 | **Screen** | `grim` capture of the focused monitor (or pinned `capture.monitor`), optional `capture.mode: "window"` focused-window capture, settle-aware capture after actions (in-memory PPM `grim` motion probes, bounded wait, motion note to the model), screenshot pixel → Hyprland logical coordinate mapping for fractional scaling. |
-| **Tools** | `click`, `move_mouse`, `type_text`, `press_key`, `scroll`, `drag`, `open_app`, `annotate` (circle / arrow / text), `clear_annotations`, `wait`, `finish` (plus `request_approval` only when the safety gate is opted in). Up to 30 steps per task. |
+| **Tools** | `click`, `move_mouse`, `type_text`, `press_key`, `scroll`, `drag`, `open_app`, `annotate` (circle / arrow / text), `clear_annotations`, `wait`, `finish` (plus `request_approval` only when the safety gate is opted in). Up to 30 steps per task. Browser rule: any browser/URL launch is forced to Google Chrome (`google-chrome-stable`); chromium, firefox, omarchy-browser and `xdg-open` URLs are redirected to Chrome. |
 | **Input reliability** | Clipboard paste (`wl-copy` + Ctrl+V / Ctrl+Shift+V) for `type_text` so `@` and symbols work regardless of keyboard layout; original clipboard restored. |
 | **HUD** | Omarchy shell `panel` plugin (`keepLoaded: true`): transparent theme-accent tall pixel D (five-band accent shading + animated diagonal sheen while active), status pill (Listening / Thinking / tool labels / errors / final messages), Stop button, click-through annotation layer; lock-screen probe cancels active tasks. |
 | **Providers** | 15 presets; OpenAI-compatible + native Anthropic Messages adapters; credential discovery from config env, standard env vars, Omarchy Voice keyring, `~/.config/omarchy/agents/*.json`, and `opencode auth export`; `provider list/use/test` CLI; live config reload in the daemon. |
@@ -326,7 +326,7 @@ There is **no compile step**: the daemon/CLI is TypeScript executed directly by 
 
 ```bash
 # from the repo root
-bun test                         # 206 offline unit tests (23 files)
+bun test                         # 207 offline unit tests (23 files)
 bun run src/cli.ts doctor        # environment + provider + plugin checks
 bun run src/cli.ts daemon        # foreground daemon for debugging
 omarchy plugin validate .        # manifest + plugin layout check
@@ -367,7 +367,7 @@ systemd/omarchy-dive.service.in
 scripts/                      install.sh, uninstall.sh, hypr-bindings.lua
 docs/                         omarchy-guide.md, e2e.md, upstream-pitch.md, superpowers/{specs,plans}
 docs/assets/                  Omarchy logo/icon + Dive logo for docs
-tests/                        206 offline tests (config, provider, adapters, agent, daemon, tools, mcp, installer, …)
+tests/                        207 offline tests (config, provider, adapters, agent, daemon, tools, mcp, installer, …)
 ```
 
 ## Logos & credits

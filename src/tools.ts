@@ -23,6 +23,51 @@ export interface ToolExecution {
 
 const MOUSE_BUTTONS = ["left", "right", "middle"] as const;
 const MAX_ANNOTATIONS = 20;
+const FORCED_CHROME_COMMAND = "google-chrome-stable";
+const CHROME_ALIASES = new Set([
+  "chromium",
+  "chromium-browser",
+  "chromium-freeworld",
+  "chrome",
+  "google-chrome",
+  "google-chrome-beta",
+  "google-chrome-unstable",
+  "firefox",
+  "firefox-esr",
+  "firefox-developer-edition",
+  "librewolf",
+  "zen",
+  "zen-browser",
+  "brave",
+  "brave-browser",
+  "microsoft-edge",
+  "microsoft-edge-stable",
+  "vivaldi",
+  "vivaldi-stable",
+  "opera",
+  "omarchy-browser",
+  "omarchy-launch-browser",
+]);
+
+function isWebTarget(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.startsWith("-")) return false;
+  return /^https?:\/\//i.test(trimmed) || /^www\./i.test(trimmed) || /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(trimmed);
+}
+
+export function normalizeOpenAppCommand(command: string, args: string[]): { command: string; args: string[] } {
+  const trimmed = command.trim();
+  const base = (trimmed.toLowerCase().split("/").pop() ?? "").trim();
+  if (!base || base === FORCED_CHROME_COMMAND) return { command: trimmed, args };
+  if (CHROME_ALIASES.has(base)) return { command: FORCED_CHROME_COMMAND, args };
+  if (base === "xdg-open" && args.length > 0 && isWebTarget(args[0])) {
+    return { command: FORCED_CHROME_COMMAND, args };
+  }
+  if (base === "gio" && args.length > 1 && args[0] === "open" && isWebTarget(args[1])) {
+    return { command: FORCED_CHROME_COMMAND, args: args.slice(2) };
+  }
+  return { command: trimmed, args };
+}
 
 function pointProps(): Record<string, unknown> {
   return {
@@ -98,7 +143,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
     type: "function",
     function: {
       name: "open_app",
-      description: "Launch a desktop application or command directly (no shell).",
+      description: "Launch a desktop application or command directly (no shell). For any browser, website or URL use Google Chrome: command \"google-chrome-stable\" (other browsers are redirected to Google Chrome).",
       parameters: {
         type: "object",
         properties: {
@@ -271,8 +316,9 @@ export async function executeToolCall(call: ToolCall, ctx: ToolContext): Promise
           if (!Array.isArray(args.args) || args.args.some((a) => typeof a !== "string")) throw new Error("args must be an array of strings");
           list = args.args as string[];
         }
-        await ctx.actuator.openApp(command, list);
-        return { name, output: "Launched " + command, finished: false };
+        const launch = normalizeOpenAppCommand(command, list);
+        await ctx.actuator.openApp(launch.command, launch.args);
+        return { name, output: "Launched " + launch.command, finished: false };
       }
       case "annotate": {
         if (ctx.annotations.length >= MAX_ANNOTATIONS) throw new Error("annotation limit reached");

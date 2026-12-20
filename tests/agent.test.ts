@@ -207,6 +207,8 @@ describe("Agent safety gate", () => {
     expect(system).toContain("request_approval");
     expect(system).not.toMatch(/full access/i);
     expect(system).toContain("Your name is Omarchy Dive");
+    expect(system).toContain("google-chrome-stable");
+    expect(system).toMatch(/never launch chromium/i);
   });
 
   test("explicit full access hides request_approval and instructs autonomous execution", async () => {

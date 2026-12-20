@@ -60,6 +60,7 @@ function systemPrompt(config: Config): string {
     "Work step by step: call one or a few tools, inspect the new screenshot after they run, then continue.",
     "If a screenshot note says the screen is still changing or looks like it is loading, call wait before acting.",
     "In forms, commit each field before moving on: type the value, press Return or Tab to confirm the chip/field, then move to the next field (for Gmail recipients press Return after the address, then Tab to Subject). Never type two fields into one input.",
+    'Always use Google Chrome with command "google-chrome-stable" for any browser, website, URL or web task; never launch chromium, firefox, omarchy-browser, xdg-open or another browser, and do not use an already-open Chromium window — open Google Chrome instead. Other browser commands are redirected to Google Chrome.',
     approvalLine,
     "If the user must do something manually or you need clarification, call finish with a clear message.",
     "When the task succeeds, call finish with a concise description of what you did. Do not claim success without seeing the result.",

@@ -106,7 +106,36 @@ describe("tools", () => {
       ["key", "ctrl+l"],
       ["scroll", 0, -3],
       ["drag", 80, 80, 160, 160, "left"],
-      ["openApp", "firefox", ["--new-window"]],
+      ["openApp", "google-chrome-stable", ["--new-window"]],
     ]);
+  });
+
+  test("open_app forces Google Chrome for browser and web launches only", async () => {
+    const { ctx, calls } = makeCtx();
+    for (const command of [
+      "chromium",
+      "chromium-browser",
+      "firefox",
+      "omarchy-browser",
+      "omarchy-launch-browser",
+      "google-chrome",
+      "/usr/bin/chromium",
+      "brave",
+      "microsoft-edge",
+    ]) {
+      await executeToolCall(call("open_app", { command, args: ["https://example.com"] }), ctx);
+    }
+    const redirected = await executeToolCall(call("open_app", { command: "chromium", args: [] }), ctx);
+    expect(redirected.output).toBe("Launched google-chrome-stable");
+    await executeToolCall(call("open_app", { command: "xdg-open", args: ["https://example.com"] }), ctx);
+    await executeToolCall(call("open_app", { command: "xdg-open", args: ["/tmp/file.pdf"] }), ctx);
+    await executeToolCall(call("open_app", { command: "gedit", args: ["/tmp/notes.txt"] }), ctx);
+    expect(calls.slice(0, 9)).toEqual(
+      Array.from({ length: 9 }, () => ["openApp", "google-chrome-stable", ["https://example.com"]]),
+    );
+    expect(calls[9]).toEqual(["openApp", "google-chrome-stable", []]);
+    expect(calls[10]).toEqual(["openApp", "google-chrome-stable", ["https://example.com"]]);
+    expect(calls[11]).toEqual(["openApp", "xdg-open", ["/tmp/file.pdf"]]);
+    expect(calls[12]).toEqual(["openApp", "gedit", ["/tmp/notes.txt"]]);
   });
 });
