@@ -2,7 +2,8 @@ import { mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CaptureConfig } from "./config";
-import { RunCommand, runCommand } from "./exec";
+import { RunBinaryCommand, RunCommand, runBinaryCommand, runCommand } from "./exec";
+import { frameDiffRatio, parsePpm, PpmFrame, SCREEN_CHANGED_RATIO } from "./motion";
 
 export interface Monitor {
   name: string;
@@ -38,6 +39,7 @@ export interface CaptureOptions {
   config: CaptureConfig;
   maxBytes: number;
   run?: RunCommand;
+  runBinary?: RunBinaryCommand;
   readFile?: (path: string) => Buffer;
   unlink?: (path: string) => void;
   tmpDir?: string;
@@ -45,6 +47,36 @@ export interface CaptureOptions {
   timeoutMs?: number;
   filePrefix?: string;
   blockedApps?: string[];
+}
+
+export const SETTLE_QUIET_MS = 120;
+export const SETTLE_TIMEOUT_MS = 700;
+export const SETTLE_POLL_MS = 60;
+
+export interface ScreenProbeOptions {
+  config: CaptureConfig;
+  blockedApps?: string[];
+  run?: RunCommand;
+  runBinary?: RunBinaryCommand;
+  monitor?: Monitor;
+  timeoutMs?: number;
+}
+
+export interface SettleOptions extends CaptureOptions {
+  signal?: AbortSignal;
+  quietMs?: number;
+  settleTimeoutMs?: number;
+  pollMs?: number;
+  probe?: (options: ScreenProbeOptions) => Promise<Buffer>;
+  capture?: (options: CaptureOptions) => Promise<Screenshot>;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface SettledCapture {
+  screenshot: Screenshot;
+  stillChanging: boolean;
+  settleMs: number;
 }
 
 let shotCounter = 0;
@@ -192,22 +224,35 @@ export function pixelToLayout(monitor: Monitor, pixelX: number, pixelY: number):
   return { x: monitor.x + localX, y: monitor.y + localY };
 }
 
-export async function captureScreen(options: CaptureOptions): Promise<Screenshot> {
-  const run = options.run ?? runCommand;
-  if (options.blockedApps && options.blockedApps.length > 0) {
-    const info = await getActiveWindowInfo(run);
-    const hit = findBlockedApp(info, options.blockedApps);
-    if (hit) throw new Error("Capture blocked: active app is a blocked app (" + hit + ")");
-  }
-  const readFile = options.readFile ?? ((path: string) => readFileSync(path));
-  const unlink = options.unlink ?? ((path: string) => unlinkSync(path));
-  const baseMonitor = options.monitor ?? pickMonitor(await getMonitors(run), options.config.monitor);
-  const privateWindow = options.config.mode === "window";
+async function assertNotBlocked(run: RunCommand, blockedApps?: string[]): Promise<void> {
+  if (!blockedApps || blockedApps.length === 0) return;
+  const info = await getActiveWindowInfo(run);
+  const hit = findBlockedApp(info, blockedApps);
+  if (hit) throw new Error("Capture blocked: active app is a blocked app (" + hit + ")");
+}
+
+interface CaptureTarget {
+  baseMonitor: Monitor;
+  targetMonitor: Monitor;
+  privateWindow: boolean;
+  targetArgs: string[];
+}
+
+async function resolveCaptureTarget(
+  config: CaptureConfig,
+  run: RunCommand,
+  monitorOverride?: Monitor,
+): Promise<CaptureTarget> {
+  const baseMonitor = monitorOverride ?? pickMonitor(await getMonitors(run), config.monitor);
+  const privateWindow = config.mode === "window";
   let targetMonitor: Monitor = baseMonitor;
-  let grimArgs: string[] = ["-t", "jpeg", "-q", String(options.config.quality)];
+  const targetArgs: string[] = [];
   if (privateWindow) {
     const geometry = await getActiveWindow(run);
-    grimArgs.push("-g", String(geometry.at[0]) + "," + String(geometry.at[1]) + " " + String(geometry.size[0]) + "x" + String(geometry.size[1]));
+    targetArgs.push(
+      "-g",
+      String(geometry.at[0]) + "," + String(geometry.at[1]) + " " + String(geometry.size[0]) + "x" + String(geometry.size[1]),
+    );
     targetMonitor = {
       ...baseMonitor,
       name: "window",
@@ -218,8 +263,98 @@ export async function captureScreen(options: CaptureOptions): Promise<Screenshot
       focused: true,
     };
   } else if (baseMonitor.name) {
-    grimArgs.push("-o", baseMonitor.name);
+    targetArgs.push("-o", baseMonitor.name);
   }
+  return { baseMonitor, targetMonitor, privateWindow, targetArgs };
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    const error = new Error("Aborted");
+    error.name = "AbortError";
+    throw error;
+  }
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function probeScreen(options: ScreenProbeOptions): Promise<Buffer> {
+  const run = options.run ?? runCommand;
+  const runBinary = options.runBinary ?? runBinaryCommand;
+  await assertNotBlocked(run, options.blockedApps);
+  const target = await resolveCaptureTarget(options.config, run, options.monitor);
+  const args = ["-t", "ppm", ...target.targetArgs, "-"];
+  const result = await runBinary("grim", args, { timeoutMs: options.timeoutMs ?? 5000 });
+  if (result.timedOut) throw new Error("grim probe timed out");
+  if (result.code !== 0) {
+    throw new Error("grim probe failed: " + (result.stderr.trim() || result.error || String(result.code)));
+  }
+  if (result.stdout.length === 0) throw new Error("grim probe produced empty output");
+  return result.stdout;
+}
+
+export async function captureSettledScreen(options: SettleOptions): Promise<SettledCapture> {
+  const quietMs = options.quietMs ?? SETTLE_QUIET_MS;
+  const settleTimeoutMs = options.settleTimeoutMs ?? SETTLE_TIMEOUT_MS;
+  const pollMs = options.pollMs ?? SETTLE_POLL_MS;
+  const probeFn = options.probe ?? probeScreen;
+  const captureFn = options.capture ?? ((captureOptions: CaptureOptions) => captureScreen(captureOptions));
+  const now = options.now ?? (() => Date.now());
+  const sleep = options.sleep ?? defaultSleep;
+  const started = now();
+  let lastChangeAt = started;
+  let previous: PpmFrame | null = null;
+  let quiet = false;
+
+  throwIfAborted(options.signal);
+  for (;;) {
+    throwIfAborted(options.signal);
+    const raw = await probeFn({
+      config: options.config,
+      blockedApps: options.blockedApps,
+      run: options.run,
+      runBinary: options.runBinary,
+      monitor: options.monitor,
+      timeoutMs: options.timeoutMs,
+    });
+    throwIfAborted(options.signal);
+    const frame = parsePpm(raw);
+    const t = now();
+    if (frame) {
+      if (previous && frameDiffRatio(previous, frame) > SCREEN_CHANGED_RATIO) {
+        lastChangeAt = t;
+      }
+      previous = frame;
+    }
+    if (t - lastChangeAt >= quietMs) {
+      quiet = true;
+      break;
+    }
+    if (t - started >= settleTimeoutMs) {
+      break;
+    }
+    await sleep(pollMs);
+    throwIfAborted(options.signal);
+  }
+
+  const settleMs = Math.max(0, now() - started);
+  throwIfAborted(options.signal);
+  const screenshot = await captureFn(options);
+  return { screenshot, stillChanging: !quiet, settleMs };
+}
+
+export async function captureScreen(options: CaptureOptions): Promise<Screenshot> {
+  const run = options.run ?? runCommand;
+  await assertNotBlocked(run, options.blockedApps);
+  const readFile = options.readFile ?? ((path: string) => readFileSync(path));
+  const unlink = options.unlink ?? ((path: string) => unlinkSync(path));
+  const target = await resolveCaptureTarget(options.config, run, options.monitor);
+  const baseMonitor = target.baseMonitor;
+  const privateWindow = target.privateWindow;
+  let targetMonitor = target.targetMonitor;
+  const grimArgs: string[] = ["-t", "jpeg", "-q", String(options.config.quality), ...target.targetArgs];
   const dir = options.tmpDir ?? tmpdir();
   mkdirSync(dir, { recursive: true });
   shotCounter += 1;

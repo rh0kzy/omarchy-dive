@@ -1,5 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import { captureScreen, findBlockedApp, getActiveWindow, getActiveWindowInfo, getMonitors, jpegDimensions, pickMonitor, pixelToLayout } from "../src/screen";
+import { runBinaryCommand } from "../src/exec";
+import {
+  captureScreen,
+  captureSettledScreen,
+  findBlockedApp,
+  getActiveWindow,
+  getActiveWindowInfo,
+  getMonitors,
+  jpegDimensions,
+  pickMonitor,
+  pixelToLayout,
+  probeScreen,
+  SETTLE_POLL_MS,
+  SETTLE_QUIET_MS,
+  SETTLE_TIMEOUT_MS,
+} from "../src/screen";
 import type { RunCommand } from "../src/exec";
 
 const monitor = { name: "eDP-1", width: 1920, height: 1080, scale: 1.25, x: 0, y: 0, focused: true };
@@ -189,5 +204,227 @@ describe("screen", () => {
     await expect(captureScreen({ config: monitorCfg, maxBytes: 1000, run: runFail, monitor, readFile: () => Buffer.from("x"), unlink: () => {} })).rejects.toThrow("no wayland");
     const runOk: RunCommand = async () => ({ code: 0, stdout: "", stderr: "", timedOut: false });
     await expect(captureScreen({ config: monitorCfg, maxBytes: 2, run: runOk, monitor, readFile: () => Buffer.from("toolarge"), unlink: () => {} })).rejects.toThrow("too large");
+  });
+});
+
+function ppmFrame(width: number, height: number, fill: (x: number, y: number) => number): Buffer {
+  const header = Buffer.from("P6\n" + width + " " + height + "\n255\n", "ascii");
+  const pixels = Buffer.alloc(width * height * 3);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const value = fill(x, y);
+      const i = (y * width + x) * 3;
+      pixels[i] = value;
+      pixels[i + 1] = value;
+      pixels[i + 2] = value;
+    }
+  }
+  return Buffer.concat([header, pixels]);
+}
+
+const fakeShot = {
+  dataUrl: "data:image/jpeg;base64,RkFLRQ==",
+  mime: "image/jpeg" as const,
+  width: 1920,
+  height: 1080,
+  bytes: 4,
+  monitor,
+};
+
+describe("runBinaryCommand", () => {
+  test("captures binary stdout and exit code", async () => {
+    const ok = await runBinaryCommand(process.execPath, ["-e", "process.stdout.write(Buffer.from([0,255,10,65]))"]);
+    expect(ok.code).toBe(0);
+    expect(ok.timedOut).toBe(false);
+    expect(Array.from(ok.stdout)).toEqual([0, 255, 10, 65]);
+
+    const failed = await runBinaryCommand(process.execPath, ["-e", 'process.stderr.write("boom"); process.exit(3)']);
+    expect(failed.code).toBe(3);
+    expect(failed.stderr).toContain("boom");
+  });
+});
+
+describe("probeScreen", () => {
+  test("runs grim ppm to stdout for the target monitor", async () => {
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const expected = ppmFrame(2, 2, () => 7);
+    const buf = await probeScreen({
+      config: monitorCfg,
+      monitor,
+      runBinary: async (cmd, args) => {
+        calls.push({ cmd, args });
+        return { code: 0, stdout: expected, stderr: "", timedOut: false };
+      },
+    });
+    expect(calls).toEqual([{ cmd: "grim", args: ["-t", "ppm", "-o", "eDP-1", "-"] }]);
+    expect(buf.equals(expected)).toBe(true);
+  });
+
+  test("window mode passes active window geometry and marker", async () => {
+    const calls: string[][] = [];
+    const run: RunCommand = async (cmd, args) => {
+      if (cmd === "hyprctl" && args[0] === "activewindow") {
+        return { code: 0, stdout: JSON.stringify({ class: "firefox", initialClass: "firefox", at: [768, 22], size: [752, 842] }), stderr: "", timedOut: false };
+      }
+      return { code: 0, stdout: "", stderr: "", timedOut: false };
+    };
+    await probeScreen({
+      config: { format: "jpeg", quality: 80, mode: "window" },
+      monitor,
+      run,
+      runBinary: async (_cmd, args) => {
+        calls.push(args);
+        return { code: 0, stdout: ppmFrame(1, 1, () => 1), stderr: "", timedOut: false };
+      },
+    });
+    expect(calls).toEqual([["-t", "ppm", "-g", "768,22 752x842", "-"]]);
+  });
+
+  test("refuses blocked apps before running grim", async () => {
+    let grimCalls = 0;
+    const run: RunCommand = async (cmd, args) => {
+      if (cmd === "hyprctl" && args[0] === "activewindow") {
+        return { code: 0, stdout: JSON.stringify({ class: "Bitwarden", initialClass: "bitwarden", title: "Vault" }), stderr: "", timedOut: false };
+      }
+      return { code: 0, stdout: "", stderr: "", timedOut: false };
+    };
+    await expect(
+      probeScreen({
+        config: monitorCfg,
+        monitor,
+        blockedApps: ["bitwarden"],
+        run,
+        runBinary: async () => {
+          grimCalls += 1;
+          return { code: 0, stdout: Buffer.alloc(0), stderr: "", timedOut: false };
+        },
+      }),
+    ).rejects.toThrow("Capture blocked: active app is a blocked app (bitwarden)");
+    expect(grimCalls).toBe(0);
+  });
+
+  test("propagates grim errors", async () => {
+    await expect(
+      probeScreen({
+        config: monitorCfg,
+        monitor,
+        runBinary: async () => ({ code: 1, stdout: Buffer.alloc(0), stderr: "no wayland", timedOut: false }),
+      }),
+    ).rejects.toThrow("no wayland");
+    await expect(
+      probeScreen({
+        config: monitorCfg,
+        monitor,
+        runBinary: async () => ({ code: null, stdout: Buffer.alloc(0), stderr: "", timedOut: true }),
+      }),
+    ).rejects.toThrow("timed out");
+  });
+});
+
+describe("captureSettledScreen", () => {
+  const config = monitorCfg;
+  const black = ppmFrame(100, 100, () => 0);
+  const changedFrame = ppmFrame(100, 100, (x, y) => (x >= 20 && x < 50 && y >= 20 && y < 50 ? 220 : 0));
+
+  function fakeClock() {
+    let t = 0;
+    return {
+      now: () => t,
+      sleep: async (ms: number) => {
+        t += ms;
+      },
+    };
+  }
+
+  test("returns early once the screen is quiet and uses the normal JPEG capture", async () => {
+    const clock = fakeClock();
+    let probes = 0;
+    let captureCalls = 0;
+    const result = await captureSettledScreen({
+      config,
+      monitor,
+      ...clock,
+      probe: async () => {
+        probes += 1;
+        return black;
+      },
+      capture: async () => {
+        captureCalls += 1;
+        return fakeShot;
+      },
+    });
+    expect(result.screenshot).toBe(fakeShot);
+    expect(result.stillChanging).toBe(false);
+    expect(result.settleMs).toBe(SETTLE_QUIET_MS);
+    expect(probes).toBe(3);
+    expect(captureCalls).toBe(1);
+    expect(SETTLE_POLL_MS).toBe(60);
+    expect(SETTLE_TIMEOUT_MS).toBe(700);
+  });
+
+  test("waits through changing frames and settles after the configured quiet window", async () => {
+    const clock = fakeClock();
+    const frames = [black, changedFrame, changedFrame, changedFrame];
+    const result = await captureSettledScreen({
+      config,
+      monitor,
+      quietMs: 120,
+      pollMs: 60,
+      ...clock,
+      probe: async () => frames.shift() ?? changedFrame,
+      capture: async () => fakeShot,
+    });
+    expect(result.stillChanging).toBe(false);
+    expect(result.settleMs).toBe(180);
+  });
+
+  test("returns stillChanging on timeout but still captures the JPEG", async () => {
+    const clock = fakeClock();
+    let probes = 0;
+    let captureCalls = 0;
+    const result = await captureSettledScreen({
+      config,
+      monitor,
+      ...clock,
+      probe: async () => {
+        probes += 1;
+        return probes % 2 === 1 ? black : changedFrame;
+      },
+      capture: async () => {
+        captureCalls += 1;
+        return fakeShot;
+      },
+    });
+    expect(result.stillChanging).toBe(true);
+    expect(result.settleMs).toBeGreaterThanOrEqual(SETTLE_TIMEOUT_MS);
+    expect(result.screenshot).toBe(fakeShot);
+    expect(captureCalls).toBe(1);
+  });
+
+  test("abort during polling rejects with AbortError and skips capture", async () => {
+    const controller = new AbortController();
+    let probes = 0;
+    let captures = 0;
+    await expect(
+      captureSettledScreen({
+        config,
+        monitor,
+        signal: controller.signal,
+        now: () => 0,
+        sleep: async () => {
+          controller.abort();
+        },
+        probe: async () => {
+          probes += 1;
+          return black;
+        },
+        capture: async () => {
+          captures += 1;
+          return fakeShot;
+        },
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(probes).toBe(1);
+    expect(captures).toBe(0);
   });
 });
