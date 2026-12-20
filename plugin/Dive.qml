@@ -40,7 +40,10 @@ Item {
 
   readonly property bool hasConfirmation: root.confirmationId !== ""
   readonly property bool active: root.phase === "listening" || root.phase === "working" || root.phase === "confirming" || root.phase === "error"
-  readonly property bool hudVisible: !root.hideHud && (root.active || (root.phase === "idle" && root.showIdleMessage && (root.message !== "" || root.transcript !== "")))
+  // Hex owns the screen (its native indicator) while listening/transcribing;
+  // Dive's HUD appears only once Dive starts working on the transcript.
+  readonly property bool hexOwnsDictation: root.phase === "listening" || (root.phase === "working" && String(root.action || "").indexOf("Transcribing") === 0)
+  readonly property bool hudVisible: !root.hideHud && !root.hexOwnsDictation && (root.active || (root.phase === "idle" && root.showIdleMessage && (root.message !== "" || root.transcript !== "")))
   readonly property bool annotationsVisible: !root.hideHud && root.annotations.length > 0
 
   Commons.Translations {
