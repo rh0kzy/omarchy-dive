@@ -37,7 +37,7 @@ export interface ActiveWindowInfo {
 
 export interface CaptureOptions {
   config: CaptureConfig;
-  maxBytes: number;
+  maxBytes?: number;
   run?: RunCommand;
   runBinary?: RunBinaryCommand;
   readFile?: (path: string) => Buffer;
@@ -53,6 +53,7 @@ export interface CaptureOptions {
 export const SETTLE_QUIET_MS = 120;
 export const SETTLE_TIMEOUT_MS = 500;
 export const SETTLE_POLL_MS = 60;
+const DEFAULT_MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 
 export interface ScreenProbeOptions {
   config: CaptureConfig;
@@ -412,7 +413,7 @@ export async function captureScreen(options: CaptureOptions): Promise<Screenshot
       throw new Error("Could not read screenshot: " + (error instanceof Error ? error.message : String(error)));
     }
     if (bytes.length === 0) throw new Error("grim produced an empty screenshot");
-    if (bytes.length > options.maxBytes) throw new Error("Screenshot too large: " + String(bytes.length) + " bytes");
+    if (bytes.length > (options.maxBytes ?? DEFAULT_MAX_SCREENSHOT_BYTES)) throw new Error("Screenshot too large: " + String(bytes.length) + " bytes");
     if (privateWindow) {
       const dims = jpegDimensions(bytes);
       if (dims) {

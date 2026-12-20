@@ -85,7 +85,7 @@ describe("chatCompletion", () => {
   });
 
   test("non-2xx responses throw ModelApiError with server message", async () => {
-    const fetchImpl = (async () => jsonResponse({ error: { type: "MissingSessionID", message: "missing header" } }, 400)) as typeof fetch;
+    const fetchImpl = (async () => jsonResponse({ error: { type: "MissingSessionID", message: "missing header" } }, 400)) as unknown as typeof fetch;
     await expect(
       chatCompletionOpenAI({
         config: defaultConfig(),

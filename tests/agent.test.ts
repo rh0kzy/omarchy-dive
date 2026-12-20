@@ -383,7 +383,7 @@ describe("Agent settled perception and timing", () => {
 
 describe("Agent settle abort and finish", () => {
   test("forwards the abort signal to captureAfterAction and rejects if aborted during settle", async () => {
-    let seenSignal: AbortSignal | null = null;
+    const seen: { signal: AbortSignal | null } = { signal: null };
     const controller = new AbortController();
     const timings: AgentTiming[] = [];
     const responses = [toolResult(call("click", { x: 10, y: 10 }))];
@@ -393,7 +393,7 @@ describe("Agent settle abort and finish", () => {
       actuator: { click: async () => {} } as unknown as Actuator,
       capture: async () => shot("data:image/jpeg;base64,INITIAL"),
       captureAfterAction: async (_config, signal) => {
-        seenSignal = signal;
+        seen.signal = signal;
         controller.abort();
         return { screenshot: shot("data:image/jpeg;base64,AFTER"), stillChanging: false, settleMs: 0 };
       },
@@ -403,7 +403,7 @@ describe("Agent settle abort and finish", () => {
     await expect(
       agent.run("click it", controller.signal, { onTiming: (timing) => timings.push(timing) }),
     ).rejects.toMatchObject({ name: "AbortError" });
-    expect(seenSignal).toBe(controller.signal);
+    expect(seen.signal).toBe(controller.signal);
     expect(timings.length).toBe(1);
   });
 

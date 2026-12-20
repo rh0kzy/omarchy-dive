@@ -311,11 +311,12 @@ export async function checkProvider(
     } catch {
       return { ok: false, detail: "provider " + config.provider + " models response was not valid JSON" };
     }
-    const list =
+    const list: Array<{ id?: string; name?: string; display_name?: string }> =
       parsed.data ??
       parsed.models?.map((m) => ({
         id: m.id ?? m.name ?? m.model,
         name: m.name ?? m.display_name ?? m.id ?? m.model,
+        display_name: m.display_name,
       })) ??
       [];
     const model = list.find((m) => m.id === config.model);
