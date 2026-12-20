@@ -700,13 +700,6 @@ export class DiveDaemon {
         onAnnotations: (annotations) => {
           if (mySeq === this.seq) this.setState({ annotations });
         },
-        onBeforeCapture: async () => {
-          if (mySeq === this.seq) this.setState({ hideHud: true });
-          await this.sleep(220);
-        },
-        onAfterCapture: async () => {
-          if (mySeq === this.seq) this.setState({ hideHud: false });
-        },
         onRequestApproval: (request) => this.waitForApproval(request, mySeq, controller.signal),
         onToolCall: (call) => {
           if (mySeq !== this.seq) return;

@@ -26,7 +26,7 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
 - Status pill labels: "Listening" while dictating; mapped action verbs while working ("Looking at screen", "Deciding", "Clicking", "Typing", "Pressing keys", "Scrolling", "Dragging", "Opening app", "Annotating", "Waiting", "Finishing", etc.); error text or short final message when idle (hidden after 6.5 s).
 - Verified visually by screenshot after `systemctl --user restart opendive-hud.service` + `opendive listen`: orb and glass pill render at top center; HUD service journal clean (only harmless xdg portal WARN); `bun test` still 44 pass, 0 fail.
 - Note: previous HUD version used Omarchy theme colors; redesign intentionally switches to the fixed Skydive palette (blue orb, pale cyan translucent pill, dark text/stop disc) to match OpenAI's design.
-- Hide during capture wired through `visible: root.hudVisible` (state `hideHud`); previously verified via screenshot diff and unchanged by the redesign.
+- HUD and annotations stay visible during capture; the Hyprland layer rule `no_screen_share = true` on namespaces `omarchy-dive-hud` / `omarchy-dive-annotations` excludes them from screencopy screenshots without hiding/re-showing the HUD.
 - Live Stop button: with HUD visible during `opendive listen`, detected pill/stop geometry (physical pill rows y 92..159, right edge x≈1051; stop center physical ≈1023,125 = logical 818,100) and clicked via hyprctl cursor.move + ydotool click 0xC0 -> state `idle` / "Stopped.".
 - Annotation overlay: fixture state with circle, arrow and text rendered in blue (`#4ecbff`) with dark shadow over the desktop (verified by screenshot); Canvas compiles and paints; empty Region mask keeps it click-through and it requests no keyboard focus.
 

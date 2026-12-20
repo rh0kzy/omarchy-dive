@@ -1509,6 +1509,40 @@ test("notifyPlugin receives state changes", async () => {
   }
 });
 
+test("does not hide the HUD around screenshot capture hooks", async () => {
+  const { dir, paths } = makePaths();
+  const { hex } = makeHex();
+  let seenHide: boolean | undefined;
+  let sleepCalls = 0;
+  let ran = false;
+  const daemon = new DiveDaemon({
+    config: noBarge(),
+    paths,
+    hex,
+    sleep: async () => {
+      sleepCalls += 1;
+    },
+    createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    createRunner: () => async (_transcript: string, _signal: AbortSignal, hooks: AgentHooks) => {
+      await hooks.onBeforeCapture?.();
+      seenHide = daemon.getState().hideHud;
+      await hooks.onAfterCapture?.();
+      ran = true;
+      return { finalMessage: "ok", steps: 1 };
+    },
+  });
+  await daemon.start();
+  try {
+    await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "hello" });
+    await waitFor(() => ran && daemon.getState().phase === "idle");
+    expect(seenHide).toBe(false);
+    expect(sleepCalls).toBe(0);
+  } finally {
+    await daemon.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("reloads config before starting a task after provider use", async () => {
   const { dir, paths } = makePaths();
   const { hex } = makeHex();

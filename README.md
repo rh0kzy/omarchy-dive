@@ -155,6 +155,8 @@ o.rebind("SUPER + D", "Omarchy Dive listen", "omarchy-dive listen")
 o.bind("SUPER + ALT + X", "Omarchy Dive stop", "omarchy-dive stop")
 o.bind("SUPER + ALT + W", "Omarchy Dive dictate", "omarchy-dive quick")
 o.bind("SUPER + ALT + SHIFT + W", "Omarchy Dive rewrite", "omarchy-dive quick --rewrite")
+-- Keep the Dive HUD/annotations visible to you but out of screenshots.
+hl.layer_rule({ match = { namespace = "^(omarchy-dive-hud|omarchy-dive-annotations)$" }, no_screen_share = true })
 ```
 
 ```bash
