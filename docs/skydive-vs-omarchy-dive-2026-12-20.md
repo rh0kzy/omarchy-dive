@@ -150,6 +150,19 @@ Hands-on evidence (Steve Way, Nick Bell, stutter/ADHD users) shows Skydive can b
 
 ---
 
+## 5.1 Where Skydive is better than Omarchy Dive — at a glance
+
+1. **Real-time perception:** continuous changed-region desktop video vs one `grim` screenshot per step; Skydive sees loading, menus and motion as they happen.
+2. **Native audio input:** raw 48 kHz audio tokens directly into the model, no ASR/pause, understands hesitations and mid-sentence corrections; Dive uses Hex STT after a 1.4s silence.
+3. **Latency and speed:** 17×/26× perceive-to-click, ~300 clicks/min Fastest, ~2 min vs ~11 min OSWorld 2.1 tasks; Dive is unbenchmarked and step-bound.
+4. **Task loop and steering:** resident KV cache, compact 3–5 token commands, interruptible serial queue, dual cursor, mouse/typing takeover; Dive aborts on barge-in and waits for a pause.
+5. **UI/overlay:** freeform ink, persistent on-screen drawings/annotations, colors/background, draggable control, action/mouse speed settings; Dive has circle/arrow/text only.
+6. **Memory/personalization:** persistent memory, custom instructions, preferences; Dive has config/provider settings only.
+7. **Safety engineering and validation:** synchronous two-tier monitors, published system-card recall numbers, automated + human red teaming, review pauses; Dive has keyword/approval gate + blocked apps + audit, no classifier or formal red team.
+8. **Product polish/maturity:** official macOS + Windows product, onboarding, settings/permissions/usage UI, managed rollout; Dive is private solo repo, no release/AUR, English HUD, single-monitor tested.
+9. **Accessibility reach:** continuous voice-only control with strong documented motor-impairment/ADHD/stutter use cases; Dive has quick write/rewrite + barge-in but no continuous listening or spoken replies.
+10. **Ecosystem/evidence:** published benchmark claims (with caveats), detailed system card, massive press/community attention; Dive has 175 unit tests + live verification but no task-success/latency benchmark or external community.
+
 ## 6. What Omarchy Dive should learn / build next
 
 1. **Reduce step latency without the model:** lower screenshot round-trip (quality/scale options, parallel prefetch, faster capture/encode), lower `reasoningEffort` profiles, provider latency tests/benchmarks; explore change-gated/continuous capture and streaming providers (Gemini Live/OpenAI realtime) where viable.
