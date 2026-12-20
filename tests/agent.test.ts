@@ -263,3 +263,115 @@ test("forwards each tool call to onToolCall hook", async () => {
   });
   expect(seen.map((toolCall) => toolCall.function.name)).toEqual(["click", "finish"]);
 });
+
+describe("Agent settled perception and timing", () => {
+  test("uses captureAfterAction after actions and adds a motion note when still changing", async () => {
+    let initialCaptures = 0;
+    let afterCaptures = 0;
+    const timings: Array<Record<string, number>> = [];
+    const actuatorCalls: unknown[][] = [];
+    const fakeActuator = {
+      click: async (...args: unknown[]) => actuatorCalls.push(["click", ...args]),
+    } as unknown as Actuator;
+    const chatCalls: Array<{ messages: any[] }> = [];
+    const responses = [
+      toolResult(call("click", { x: 10, y: 10 })),
+      toolResult(call("finish", { message: "finished" }, "c2")),
+    ];
+    const agent = new Agent({
+      config: { ...defaultConfig(), maxSteps: 4 },
+      token: "t",
+      actuator: fakeActuator,
+      capture: async () => {
+        initialCaptures += 1;
+        return shot("data:image/jpeg;base64,INITIAL");
+      },
+      captureAfterAction: async () => {
+        afterCaptures += 1;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return { screenshot: shot("data:image/jpeg;base64,AFTER"), stillChanging: true, settleMs: 10 };
+      },
+      chat: (async (opts: { messages: any[] }) => {
+        chatCalls.push({ messages: JSON.parse(JSON.stringify(opts.messages)) });
+        return responses.shift();
+      }) as any,
+      sleep: async () => {},
+    });
+    const result = await agent.run("click it", new AbortController().signal, {
+      onTiming: (timing) => timings.push(timing as unknown as Record<string, number>),
+    });
+    expect(result).toEqual({ finalMessage: "finished", steps: 2 });
+    expect(initialCaptures).toBe(1);
+    expect(afterCaptures).toBe(1);
+    expect(actuatorCalls.length).toBe(1);
+    const secondUser = chatCalls[1].messages.filter((m: any) => m.role === "user").at(-1);
+    const secondText = secondUser.content.filter((p: any) => p.type === "text").map((p: any) => p.text).join("\n");
+    expect(secondText).toContain("still changing");
+    expect(secondText).toContain("call wait");
+    const system = String(chatCalls[0].messages[0].content);
+    expect(system).toContain("still changing");
+    expect(timings.length).toBe(1);
+    const timing = timings[0];
+    expect(timing.steps).toBe(2);
+    expect(timing.settleMs).toBe(10);
+    expect(timing.captureMs).toBeGreaterThan(0);
+    expect(timing.totalMs).toBeGreaterThanOrEqual(20);
+    expect(timing.captureMs + timing.modelMs + timing.toolsMs).toBeLessThanOrEqual(timing.totalMs);
+  });
+
+  test("omits the motion note when the screen is settled", async () => {
+    const chatCalls: Array<{ messages: any[] }> = [];
+    const responses = [
+      toolResult(call("click", { x: 10, y: 10 })),
+      toolResult(call("finish", { message: "done" }, "c2")),
+    ];
+    const agent = new Agent({
+      config: { ...defaultConfig(), maxSteps: 4 },
+      token: "t",
+      actuator: { click: async () => {} } as unknown as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,INITIAL"),
+      captureAfterAction: async () => ({
+        screenshot: shot("data:image/jpeg;base64,SETTLED"),
+        stillChanging: false,
+        settleMs: 0,
+      }),
+      chat: (async (opts: { messages: any[] }) => {
+        chatCalls.push({ messages: JSON.parse(JSON.stringify(opts.messages)) });
+        return responses.shift();
+      }) as any,
+      sleep: async () => {},
+    });
+    await agent.run("click it", new AbortController().signal, {});
+    const secondUser = chatCalls[1].messages.filter((m: any) => m.role === "user").at(-1);
+    const secondText = secondUser.content.filter((p: any) => p.type === "text").map((p: any) => p.text).join("\n");
+    expect(secondText).not.toContain("still changing");
+    const shots = secondUser.content.filter((p: any) => p.type === "image_url");
+    expect(shots.length).toBe(1);
+    expect(shots[0].image_url.url).toContain("SETTLED");
+  });
+
+  test("emits timing even when aborted, and skips captureAfterAction on finish", async () => {
+    const timings: Array<Record<string, number>> = [];
+    const controller = new AbortController();
+    const agent = new Agent({
+      config: defaultConfig(),
+      token: "t",
+      actuator: {} as unknown as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      captureAfterAction: async () => {
+        throw new Error("should not be called");
+      },
+      chat: (async () => {
+        throw new Error("unused");
+      }) as any,
+      sleep: async () => {},
+    });
+    controller.abort();
+    await expect(
+      agent.run("nope", controller.signal, { onTiming: (timing) => timings.push(timing as unknown as Record<string, number>) }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(timings.length).toBe(1);
+    expect(timings[0].steps).toBe(0);
+    expect(timings[0].totalMs).toBeGreaterThanOrEqual(0);
+  });
+});

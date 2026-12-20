@@ -1,9 +1,26 @@
 import { Actuator } from "./actuator";
 import { Config } from "./config";
 import { Annotation } from "./state";
-import { captureScreen, Screenshot } from "./screen";
+import { captureScreen, captureSettledScreen, Screenshot } from "./screen";
 import { chatCompletion, ChatMessage, createAbortError, ToolCall } from "./chat";
 import { executeToolCall, TOOL_SCHEMAS, ToolContext } from "./tools";
+
+export interface AgentTiming {
+  steps: number;
+  captureMs: number;
+  settleMs: number;
+  modelMs: number;
+  toolsMs: number;
+  totalMs: number;
+}
+
+export interface AfterActionCapture {
+  screenshot: Screenshot;
+  stillChanging: boolean;
+  settleMs?: number;
+}
+
+export type CaptureAfterAction = (config: Config, signal: AbortSignal) => Promise<AfterActionCapture>;
 
 export interface AgentDeps {
   config: Config;
@@ -11,6 +28,7 @@ export interface AgentDeps {
   actuator: Actuator;
   sessionId?: string;
   capture?: (config: Config) => Promise<Screenshot>;
+  captureAfterAction?: CaptureAfterAction;
   chat?: typeof chatCompletion;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -22,6 +40,7 @@ export interface AgentHooks {
   onAfterCapture?: () => Promise<void> | void;
   onRequestApproval?: (request: { action: string; detail: string }) => Promise<boolean>;
   onToolCall?: (call: ToolCall) => void;
+  onTiming?: (timing: AgentTiming) => void;
 }
 
 export interface AgentResult {
@@ -39,6 +58,7 @@ function systemPrompt(config: Config): string {
     "Coordinates passed to click, move_mouse, drag and annotate are pixels in the screenshot attached to the latest user message: (0,0) is the top-left, x grows right, y grows down.",
     "The screenshot may show annotations or a small HUD; never click your own HUD or annotations.",
     "Work step by step: call one or a few tools, inspect the new screenshot after they run, then continue.",
+    "If a screenshot note says the screen is still changing or looks like it is loading, call wait before acting.",
     "In forms, commit each field before moving on: type the value, press Return or Tab to confirm the chip/field, then move to the next field (for Gmail recipients press Return after the address, then Tab to Subject). Never type two fields into one input.",
     approvalLine,
     "If the user must do something manually or you need clarification, call finish with a clear message.",
@@ -77,12 +97,27 @@ function userPrompt(transcript: string, shot: Screenshot): string {
   );
 }
 
+function afterActionPrompt(shot: Screenshot, stillChanging: boolean): string {
+  const base =
+    "Current screenshot after the actions (" +
+    String(shot.width) +
+    "x" +
+    String(shot.height) +
+    " pixels):";
+  if (!stillChanging) return base;
+  return (
+    base +
+    "\nNote: the screen was still changing/animating when this screenshot was taken. If it looks like it is loading, call wait before acting."
+  );
+}
+
 export class Agent {
   private config: Config;
   private actuator: Actuator;
   private token: string | null;
   private sessionId: string;
   private captureFn: (config: Config) => Promise<Screenshot>;
+  private captureAfterActionFn: CaptureAfterAction;
   private chatFn: typeof chatCompletion;
   private sleepFn: (ms: number) => Promise<void>;
 
@@ -91,6 +126,7 @@ export class Agent {
     this.actuator = deps.actuator;
     this.token = deps.token;
     this.sessionId = deps.sessionId ?? ("omarchy-dive-" + crypto.randomUUID());
+    const customCapture = deps.capture !== undefined;
     this.captureFn =
       deps.capture ??
       ((config) =>
@@ -99,6 +135,22 @@ export class Agent {
           maxBytes: config.maxScreenshotBytes,
           blockedApps: config.safety.blockedApps,
         }));
+    if (deps.captureAfterAction) {
+      this.captureAfterActionFn = deps.captureAfterAction;
+    } else if (customCapture) {
+      this.captureAfterActionFn = async (config) => ({
+        screenshot: await this.captureFn(config),
+        stillChanging: false,
+      });
+    } else {
+      this.captureAfterActionFn = async (config, signal) =>
+        captureSettledScreen({
+          config: config.capture,
+          maxBytes: config.maxScreenshotBytes,
+          blockedApps: config.safety.blockedApps,
+          signal,
+        });
+    }
     this.chatFn = deps.chat ?? chatCompletion;
     this.sleepFn = deps.sleep ?? defaultSleep;
   }
@@ -113,6 +165,7 @@ export class Agent {
   }
 
   async run(transcript: string, signal: AbortSignal, hooks: AgentHooks = {}): Promise<AgentResult> {
+    const runStarted = Date.now();
     const annotations: Annotation[] = [];
     const tools = this.config.safety.requireConfirmation
       ? TOOL_SCHEMAS
@@ -120,73 +173,114 @@ export class Agent {
     const messages: ChatMessage[] = [{ role: "system", content: systemPrompt(this.config) }];
     let steps = 0;
     let finalMessage = "";
-    let currentShot = await this.capture(hooks);
-    messages.push({
-      role: "user",
-      content: [
-        { type: "text", text: userPrompt(transcript, currentShot) },
-        { type: "image_url", image_url: { url: currentShot.dataUrl } },
-      ],
-    });
-
-    while (steps < this.config.maxSteps) {
-      throwIfAborted(signal);
-      hooks.onAction?.(steps === 0 ? "Looking at the screen..." : "Deciding the next step...");
-      const response = await this.chatFn({
-        config: this.config,
-        token: this.token,
-        messages,
-        tools,
-        sessionId: this.sessionId,
-        signal,
-      });
-      steps += 1;
-      messages.push(response.assistantMessage as ChatMessage);
-
-      if (response.toolCalls.length === 0) {
-        finalMessage = response.content.trim() || "Done.";
-        break;
-      }
-
-      let finished = false;
-      for (const call of response.toolCalls) {
-        throwIfAborted(signal);
-        hooks.onAction?.("Running " + call.function.name + "...");
-        const ctx: ToolContext = {
-          actuator: this.actuator,
-          monitor: currentShot.monitor,
-          screenshotWidth: currentShot.width,
-          screenshotHeight: currentShot.height,
-          annotations,
-          sleep: this.sleepFn,
-          onAnnotations: hooks.onAnnotations,
-          requestApproval: hooks.onRequestApproval
-            ? (action, detail) => hooks.onRequestApproval!({ action, detail })
-            : async () => !this.config.safety.requireConfirmation,
-        };
-        hooks.onToolCall?.(call);
-        const execution = await executeToolCall(call, ctx);
-        messages.push({ role: "tool", tool_call_id: call.id, content: execution.output });
-        if (execution.finished) {
-          finished = true;
-          finalMessage = execution.finalMessage || "Done.";
-          break;
-        }
-      }
-      if (finished) break;
-      throwIfAborted(signal);
-      pruneImages(messages);
-      currentShot = await this.capture(hooks);
+    let captureMs = 0;
+    let settleMs = 0;
+    let modelMs = 0;
+    let toolsMs = 0;
+    try {
+      const initialCaptureStarted = Date.now();
+      let currentShot = await this.capture(hooks);
+      captureMs += Math.max(0, Date.now() - initialCaptureStarted);
       messages.push({
         role: "user",
         content: [
-          { type: "text", text: "Current screenshot after the actions (" + String(currentShot.width) + "x" + String(currentShot.height) + " pixels):" },
+          { type: "text", text: userPrompt(transcript, currentShot) },
           { type: "image_url", image_url: { url: currentShot.dataUrl } },
         ],
       });
-    }
 
-    if (!finalMessage) finalMessage = "Reached the maximum number of steps (" + String(this.config.maxSteps) + ").";
-    return { finalMessage, steps };
+      while (steps < this.config.maxSteps) {
+        throwIfAborted(signal);
+        hooks.onAction?.(steps === 0 ? "Looking at the screen..." : "Deciding the next step...");
+        const modelStarted = Date.now();
+        const response = await this.chatFn({
+          config: this.config,
+          token: this.token,
+          messages,
+          tools,
+          sessionId: this.sessionId,
+          signal,
+        });
+        modelMs += Math.max(0, Date.now() - modelStarted);
+        steps += 1;
+        messages.push(response.assistantMessage as ChatMessage);
+
+        if (response.toolCalls.length === 0) {
+          finalMessage = response.content.trim() || "Done.";
+          break;
+        }
+
+        let finished = false;
+        for (const call of response.toolCalls) {
+          throwIfAborted(signal);
+          hooks.onAction?.("Running " + call.function.name + "...");
+          const ctx: ToolContext = {
+            actuator: this.actuator,
+            monitor: currentShot.monitor,
+            screenshotWidth: currentShot.width,
+            screenshotHeight: currentShot.height,
+            annotations,
+            sleep: this.sleepFn,
+            onAnnotations: hooks.onAnnotations,
+            requestApproval: hooks.onRequestApproval
+              ? (action, detail) => hooks.onRequestApproval!({ action, detail })
+              : async () => !this.config.safety.requireConfirmation,
+          };
+          hooks.onToolCall?.(call);
+          const toolStarted = Date.now();
+          const execution = await executeToolCall(call, ctx);
+          toolsMs += Math.max(0, Date.now() - toolStarted);
+          messages.push({ role: "tool", tool_call_id: call.id, content: execution.output });
+          if (execution.finished) {
+            finished = true;
+            finalMessage = execution.finalMessage || "Done.";
+            break;
+          }
+        }
+        if (finished) break;
+        throwIfAborted(signal);
+        pruneImages(messages);
+        await hooks.onBeforeCapture?.();
+        const afterStarted = Date.now();
+        let after: AfterActionCapture;
+        try {
+          after = await this.captureAfterActionFn(this.config, signal);
+        } finally {
+          await hooks.onAfterCapture?.();
+        }
+        const afterDuration = Math.max(0, Date.now() - afterStarted);
+        throwIfAborted(signal);
+        const reportedSettle =
+          typeof after.settleMs === "number" && Number.isFinite(after.settleMs)
+            ? Math.max(0, Math.min(afterDuration, after.settleMs))
+            : 0;
+        settleMs += reportedSettle;
+        captureMs += Math.max(0, afterDuration - reportedSettle);
+        currentShot = after.screenshot;
+        messages.push({
+          role: "user",
+          content: [
+            { type: "text", text: afterActionPrompt(currentShot, after.stillChanging) },
+            { type: "image_url", image_url: { url: currentShot.dataUrl } },
+          ],
+        });
+      }
+
+      if (!finalMessage) finalMessage = "Reached the maximum number of steps (" + String(this.config.maxSteps) + ").";
+      return { finalMessage, steps };
+    } finally {
+      try {
+        hooks.onTiming?.({
+          steps,
+          captureMs,
+          settleMs,
+          modelMs,
+          toolsMs,
+          totalMs: Math.max(0, Date.now() - runStarted),
+        });
+      } catch {
+        // timing logging must never mask the task result
+      }
+    }
   }
 }
