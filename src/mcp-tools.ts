@@ -62,7 +62,10 @@ export async function callMcpTool(name: string, args: Record<string, unknown>, d
   const session = deps.session ?? {};
   try {
     if (name === "screenshot") {
-      const monitor = await resolveMonitor(deps, session);
+      // Always resolve the current target so a task that moves to another
+      // monitor picks it up on the next screenshot; actions keep using the
+      // cached monitor from the last screenshot for coordinate consistency.
+      const monitor = await resolveCaptureMonitor(deps.config.capture, deps.run);
       const capture = deps.capture ?? captureScreen;
       const result = await capture({
         config: deps.config.capture,

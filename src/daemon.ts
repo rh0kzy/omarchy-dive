@@ -718,6 +718,18 @@ export class DiveDaemon {
         onAnnotations: (annotations) => {
           if (mySeq === this.seq) this.setState({ annotations });
         },
+        onCapture: (screenshot) => {
+          if (mySeq !== this.seq) return;
+          const monitor = screenshot.monitor;
+          this.setState({
+            captureMonitor: {
+              name: monitor.name,
+              x: monitor.x,
+              y: monitor.y,
+              scale: monitor.scale,
+            },
+          });
+        },
         onRequestApproval: (request) => this.waitForApproval(request, mySeq, controller.signal),
         onToolCall: (call) => {
           if (mySeq !== this.seq) return;

@@ -289,6 +289,39 @@ describe("DiveDaemon", () => {
     }
   });
 
+  test("records capture monitor info in state from capture hooks", async () => {
+    const { dir, paths } = makePaths();
+    const { hex } = makeHex();
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () => async (_transcript, _signal, hooks: AgentHooks) => {
+        hooks.onCapture?.({
+          dataUrl: "data:image/jpeg;base64,AAAA",
+          mime: "image/jpeg",
+          width: 2560,
+          height: 1440,
+          bytes: 3,
+          monitor: { name: "HDMI-A-1", width: 2560, height: 1440, scale: 1, x: -2560, y: 0, focused: false },
+        });
+        return { finalMessage: "done", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "click the button" });
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "done");
+      expect(daemon.getState().captureMonitor).toEqual({ name: "HDMI-A-1", x: -2560, y: 0, scale: 1 });
+      expect(readState(paths.statePath)?.captureMonitor).toEqual({ name: "HDMI-A-1", x: -2560, y: 0, scale: 1 });
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("listen while working interrupts the task and starts dictation", async () => {
     const { dir, paths } = makePaths();
     const { hex, state: hexState } = makeHex();

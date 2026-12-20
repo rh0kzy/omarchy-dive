@@ -23,6 +23,13 @@ export interface Annotation {
   color?: string;
 }
 
+export interface CaptureMonitorInfo {
+  name: string;
+  x: number;
+  y: number;
+  scale: number;
+}
+
 export interface DiveState {
   version: 1;
   phase: Phase;
@@ -32,6 +39,7 @@ export interface DiveState {
   error?: string;
   annotations?: Annotation[];
   hideHud?: boolean;
+  captureMonitor?: CaptureMonitorInfo;
   confirmation?: ConfirmationRequest;
   updatedAt: string;
 }

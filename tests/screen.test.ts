@@ -507,11 +507,73 @@ describe("multi-monitor layout and capture", () => {
     expect(pickMonitorForActiveWindow(monitors, { geometry: { at: [100, 100], size: [800, 600] } })?.name).toBe("eDP-1");
     expect(pickMonitor(monitors, "eDP-1", { monitorId: 1 }).name).toBe("eDP-1");
     expect(pickMonitorForActiveWindow(monitors, { monitorId: 99, geometry: { at: [4000, 4000], size: [10, 10] } })).toBeNull();
+    expect(pickMonitorForActiveWindow(monitors, { monitorId: 99, geometry: { at: [-2500, 100], size: [800, 600] } })?.name).toBe("HDMI-A-1");
 
     const switched = [{ ...dualMonitors[0], focused: false }, { ...dualMonitors[1], focused: true }];
     expect(pickMonitor(switched).name).toBe("HDMI-A-1");
     expect(pickMonitor(switched, undefined, { geometry: { at: [100, 100], size: [800, 600] } }).name).toBe("eDP-1");
     expect(pickMonitor(switched.map((m) => ({ ...m, focused: false }))).name).toBe("eDP-1");
+  });
+
+  test("selects active-window monitor from string monitor names and numeric-string ids", async () => {
+    const captureName = async (monitorValue: string) => {
+      const run = multiMonitorRun({ at: [-2400, 120], size: [900, 700], monitor: monitorValue }, dualMonitors);
+      const shot = await captureScreen({
+        config: monitorCfg,
+        maxBytes: 100000,
+        run,
+        tmpDir: "/tmp/opencode/dive-test-shots",
+        readFile: () => Buffer.from("fakejpeg"),
+        unlink: () => {},
+      });
+      return shot.monitor.name;
+    };
+    expect(await captureName("HDMI-A-1")).toBe("HDMI-A-1");
+    expect(await captureName("1")).toBe("HDMI-A-1");
+  });
+
+  test("blockedApps fails closed when hyprctl activewindow fails", async () => {
+    const calls: string[] = [];
+    const run: RunCommand = async (cmd, args) => {
+      calls.push([cmd, ...args].join(" "));
+      if (cmd === "hyprctl" && args[0] === "monitors") {
+        return { code: 0, stdout: JSON.stringify(dualMonitors), stderr: "", timedOut: false };
+      }
+      if (cmd === "hyprctl" && args[0] === "activewindow") {
+        return { code: 1, stdout: "", stderr: "no active window", timedOut: false };
+      }
+      return { code: 0, stdout: "", stderr: "", timedOut: false };
+    };
+    await expect(
+      captureScreen({
+        config: monitorCfg,
+        maxBytes: 100000,
+        run,
+        blockedApps: ["keepassxc"],
+        tmpDir: "/tmp/opencode/dive-test-shots",
+        readFile: () => Buffer.from("fakejpeg"),
+        unlink: () => {},
+      }),
+    ).rejects.toThrow("hyprctl activewindow failed");
+    expect(calls.some((c) => c.startsWith("grim"))).toBe(false);
+    expect(calls.some((c) => c.startsWith("hyprctl monitors"))).toBe(false);
+  });
+
+  test("monitor capture with blockedApps falls back when activewindow succeeds without geometry", async () => {
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const run = multiMonitorRun({ class: "firefox", initialClass: "firefox", title: "Web" }, dualMonitors, calls);
+    const shot = await captureScreen({
+      config: monitorCfg,
+      maxBytes: 100000,
+      run,
+      blockedApps: ["keepassxc"],
+      tmpDir: "/tmp/opencode/dive-test-shots",
+      readFile: () => Buffer.from("fakejpeg"),
+      unlink: () => {},
+    });
+    expect(shot.monitor.name).toBe("eDP-1");
+    expect(calls.find((c) => c.cmd === "grim")?.args.slice(0, 6)).toEqual(["-t", "jpeg", "-q", "80", "-o", "eDP-1"]);
+    expect(calls.filter((c) => c.cmd === "hyprctl" && c.args[0] === "activewindow").length).toBe(1);
   });
 
   test("captureScreen follows the active window's monitor instead of the focused monitor", async () => {
@@ -661,6 +723,54 @@ describe("multi-monitor layout and capture", () => {
     const jpegCalls = calls.filter((c) => c.cmd === "grim");
     expect(jpegCalls.length).toBe(1);
     expect(jpegCalls[0].args.slice(0, 6)).toEqual(["-t", "jpeg", "-q", "80", "-o", "HDMI-A-1"]);
+    expect(calls.filter((c) => c.cmd === "hyprctl" && c.args[0] === "activewindow").length).toBe(1);
+    expect(calls.filter((c) => c.cmd === "hyprctl" && c.args[0] === "monitors").length).toBe(1);
+  });
+
+  test("captureSettledScreen locks window-mode geometry and target for probes and capture", async () => {
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const binaryCalls: string[][] = [];
+    let activeCalls = 0;
+    const run: RunCommand = async (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === "hyprctl" && args[0] === "monitors") {
+        return { code: 0, stderr: "", timedOut: false, stdout: JSON.stringify(dualMonitors) };
+      }
+      if (cmd === "hyprctl" && args[0] === "activewindow") {
+        activeCalls += 1;
+        const geometry =
+          activeCalls === 1
+            ? { at: [-2300, 70], size: [1000, 700], monitor: 1, class: "tk", initialClass: "tk", title: "Test" }
+            : { at: [-1000, 200], size: [500, 400], monitor: 1, class: "tk", initialClass: "tk", title: "Test" };
+        return { code: 0, stderr: "", timedOut: false, stdout: JSON.stringify(geometry) };
+      }
+      return { code: 0, stdout: "", stderr: "", timedOut: false };
+    };
+    let t = 0;
+    const result = await captureSettledScreen({
+      config: { format: "jpeg", quality: 80, mode: "window" },
+      maxBytes: 100000,
+      run,
+      runBinary: async (_cmd, args) => {
+        binaryCalls.push(args);
+        return { code: 0, stdout: ppmFrame(2, 2, () => 0), stderr: "", timedOut: false };
+      },
+      readFile: () => fakeJpeg(1000, 700),
+      unlink: () => {},
+      tmpDir: "/tmp/opencode/dive-test-shots",
+      now: () => t,
+      sleep: async (ms) => {
+        t += ms;
+      },
+    });
+    expect(result.stillChanging).toBe(false);
+    expect(result.screenshot.monitor).toMatchObject({ name: "window", x: -2300, y: 70, width: 1000, height: 700, scale: 1 });
+    expect(activeCalls).toBe(1);
+    expect(binaryCalls.length).toBeGreaterThanOrEqual(2);
+    for (const args of binaryCalls) expect(args.slice(0, 5)).toEqual(["-t", "ppm", "-g", "-2300,70 1000x700", "-"]);
+    const jpegCalls = calls.filter((c) => c.cmd === "grim");
+    expect(jpegCalls.length).toBe(1);
+    expect(jpegCalls[0].args.slice(0, 6)).toEqual(["-t", "jpeg", "-q", "80", "-g", "-2300,70 1000x700"]);
     expect(calls.filter((c) => c.cmd === "hyprctl" && c.args[0] === "activewindow").length).toBe(1);
     expect(calls.filter((c) => c.cmd === "hyprctl" && c.args[0] === "monitors").length).toBe(1);
   });

@@ -51,6 +51,7 @@ export interface CaptureOptions {
   unlink?: (path: string) => void;
   tmpDir?: string;
   monitor?: Monitor;
+  target?: CaptureTarget;
   timeoutMs?: number;
   filePrefix?: string;
   blockedApps?: string[];
@@ -67,6 +68,7 @@ export interface ScreenProbeOptions {
   run?: RunCommand;
   runBinary?: RunBinaryCommand;
   monitor?: Monitor;
+  target?: CaptureTarget;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -355,7 +357,7 @@ async function assertNotBlocked(activeWindows: ActiveWindowLoader, blockedApps?:
   if (hit) throw new Error("Capture blocked: active app is a blocked app (" + hit + ")");
 }
 
-interface CaptureTarget {
+export interface CaptureTarget {
   baseMonitor: Monitor;
   targetMonitor: Monitor;
   privateWindow: boolean;
@@ -452,7 +454,7 @@ export async function probeScreen(options: ScreenProbeOptions): Promise<Buffer> 
   throwIfAborted(options.signal);
   await assertNotBlocked(activeWindows, options.blockedApps);
   throwIfAborted(options.signal);
-  const target = await resolveCaptureTarget(options.config, run, options.monitor, activeWindows);
+  const target = options.target ?? (await resolveCaptureTarget(options.config, run, options.monitor, activeWindows));
   throwIfAborted(options.signal);
   const args = ["-t", "ppm", ...target.targetArgs, "-"];
   const result = await runBinary("grim", args, { timeoutMs: options.timeoutMs ?? 5000, signal: options.signal });
@@ -483,10 +485,10 @@ export async function captureSettledScreen(options: SettleOptions): Promise<Sett
   const activeWindows = createActiveWindowLoader(run);
   await assertNotBlocked(activeWindows, options.blockedApps);
   throwIfAborted(options.signal);
-  const target = await resolveCaptureTarget(options.config, run, options.monitor, activeWindows);
+  const target = options.target ?? (await resolveCaptureTarget(options.config, run, options.monitor, activeWindows));
   throwIfAborted(options.signal);
   const resolvedMonitor = target.baseMonitor;
-  const captureOptions: CaptureOptions = options.monitor === resolvedMonitor ? options : { ...options, monitor: resolvedMonitor };
+  const captureOptions: CaptureOptions = { ...options, monitor: resolvedMonitor, target };
   for (;;) {
     throwIfAborted(options.signal);
     const elapsed = Math.max(0, now() - started);
@@ -501,6 +503,7 @@ export async function captureSettledScreen(options: SettleOptions): Promise<Sett
         run: options.run,
         runBinary: options.runBinary,
         monitor: resolvedMonitor,
+        target,
         timeoutMs: probeTimeoutMs,
         signal: options.signal,
       });
@@ -549,7 +552,7 @@ export async function captureScreen(options: CaptureOptions): Promise<Screenshot
   throwIfAborted(options.signal);
   const readFile = options.readFile ?? ((path: string) => readFileSync(path));
   const unlink = options.unlink ?? ((path: string) => unlinkSync(path));
-  const target = await resolveCaptureTarget(options.config, run, options.monitor, activeWindows);
+  const target = options.target ?? (await resolveCaptureTarget(options.config, run, options.monitor, activeWindows));
   throwIfAborted(options.signal);
   const baseMonitor = target.baseMonitor;
   const privateWindow = target.privateWindow;

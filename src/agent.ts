@@ -38,6 +38,7 @@ export interface AgentHooks {
   onAnnotations?: (annotations: Annotation[]) => void;
   onBeforeCapture?: () => Promise<void> | void;
   onAfterCapture?: () => Promise<void> | void;
+  onCapture?: (screenshot: Screenshot) => void;
   onRequestApproval?: (request: { action: string; detail: string }) => Promise<boolean>;
   onToolCall?: (call: ToolCall) => void;
   onTiming?: (timing: AgentTiming) => void;
@@ -159,7 +160,9 @@ export class Agent {
   private async capture(hooks: AgentHooks): Promise<Screenshot> {
     await hooks.onBeforeCapture?.();
     try {
-      return await this.captureFn(this.config);
+      const screenshot = await this.captureFn(this.config);
+      hooks.onCapture?.(screenshot);
+      return screenshot;
     } finally {
       await hooks.onAfterCapture?.();
     }
@@ -246,6 +249,7 @@ export class Agent {
         let after: AfterActionCapture;
         try {
           after = await this.captureAfterActionFn(this.config, signal);
+          hooks.onCapture?.(after.screenshot);
         } finally {
           await hooks.onAfterCapture?.();
         }

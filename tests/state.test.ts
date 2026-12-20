@@ -30,6 +30,19 @@ describe("state", () => {
     }
   });
 
+  test("persists optional captureMonitor info and stays backward compatible", () => {
+    const dir = mkdtempSync(join(tmpdir(), "opendive-state-"));
+    try {
+      const path = join(dir, "state.json");
+      writeState(path, makeState("working", { captureMonitor: { name: "HDMI-A-1", x: -2560, y: 0, scale: 1 } }));
+      expect(readState(path)?.captureMonitor).toEqual({ name: "HDMI-A-1", x: -2560, y: 0, scale: 1 });
+      writeState(path, makeState("idle"));
+      expect(readState(path)?.captureMonitor).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("control socket roundtrip and invalid command", async () => {
     const dir = mkdtempSync(join(tmpdir(), "opendive-sock-"));
     const socketPath = join(dir, "control.sock");

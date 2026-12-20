@@ -22,21 +22,39 @@ Item {
   readonly property int pillHeight: 38
   readonly property int contentHeight: 118
   readonly property int maxTextWidth: 620
-  // Follow the active window's monitor so the HUD opens where the task is
-  // happening, falling back to the focused monitor and then any real screen.
-  readonly property var hudMonitor: {
+  // Prefer the monitor of the last capture (state.captureMonitor), so pinned
+  // capture.monitor and annotations stay aligned. Fall back to the active
+  // window's monitor, then the focused monitor.
+  function screenForMonitorName(name) {
+    if (!name) return null
+    var screens = Quickshell.screens || []
+    for (var i = 0; i < screens.length; i += 1) {
+      if (screens[i] && screens[i].name === name) return screens[i]
+    }
+    return null
+  }
+  readonly property var activeHudMonitor: {
     var active = Hyprland.activeToplevel
     if (active && active.monitor) return active.monitor
     return Hyprland.focusedMonitor || null
   }
+  readonly property var hudMonitor: {
+    var capture = root.captureMonitor
+    if (capture && capture.name && root.screenForMonitorName(capture.name)) return capture
+    return root.activeHudMonitor
+  }
   readonly property var hudScreen: {
-    var screens = Quickshell.screens || []
-    var monitor = root.hudMonitor
-    if (monitor && monitor.name) {
-      for (var i = 0; i < screens.length; i += 1) {
-        if (screens[i] && screens[i].name === monitor.name) return screens[i]
-      }
+    var capture = root.captureMonitor
+    if (capture && capture.name) {
+      var capturedScreen = root.screenForMonitorName(capture.name)
+      if (capturedScreen) return capturedScreen
     }
+    var active = root.activeHudMonitor
+    if (active && active.name) {
+      var activeScreen = root.screenForMonitorName(active.name)
+      if (activeScreen) return activeScreen
+    }
+    var screens = Quickshell.screens || []
     for (var j = 0; j < screens.length; j += 1) {
       var candidate = screens[j]
       if (candidate && candidate.name && candidate.name !== "FALLBACK" && candidate.width > 0 && candidate.height > 0) return candidate
@@ -58,6 +76,7 @@ Item {
   property string confirmationTitle: ""
   property string confirmationDetail: ""
   property var annotations: []
+  property var captureMonitor: null
   property bool hideHud: false
   property bool showIdleMessage: false
   property real orbScale: 1.0
@@ -158,6 +177,7 @@ Item {
     root.confirmationTitle = ""
     root.confirmationDetail = ""
     root.annotations = []
+    root.captureMonitor = null
     root.hideHud = false
     root.showIdleMessage = false
   }
@@ -195,6 +215,17 @@ Item {
       nextConfId = root.safeText(parsed.confirmation.id, 120)
       nextConfTitle = root.safeText(parsed.confirmation.title, 200)
       nextConfDetail = root.safeText(parsed.confirmation.detail, 8000)
+    }
+    var nextCaptureMonitor = null
+    if (parsed.captureMonitor && typeof parsed.captureMonitor === "object") {
+      var cm = parsed.captureMonitor
+      var cmName = root.safeText(cm.name, 120)
+      var cmX = Number(cm.x)
+      var cmY = Number(cm.y)
+      var cmScale = Number(cm.scale)
+      if (cmName !== "" && isFinite(cmX) && isFinite(cmY) && isFinite(cmScale) && cmScale > 0) {
+        nextCaptureMonitor = { name: cmName, x: cmX, y: cmY, scale: cmScale }
+      }
     }
 
     var clean = []
@@ -237,6 +268,7 @@ Item {
     root.confirmationDetail = nextConfDetail
     root.hideHud = nextHide
     root.annotations = clean
+    root.captureMonitor = nextCaptureMonitor
 
     if (nextPhase === "idle" && (nextMessage !== "" || nextTranscript !== "")) {
       if (previousPhase !== "idle" || previousMessage !== nextMessage) {
