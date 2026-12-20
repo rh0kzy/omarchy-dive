@@ -20,9 +20,20 @@ function qmlSource(): string {
   return readFileSync(QML_PATH, "utf8");
 }
 
+function stripQmlComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+}
+
+const REQUIRED_LOCALES = ["en.json", "fr.json", "ar.json", "es.json"];
+const VISIBLE_TEXT_PROPS = ["text", "placeholderText", "toolTipText", "accessibleName"];
+const ALLOWED_HARDCODED_TEXT: string[] = [];
+
 describe("i18n", () => {
-  test("ships en, fr, ar and es HUD catalogs", () => {
-    expect(localeFiles()).toEqual(["ar.json", "en.json", "es.json", "fr.json"]);
+  test("ships required en, fr, ar and es HUD catalogs", () => {
+    const files = localeFiles();
+    for (const required of REQUIRED_LOCALES) {
+      expect(files).toContain(required);
+    }
   });
 
   test("every locale catalog parses as flat non-empty strings", () => {
@@ -48,16 +59,16 @@ describe("i18n", () => {
 
   test("every QML translation key and tool map key exists in all catalogs", () => {
     const qml = qmlSource();
-    const directKeys = Array.from(qml.matchAll(/strings\.t\(\s*"([^"]+)"\s*\)/g), (match) => match[1]);
+    const directKeys = Array.from(qml.matchAll(/\bstrings\s*\.\s*t\s*\(\s*["']([^"']+)["']\s*\)/g), (match) => match[1]);
     expect(directKeys).toContain("allow");
     expect(directKeys).toContain("deny");
     expect(directKeys).toContain("listening");
     expect(directKeys).toContain("allowPrompt");
 
-    const toolBlock = qml.match(/var\s+keys\s*=\s*\{([\s\S]*?)\}/);
+    const toolBlock = qml.match(/\b(?:var|let|const)\s+keys\s*=\s*\{([\s\S]*?)\}/);
     expect(toolBlock).not.toBeNull();
     const toolMap = Object.fromEntries(
-      Array.from(toolBlock?.[1].matchAll(/(\w+)\s*:\s*"([^"]+)"/g) ?? [], (match) => [match[1], match[2]]),
+      Array.from(toolBlock?.[1].matchAll(/(\w+)\s*:\s*["']([^"']+)["']/g) ?? [], (match) => [match[1], match[2]]),
     );
     expect(toolMap).toEqual({
       click: "tool.click",
@@ -73,7 +84,9 @@ describe("i18n", () => {
       wait: "tool.wait",
       finish: "tool.finish",
     });
-    expect(qml).toContain("if (keys[tool]) return strings.t(keys[tool])");
+    expect(qml).toMatch(
+      /\bif\s*\(\s*keys\s*\[\s*tool\s*\]\s*\)\s*return\s+strings\s*\.\s*t\s*\(\s*keys\s*\[\s*tool\s*\]\s*\)/,
+    );
 
     const usedKeys = new Set([...directKeys, ...Object.values(toolMap)]);
     for (const file of localeFiles()) {
@@ -85,8 +98,12 @@ describe("i18n", () => {
   });
 
   test("QML has no hardcoded visible text literals", () => {
-    const qml = qmlSource().replace(/\/\/.*$/gm, "");
-    const hardcoded = Array.from(qml.matchAll(/\btext\s*:\s*"[^"]*"/g), (match) => match[0].trim());
+    const qml = stripQmlComments(qmlSource());
+    const propPattern = VISIBLE_TEXT_PROPS.join("|");
+    const hardcoded = Array.from(
+      qml.matchAll(new RegExp(`\\b(?:${propPattern})\\s*:\\s*(?:"[^"]*"|'[^']*')`, "g")),
+      (match) => match[0].trim(),
+    ).filter((literal) => !ALLOWED_HARDCODED_TEXT.includes(literal));
     expect(hardcoded).toEqual([]);
   });
 });
