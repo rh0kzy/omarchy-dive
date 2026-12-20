@@ -16,7 +16,7 @@
 - Existing 15 providers, blocked-app guard, and `AgentResult = { finalMessage, steps }` shape stay unchanged.
 - Existing tests using injected `capture` must stay hermetic (never spawn real `grim`).
 - PPM probes stay in memory only; never written to disk or sent to providers.
-- Constants: `SCREEN_CHANGED_RATIO = 0.004`, `MOTION_PIXEL_DELTA = 30`, sample stride 4; `SETTLE_QUIET_MS = 120`, `SETTLE_TIMEOUT_MS = 700`, `SETTLE_POLL_MS = 60`.
+- Constants: `SCREEN_CHANGED_RATIO = 0.004`, `MOTION_PIXEL_DELTA = 30`, sample stride 4; `SETTLE_QUIET_MS = 120`, `SETTLE_TIMEOUT_MS = 500`, `SETTLE_POLL_MS = 60`.
 
 ## Review Focus
 
@@ -53,7 +53,7 @@
 **Interfaces:**
 - `runBinaryCommand(cmd: string, args: string[], options?: RunOptions): Promise<BinaryExecResult>` where `BinaryExecResult = { code: number | null; stdout: Buffer; stderr: string; timedOut: boolean; error?: string }`.
 - `probeScreen(options: ScreenProbeOptions): Promise<Buffer>` with `ScreenProbeOptions = { config: CaptureConfig; blockedApps?: string[]; run?: RunCommand; runBinary?: RunBinaryCommand; monitor?: Monitor; timeoutMs?: number }`; uses same target args as `captureScreen` plus `["-t","ppm", …, "-"]`.
-- `captureSettledScreen(options: SettleOptions): Promise<SettledCapture>` where `SettleOptions extends CaptureOptions { signal?: AbortSignal; quietMs?: number; settleTimeoutMs?: number; pollMs?: number; probe?: typeof probeScreen; capture?: (options: CaptureOptions) => Promise<Screenshot>; now?: () => number; sleep?: (ms: number) => Promise<void> }` and `SettledCapture = { screenshot: Screenshot; stillChanging: boolean; settleMs: number }`.
+- `captureSettledScreen(options: SettleOptions): Promise<SettledCapture>` where `SettleOptions extends CaptureOptions { signal?: AbortSignal; quietMs?: number; settleTimeoutMs?: number; pollMs?: number; probe?: typeof probeScreen; capture?: (options: CaptureOptions) => Promise<Screenshot>; now?: () => number; sleep?: (ms: number, signal?: AbortSignal) => Promise<void> }` and `SettledCapture = { screenshot: Screenshot; stillChanging: boolean; settleMs: number }`.
 
 - [x] **Step 1: Add failing tests** in `tests/screen.test.ts`: `runBinaryCommand` returns binary stdout; `probeScreen` arg/target and blocked-app no-grim behavior; settle early quiet path, changing-then-quiet path, timeout path (`stillChanging: true`, JPEG still returned), abort path (`AbortError`).
 - [x] **Step 2: Run** `bun test tests/screen.test.ts` — expect failures on missing exports.

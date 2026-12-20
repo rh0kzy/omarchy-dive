@@ -47,10 +47,11 @@ export interface CaptureOptions {
   timeoutMs?: number;
   filePrefix?: string;
   blockedApps?: string[];
+  signal?: AbortSignal;
 }
 
 export const SETTLE_QUIET_MS = 120;
-export const SETTLE_TIMEOUT_MS = 700;
+export const SETTLE_TIMEOUT_MS = 500;
 export const SETTLE_POLL_MS = 60;
 
 export interface ScreenProbeOptions {
@@ -60,17 +61,17 @@ export interface ScreenProbeOptions {
   runBinary?: RunBinaryCommand;
   monitor?: Monitor;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface SettleOptions extends CaptureOptions {
-  signal?: AbortSignal;
   quietMs?: number;
   settleTimeoutMs?: number;
   pollMs?: number;
   probe?: (options: ScreenProbeOptions) => Promise<Buffer>;
   capture?: (options: CaptureOptions) => Promise<Screenshot>;
   now?: () => number;
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 export interface SettledCapture {
@@ -268,25 +269,43 @@ async function resolveCaptureTarget(
   return { baseMonitor, targetMonitor, privateWindow, targetArgs };
 }
 
-function throwIfAborted(signal?: AbortSignal): void {
-  if (signal?.aborted) {
-    const error = new Error("Aborted");
-    error.name = "AbortError";
-    throw error;
-  }
+function abortError(): Error {
+  const error = new Error("Aborted");
+  error.name = "AbortError";
+  return error;
 }
 
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortError();
+}
+
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 export async function probeScreen(options: ScreenProbeOptions): Promise<Buffer> {
   const run = options.run ?? runCommand;
   const runBinary = options.runBinary ?? runBinaryCommand;
+  throwIfAborted(options.signal);
   await assertNotBlocked(run, options.blockedApps);
+  throwIfAborted(options.signal);
   const target = await resolveCaptureTarget(options.config, run, options.monitor);
+  throwIfAborted(options.signal);
   const args = ["-t", "ppm", ...target.targetArgs, "-"];
-  const result = await runBinary("grim", args, { timeoutMs: options.timeoutMs ?? 5000 });
+  const result = await runBinary("grim", args, { timeoutMs: options.timeoutMs ?? 5000, signal: options.signal });
+  throwIfAborted(options.signal);
   if (result.timedOut) throw new Error("grim probe timed out");
   if (result.code !== 0) {
     throw new Error("grim probe failed: " + (result.stderr.trim() || result.error || String(result.code)));
@@ -311,46 +330,67 @@ export async function captureSettledScreen(options: SettleOptions): Promise<Sett
   throwIfAborted(options.signal);
   for (;;) {
     throwIfAborted(options.signal);
-    const raw = await probeFn({
-      config: options.config,
-      blockedApps: options.blockedApps,
-      run: options.run,
-      runBinary: options.runBinary,
-      monitor: options.monitor,
-      timeoutMs: options.timeoutMs,
-    });
+    const elapsed = Math.max(0, now() - started);
+    if (elapsed >= settleTimeoutMs) break;
+    const remaining = Math.max(1, settleTimeoutMs - elapsed);
+    const probeTimeoutMs = Math.max(1, Math.min(options.timeoutMs ?? 5000, remaining));
+    let raw: Buffer;
+    try {
+      raw = await probeFn({
+        config: options.config,
+        blockedApps: options.blockedApps,
+        run: options.run,
+        runBinary: options.runBinary,
+        monitor: options.monitor,
+        timeoutMs: probeTimeoutMs,
+        signal: options.signal,
+      });
+    } catch (error) {
+      throwIfAborted(options.signal);
+      if (error instanceof Error && error.message === "grim probe timed out") break;
+      throw error;
+    }
     throwIfAborted(options.signal);
     const frame = parsePpm(raw);
+    if (!frame) break;
     const t = now();
-    if (frame) {
-      if (previous && frameDiffRatio(previous, frame) > SCREEN_CHANGED_RATIO) {
-        lastChangeAt = t;
-      }
+    if (!previous) {
       previous = frame;
+      lastChangeAt = t;
+      if (t - started >= settleTimeoutMs) break;
+      const remainingAfterFirst = Math.max(1, settleTimeoutMs - (t - started));
+      await sleep(Math.max(1, Math.min(pollMs, remainingAfterFirst)), options.signal);
+      throwIfAborted(options.signal);
+      continue;
     }
+    if (frameDiffRatio(previous, frame) > SCREEN_CHANGED_RATIO) lastChangeAt = t;
+    previous = frame;
     if (t - lastChangeAt >= quietMs) {
       quiet = true;
       break;
     }
-    if (t - started >= settleTimeoutMs) {
-      break;
-    }
-    await sleep(pollMs);
+    if (t - started >= settleTimeoutMs) break;
+    const remainingAfter = Math.max(1, settleTimeoutMs - (t - started));
+    await sleep(Math.max(1, Math.min(pollMs, remainingAfter)), options.signal);
     throwIfAborted(options.signal);
   }
 
   const settleMs = Math.max(0, now() - started);
   throwIfAborted(options.signal);
   const screenshot = await captureFn(options);
+  throwIfAborted(options.signal);
   return { screenshot, stillChanging: !quiet, settleMs };
 }
 
 export async function captureScreen(options: CaptureOptions): Promise<Screenshot> {
   const run = options.run ?? runCommand;
+  throwIfAborted(options.signal);
   await assertNotBlocked(run, options.blockedApps);
+  throwIfAborted(options.signal);
   const readFile = options.readFile ?? ((path: string) => readFileSync(path));
   const unlink = options.unlink ?? ((path: string) => unlinkSync(path));
   const target = await resolveCaptureTarget(options.config, run, options.monitor);
+  throwIfAborted(options.signal);
   const baseMonitor = target.baseMonitor;
   const privateWindow = target.privateWindow;
   let targetMonitor = target.targetMonitor;
@@ -361,7 +401,8 @@ export async function captureScreen(options: CaptureOptions): Promise<Screenshot
   const path = join(dir, (options.filePrefix ?? "omarchy-dive-shot-") + String(process.pid) + "-" + String(Date.now()) + "-" + String(shotCounter) + ".jpg");
   grimArgs.push(path);
   try {
-    const result = await run("grim", grimArgs, { timeoutMs: options.timeoutMs ?? 5000 });
+    const result = await run("grim", grimArgs, { timeoutMs: options.timeoutMs ?? 5000, signal: options.signal });
+    throwIfAborted(options.signal);
     if (result.timedOut) throw new Error("grim screenshot timed out");
     if (result.code !== 0) throw new Error("grim screenshot failed: " + (result.stderr.trim() || result.error || String(result.code)));
     let bytes: Buffer;

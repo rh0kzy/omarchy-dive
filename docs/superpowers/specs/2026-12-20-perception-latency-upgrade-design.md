@@ -92,10 +92,15 @@ Conclusions:
 - Add `captureSettledScreen(options): Promise<{ screenshot: Screenshot; stillChanging: boolean; settleMs: number }>`:
   - Start `lastChangedAt = now`, previous = null.
   - Loop until `quietMs` (default 120 ms) elapsed since the later of start and
-    last detected change, or `settleTimeoutMs` (default 700 ms) reached; sleep
-    `pollMs` (default 60 ms) between probes; stop early if `signal.aborted`.
-  - Probe failure/blocked app propagates like normal capture errors; aborted
-    signal throws the usual `AbortError`.
+    last detected change, or `settleTimeoutMs` (default 500 ms) reached; at least two valid frames
+    must be compared before declaring quiet; sleep `pollMs` (default 60 ms)
+    between probes; stop early if `signal.aborted`. The probe timeout is
+    clamped to the remaining settle budget and aborts kill the in-flight
+    `grim` child.
+  - Probe failure/blocked app propagates like normal capture errors; a probe
+    timeout or unparseable PPM stops waiting and falls back to the normal JPEG
+    capture with `stillChanging: true`; aborted signal throws the usual
+    `AbortError` (including during sleep/probe/final capture).
   - When quiet (or timeout), take one normal JPEG `captureScreen`; return
     `stillChanging = !quiet` (timed out with recent motion).
   - All PPM buffers are in-memory only; the normal JPEG still follows the
@@ -158,7 +163,7 @@ Conclusions:
 - PPM probes exist only in memory and are never sent or written to disk; only
   the same single JPEG per step is sent to the chosen provider.
 - Blocked-app guard runs before every probe and JPEG capture exactly as today.
-- Settle overhead is bounded (≤ ~700 ms + capture, typically ~200 ms after a
+- Settle overhead is bounded (≤ ~500 ms + capture, typically ~200 ms after a
   screen-changing action); disabled implicitly in unit tests via injected
   capture.
 - Abort/stop cancels settle loop immediately (existing AbortSignal plumbing);

@@ -1582,3 +1582,41 @@ test("formatTiming renders rounded compact phase timings", () => {
   });
   expect(line).toBe("omarchy-dive timings: steps=3 total=2201ms model=2100ms capture=13ms settle=4ms tools=36ms");
 });
+
+test("logs a compact timing line from the task runner", async () => {
+  const { dir, paths } = makePaths();
+  const { hex } = makeHex();
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map((value) => String(value)).join(" "));
+  };
+  const daemon = new DiveDaemon({
+    config: noBarge(),
+    paths,
+    hex,
+    sleep: async () => {},
+    createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+    createRunner: () => async (_transcript, _signal, hooks) => {
+      hooks.onTiming?.({
+        steps: 2,
+        captureMs: 5,
+        settleMs: 10,
+        modelMs: 20,
+        toolsMs: 3,
+        totalMs: 40,
+      });
+      return { finalMessage: "ok", steps: 2 };
+    },
+  });
+  try {
+    await daemon.start();
+    await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "hello" });
+    await waitFor(() => daemon.getState().phase === "idle");
+    expect(lines).toContain("omarchy-dive timings: steps=2 total=40ms model=20ms capture=5ms settle=10ms tools=3ms");
+  } finally {
+    console.error = original;
+    await daemon.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

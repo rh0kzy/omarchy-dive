@@ -242,6 +242,27 @@ describe("runBinaryCommand", () => {
     expect(failed.code).toBe(3);
     expect(failed.stderr).toContain("boom");
   });
+
+  test("kills an in-flight child when the signal aborts", async () => {
+    const controller = new AbortController();
+    const started = performance.now();
+    const pending = runBinaryCommand(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], {
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 30);
+    const result = await pending;
+    expect(result.error).toBe("Aborted");
+    expect(result.code).toBeNull();
+    expect(performance.now() - started).toBeLessThan(1000);
+
+    const pre = new AbortController();
+    pre.abort();
+    const immediate = await runBinaryCommand(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], {
+      signal: pre.signal,
+    });
+    expect(immediate.error).toBe("Aborted");
+    expect(immediate.stdout.length).toBe(0);
+  });
 });
 
 describe("probeScreen", () => {
@@ -318,6 +339,13 @@ describe("probeScreen", () => {
         runBinary: async () => ({ code: null, stdout: Buffer.alloc(0), stderr: "", timedOut: true }),
       }),
     ).rejects.toThrow("timed out");
+    await expect(
+      probeScreen({
+        config: monitorCfg,
+        monitor,
+        runBinary: async () => ({ code: 0, stdout: Buffer.alloc(0), stderr: "", timedOut: false }),
+      }),
+    ).rejects.toThrow("empty output");
   });
 });
 
@@ -359,7 +387,7 @@ describe("captureSettledScreen", () => {
     expect(probes).toBe(3);
     expect(captureCalls).toBe(1);
     expect(SETTLE_POLL_MS).toBe(60);
-    expect(SETTLE_TIMEOUT_MS).toBe(700);
+    expect(SETTLE_TIMEOUT_MS).toBe(500);
   });
 
   test("waits through changing frames and settles after the configured quiet window", async () => {
@@ -426,5 +454,197 @@ describe("captureSettledScreen", () => {
     ).rejects.toMatchObject({ name: "AbortError" });
     expect(probes).toBe(1);
     expect(captures).toBe(0);
+  });
+});
+
+describe("captureSettledScreen edge cases", () => {
+  const config = monitorCfg;
+  const black = ppmFrame(100, 100, () => 0);
+  const changedFrame = ppmFrame(100, 100, (x, y) => (x >= 20 && x < 50 && y >= 20 && y < 50 ? 220 : 0));
+
+  test("compares at least two frames when the first probe is slower than quietMs", async () => {
+    let t = 0;
+    let probes = 0;
+    const result = await captureSettledScreen({
+      config,
+      monitor,
+      now: () => t,
+      sleep: async (ms) => {
+        t += ms;
+      },
+      probe: async () => {
+        probes += 1;
+        if (probes === 1) t += 150;
+        return black;
+      },
+      capture: async () => fakeShot,
+    });
+    expect(result.stillChanging).toBe(false);
+    expect(probes).toBe(3);
+    expect(result.settleMs).toBe(270);
+  });
+
+  test("returns stillChanging without crashing on a malformed probe frame", async () => {
+    let t = 0;
+    let probes = 0;
+    let captures = 0;
+    const result = await captureSettledScreen({
+      config,
+      monitor,
+      now: () => t,
+      sleep: async (ms) => {
+        t += ms;
+      },
+      probe: async () => {
+        probes += 1;
+        return Buffer.from("not a ppm");
+      },
+      capture: async () => {
+        captures += 1;
+        return fakeShot;
+      },
+    });
+    expect(result.stillChanging).toBe(true);
+    expect(result.screenshot).toBe(fakeShot);
+    expect(probes).toBe(1);
+    expect(captures).toBe(1);
+  });
+
+  test("rejects with AbortError when the signal aborts during a probe", async () => {
+    const controller = new AbortController();
+    let captures = 0;
+    await expect(
+      captureSettledScreen({
+        config,
+        monitor,
+        signal: controller.signal,
+        now: () => 0,
+        sleep: async () => {},
+        probe: async () => {
+          controller.abort();
+          return black;
+        },
+        capture: async () => {
+          captures += 1;
+          return fakeShot;
+        },
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(captures).toBe(0);
+  });
+
+  test("rejects with AbortError when the signal aborts during final capture", async () => {
+    const controller = new AbortController();
+    let t = 0;
+    await expect(
+      captureSettledScreen({
+        config,
+        monitor,
+        signal: controller.signal,
+        now: () => t,
+        sleep: async (ms) => {
+          t += ms;
+        },
+        probe: async () => black,
+        capture: async () => {
+          controller.abort();
+          return fakeShot;
+        },
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  test("clamps probe timeouts to the settle budget and falls back when a probe times out", async () => {
+    let t = 0;
+    const timeouts: number[] = [];
+    const result = await captureSettledScreen({
+      config,
+      monitor,
+      now: () => t,
+      sleep: async (ms) => {
+        t += ms;
+      },
+      probe: async (opts) => {
+        const timeout = opts.timeoutMs ?? 0;
+        timeouts.push(timeout);
+        t += Math.min(150, timeout);
+        if (timeout < 150) throw new Error("grim probe timed out");
+        return timeouts.length % 2 === 1 ? black : changedFrame;
+      },
+      capture: async () => fakeShot,
+    });
+    expect(result.stillChanging).toBe(true);
+    expect(result.screenshot).toBe(fakeShot);
+    expect(result.settleMs).toBeLessThanOrEqual(SETTLE_TIMEOUT_MS);
+    expect(timeouts.length).toBeGreaterThanOrEqual(2);
+    expect(timeouts[0]).toBeLessThanOrEqual(SETTLE_TIMEOUT_MS);
+    for (let i = 1; i < timeouts.length; i += 1) {
+      expect(timeouts[i]).toBeLessThanOrEqual(timeouts[i - 1]);
+    }
+  });
+});
+
+describe("screen capture abort handling", () => {
+  test("probeScreen forwards the signal and rejects with AbortError when aborted", async () => {
+    const controller = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+    await expect(
+      probeScreen({
+        config: monitorCfg,
+        monitor,
+        signal: controller.signal,
+        runBinary: async (_cmd, _args, options) => {
+          seenSignal = options?.signal;
+          controller.abort();
+          return { code: null, stdout: Buffer.alloc(0), stderr: "", timedOut: false, error: "Aborted" };
+        },
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(seenSignal).toBe(controller.signal);
+  });
+
+  test("captureScreen skips grim for a pre-aborted signal and forwards abort to grim", async () => {
+    const pre = new AbortController();
+    pre.abort();
+    let grimCalls = 0;
+    await expect(
+      captureScreen({
+        config: monitorCfg,
+        monitor,
+        signal: pre.signal,
+        run: async (cmd, args, options) => {
+          if (cmd === "grim") grimCalls += 1;
+          return { code: 0, stdout: "", stderr: "", timedOut: false };
+        },
+        readFile: () => Buffer.from("x"),
+        unlink: () => {},
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(grimCalls).toBe(0);
+
+    const controller = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+    let unlinked = 0;
+    await expect(
+      captureScreen({
+        config: monitorCfg,
+        monitor,
+        signal: controller.signal,
+        run: async (cmd, _args, options) => {
+          if (cmd === "grim") {
+            seenSignal = options?.signal;
+            controller.abort();
+            return { code: null, stdout: "", stderr: "", timedOut: false, error: "Aborted" };
+          }
+          return { code: 0, stdout: "", stderr: "", timedOut: false };
+        },
+        readFile: () => fakeJpeg(10, 10),
+        unlink: () => {
+          unlinked += 1;
+        },
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(seenSignal).toBe(controller.signal);
+    expect(unlinked).toBe(1);
   });
 });

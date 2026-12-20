@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Agent } from "../src/agent";
+import { Agent, type AgentTiming } from "../src/agent";
 import type { Actuator } from "../src/actuator";
 import { defaultConfig } from "../src/config";
 import type { ChatResult, ToolCall } from "../src/chat";
@@ -316,7 +316,10 @@ describe("Agent settled perception and timing", () => {
     expect(timing.settleMs).toBe(10);
     expect(timing.captureMs).toBeGreaterThan(0);
     expect(timing.totalMs).toBeGreaterThanOrEqual(20);
-    expect(timing.captureMs + timing.modelMs + timing.toolsMs).toBeLessThanOrEqual(timing.totalMs);
+    for (const key of ["captureMs", "settleMs", "modelMs", "toolsMs", "totalMs"]) {
+      expect(timing[key]).toBeGreaterThanOrEqual(0);
+    }
+    expect(timing.captureMs + timing.settleMs + timing.modelMs + timing.toolsMs).toBeLessThanOrEqual(timing.totalMs);
   });
 
   test("omits the motion note when the screen is settled", async () => {
@@ -350,7 +353,7 @@ describe("Agent settled perception and timing", () => {
     expect(shots[0].image_url.url).toContain("SETTLED");
   });
 
-  test("emits timing even when aborted, and skips captureAfterAction on finish", async () => {
+  test("emits timing even when aborted before the first capture", async () => {
     const timings: Array<Record<string, number>> = [];
     const controller = new AbortController();
     const agent = new Agent({
@@ -373,5 +376,51 @@ describe("Agent settled perception and timing", () => {
     expect(timings.length).toBe(1);
     expect(timings[0].steps).toBe(0);
     expect(timings[0].totalMs).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("Agent settle abort and finish", () => {
+  test("forwards the abort signal to captureAfterAction and rejects if aborted during settle", async () => {
+    let seenSignal: AbortSignal | null = null;
+    const controller = new AbortController();
+    const timings: AgentTiming[] = [];
+    const responses = [toolResult(call("click", { x: 10, y: 10 }))];
+    const agent = new Agent({
+      config: defaultConfig(),
+      token: "t",
+      actuator: { click: async () => {} } as unknown as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,INITIAL"),
+      captureAfterAction: async (_config, signal) => {
+        seenSignal = signal;
+        controller.abort();
+        return { screenshot: shot("data:image/jpeg;base64,AFTER"), stillChanging: false, settleMs: 0 };
+      },
+      chat: (async () => responses.shift()) as any,
+      sleep: async () => {},
+    });
+    await expect(
+      agent.run("click it", controller.signal, { onTiming: (timing) => timings.push(timing) }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(seenSignal).toBe(controller.signal);
+    expect(timings.length).toBe(1);
+  });
+
+  test("does not call captureAfterAction when the model finishes immediately", async () => {
+    let afterCalls = 0;
+    const agent = new Agent({
+      config: defaultConfig(),
+      token: "t",
+      actuator: {} as unknown as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      captureAfterAction: async () => {
+        afterCalls += 1;
+        throw new Error("should not settle after finish");
+      },
+      chat: (async () => toolResult(call("finish", { message: "done" }))) as any,
+      sleep: async () => {},
+    });
+    const result = await agent.run("just finish", new AbortController().signal, {});
+    expect(result).toEqual({ finalMessage: "done", steps: 1 });
+    expect(afterCalls).toBe(0);
   });
 });

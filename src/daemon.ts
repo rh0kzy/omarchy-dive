@@ -730,7 +730,7 @@ export class DiveDaemon {
           });
         },
         onTiming: (timing) => {
-          if (mySeq === this.seq) console.error(formatTiming(timing));
+          console.error(formatTiming(timing));
         },
       };
       const result = await runner(transcript, controller.signal, hooks);

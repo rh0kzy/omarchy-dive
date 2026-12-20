@@ -21,7 +21,7 @@
   <img alt="Omarchy 4.6+" src="https://img.shields.io/badge/Omarchy-4.6%2B-9ECE6A?style=flat-square">
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
   <img alt="Bun 1.4+" src="https://img.shields.io/badge/Bun-1.4%2B-black?style=flat-square">
-  <img alt="Tests 195 passing" src="https://img.shields.io/badge/tests-195%20passing-brightgreen?style=flat-square">
+  <img alt="Tests 206 passing" src="https://img.shields.io/badge/tests-206%20passing-brightgreen?style=flat-square">
   <img alt="Plugin rh0kzy.dive" src="https://img.shields.io/badge/plugin-rh0kzy.dive-7d82d9?style=flat-square">
 </p>
 
@@ -326,7 +326,7 @@ There is **no compile step**: the daemon/CLI is TypeScript executed directly by 
 
 ```bash
 # from the repo root
-bun test                         # 195 offline unit tests (23 files)
+bun test                         # 206 offline unit tests (23 files)
 bun run src/cli.ts doctor        # environment + provider + plugin checks
 bun run src/cli.ts daemon        # foreground daemon for debugging
 omarchy plugin validate .        # manifest + plugin layout check
@@ -367,7 +367,7 @@ systemd/omarchy-dive.service.in
 scripts/                      install.sh, uninstall.sh, hypr-bindings.lua
 docs/                         omarchy-guide.md, e2e.md, upstream-pitch.md, superpowers/{specs,plans}
 docs/assets/                  Omarchy logo/icon + Dive logo for docs
-tests/                        195 offline tests (config, provider, adapters, agent, daemon, tools, mcp, installer, …)
+tests/                        206 offline tests (config, provider, adapters, agent, daemon, tools, mcp, installer, …)
 ```
 
 ## Logos & credits
