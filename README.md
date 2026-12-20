@@ -316,7 +316,7 @@ Tools exposed: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `s
 - **Mic tuning:** voice auto-stop uses `parec` RMS thresholds tuned on a local USB mic; adjust thresholds if your mic is unusually quiet/hot.
 - **Barge-in latency:** partial speech is not streamed — speaking aborts the running task immediately, but the new instruction starts only after you pause (`voice.silenceMs`). Raise `voice.speechRmsThreshold` or set `voice.bargeIn: false` if background audio false-triggers.
 - **Quick-write plain text:** rewrite replaces the selection/copied text as plain text (formatting is lost); terminals and password fields remain the app's responsibility; selection reading requires `wl-paste` (already a runtime requirement).
-- **English HUD strings:** `plugin/i18n/en.json` currently ships English only; Omarchy’s 49 other locales fall back to English.
+- **HUD languages:** `plugin/i18n/` ships English, French (`fr.json`), Arabic (`ar.json`) and Spanish (`es.json`) HUD catalogs; Omarchy’s other locales fall back to English (and Arabic strings render inside the LTR HUD layout).
 - **Third-party identity:** plugin id `rh0kzy.dive`; upstream first-party `omarchy.dive` / `omarchy dive` packaging is pending maintainer acceptance. This repository is currently private.
 - **Safety gate is policy-level:** see [Full access, privacy & safety](#full-access-privacy--safety); it is on by default for risky keywords/approvals (opt-out full access available), not a kernel sandbox, and Stop is the emergency cancel.
 
