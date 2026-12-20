@@ -7,7 +7,7 @@ BINARY="$REPO_DIR/engine/target/release/omarchy-dive-voice"
 print_prerequisites() {
   cat >&2 <<'EOF'
 Install the Arch Linux build prerequisites:
-  sudo pacman -S --needed rust cmake clang vulkan-headers shaderc
+  sudo pacman -S --needed rust cmake clang vulkan-headers spirv-headers shaderc
 CPU-only build (skips Vulkan): OMARCHY_DIVE_ENGINE_CPU_ONLY=1 scripts/build-engine.sh
 Or use an existing binary: OMARCHY_DIVE_VOICE_BIN=/path/to/omarchy-dive-voice bash scripts/install.sh
 EOF

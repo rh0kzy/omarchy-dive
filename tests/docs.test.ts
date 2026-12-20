@@ -61,6 +61,7 @@ describe("voice engine documentation", () => {
     expect(readme).toContain("THIRD_PARTY_NOTICES.md");
     expect(readme).toContain("engine/");
     expect(readme).toContain("vulkan-headers");
+    expect(readme).toContain("spirv-headers");
     expect(readme).toContain("shaderc");
     expect(readme).toContain("Meetings");
     expect(readme).toContain("Annotate");

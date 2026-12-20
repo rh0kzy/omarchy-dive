@@ -423,6 +423,7 @@ exit 0
       expect(result.stderr.toString()).toContain("cargo");
       expect(result.stderr.toString()).toContain("rust");
       expect(result.stderr.toString()).toContain("vulkan-headers");
+      expect(result.stderr.toString()).toContain("spirv-headers");
       expect(result.stderr.toString()).toContain("shaderc");
     } finally {
       rmSync(base, { recursive: true, force: true });

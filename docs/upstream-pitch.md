@@ -42,7 +42,7 @@ Suggestions (https://github.com/omacom/omarchy/discussions/categories/suggestion
 
 - [x] Rename GitHub repo to `rh0kzy/omarchy-dive` (2026-12-18), local remote updated; **still private** — make public only when approved.
 - [ ] Tag/release v0.2.0; attach demo GIF/screenshot of HUD + a safe provider switch test.
-- [ ] Package for Arch/Omarchy (AUR `omarchy-dive` or omarchy-pkgs recipe; depends `bun`, `ydotool`, `wl-clipboard`, `grim`; ships the `omarchy-dive-voice` engine built from source in v1 with `rust`, `cmake`, `clang`, `vulkan-headers`, `shaderc` — prebuilt engine packaging later).
+- [ ] Package for Arch/Omarchy (AUR `omarchy-dive` or omarchy-pkgs recipe; depends `bun`, `ydotool`, `wl-clipboard`, `grim`; ships the `omarchy-dive-voice` engine built from source in v1 with `rust`, `cmake`, `clang`, `vulkan-headers`, `spirv-headers`, `shaderc` — prebuilt engine packaging later).
 - [ ] Verify `bash scripts/install.sh` live on Omarchy 4.6 (engine built/installed, voice service active, plugin enabled, HUD renders with state fixtures/live listen, Stop and optional Allow/Deny click through, doctor green, Hex migration leaves Hex files intact).
 - [ ] Confirm provider endpoint URLs for minimax/synthetic/zai against docs (currently overridable via config).
 - [ ] Translate `plugin/i18n/en.json` to more Omarchy locales (optional before upstream; fallback is English).

@@ -127,7 +127,7 @@ State machine: `idle → listening → working → idle/error` (+ `confirming` o
 | **Omarchy 4.6+** | `/usr/share/omarchy`, `omarchy` CLI, running `omarchy-shell` with plugin support. Verified on Omarchy 4.6.0. |
 | **Hyprland / Wayland** | `hyprctl`, `grim`, `ydotool` (user in `input` group, `ydotool.service` enabled), `wl-clipboard` (`wl-copy`/`wl-paste`). |
 | **Bun 1.4.4+** | Arch package `bun` (in `extra`) or mise. Used by the CLI/daemon; no npm dependencies. |
-| **Voice engine binary + service** | `omarchy-dive-voice` built from source into `~/.local/bin` with `omarchy-dive-voice.service`. Build prerequisites (Arch): `rust`, `cmake`, `clang` (C/C++ toolchain), `vulkan-headers`, `shaderc` (glslc) for the default Vulkan build; set `OMARCHY_DIVE_ENGINE_CPU_ONLY=1` for a CPU-only build (skips Vulkan; slower). Build with `bash scripts/build-engine.sh` (or `bun run engine:build`); `OMARCHY_DIVE_VOICE_BIN` overrides the binary for dev/tests. No Rust toolchain is needed at runtime once installed. |
+| **Voice engine binary + service** | `omarchy-dive-voice` built from source into `~/.local/bin` with `omarchy-dive-voice.service`. Build prerequisites (Arch): `rust`, `cmake`, `clang` (C/C++ toolchain), `vulkan-headers`, `spirv-headers`, `shaderc` (glslc) for the default Vulkan build; set `OMARCHY_DIVE_ENGINE_CPU_ONLY=1` for a CPU-only build (skips Vulkan; much slower). Build with `bash scripts/build-engine.sh` (or `bun run engine:build`); `OMARCHY_DIVE_VOICE_BIN` overrides the binary for dev/tests. No Rust toolchain is needed at runtime once installed. |
 | **Audio** | PipeWire or ALSA microphone accessible to the user systemd session. Capture is owned by the voice engine; no external dictation or VAD helper is required. |
 | **AI provider** | `opencode` CLI + OpenCode account (`opencode auth login`) for the default OpenCode Go provider, **or** any supported provider key/source. |
 
@@ -149,7 +149,7 @@ What `scripts/install.sh` does (refuses non-Omarchy systems):
 3. Rewrites OpenCode MCP command `["opendive", "mcp"]` → `["omarchy-dive", "mcp"]` with a timestamped backup when found.
 4. Installs `omarchy-dive.desktop`, theme-following icon template overlays, and pins `omarchy-dive` to the dock (`omarchy-dock pin omarchy-dive`).
 5. Copies `manifest.json` + `plugin/` to `~/.config/omarchy/plugins/rh0kzy.dive/`, rescans `omarchy-shell`, and enables `rh0kzy.dive`.
-6. Builds/installs the local voice engine: uses `$OMARCHY_DIVE_VOICE_BIN` when set, an existing `engine/target/release/omarchy-dive-voice`, or runs `scripts/build-engine.sh` (Cargo/CMake build; fails with prerequisite guidance if `rust`, `cmake`, `clang`, `vulkan-headers` or `shaderc` are missing). Copies the binary to `~/.local/bin/omarchy-dive-voice`.
+6. Builds/installs the local voice engine: uses `$OMARCHY_DIVE_VOICE_BIN` when set, an existing `engine/target/release/omarchy-dive-voice`, or runs `scripts/build-engine.sh` (Cargo/CMake build; fails with prerequisite guidance if `rust`, `cmake`, `clang`, `vulkan-headers`, `spirv-headers` or `shaderc` are missing). Copies the binary to `~/.local/bin/omarchy-dive-voice`.
 7. Enables `ydotool.service` when available, writes the `omarchy-dive.service` and `omarchy-dive-voice.service` units, then runs the idempotent Hex migration (`omarchy-dive voice migrate-hex`) before starting the voice service — imports verified Hex models, settings, vocabulary, history and transforms with backups; Hex's files are left untouched.
 8. Reloads systemd, enables/starts `omarchy-dive-voice.service` then `omarchy-dive.service`, and prints the Hyprland bindings snippet (it does **not** edit your Hyprland config silently).
 
@@ -180,7 +180,7 @@ omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable
 v1 ships as a local source build — there are no prebuilt downloads or AUR packages yet. On Arch Linux install the build prerequisites:
 
 ```bash
-sudo pacman -S rust cmake clang vulkan-headers shaderc
+sudo pacman -S rust cmake clang vulkan-headers spirv-headers shaderc
 ```
 
 Then build and test:
@@ -411,7 +411,7 @@ Tools exposed: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `s
 - **Omarchy only:** Arch Linux + Hyprland/Wayland + Quickshell `omarchy-shell` 4.6+; no X11, other distros, macOS, or Windows. Hex's macOS/Windows/Apple host code is intentionally not ported.
 - **v1 voice modes:** global + app/window modes only. Optional caller-supplied `browserHost`/`browserUrl` context is accepted by the engine API, but there is no automatic browser URL/host lookup on Hyprland (no browser extension, remote debugging, or AT-SPI integration); website-only modes are a later enhancement.
 - **Not included from Hex:** Meetings (recording, diarization, notes, calendar, transcript MCP), Annotate/Screenshots/OCR, the Rune desktop UI, updater, mobile apps, sound effects, and live input-method typing are out of scope.
-- **Source-build packaging (v1):** the engine builds from source with `rust`, `cmake`, `clang`, `vulkan-headers` and `shaderc` (or CPU-only via `OMARCHY_DIVE_ENGINE_CPU_ONLY=1`). There are no prebuilt downloads/AUR/release artifacts yet; prebuilt packaging is planned later. The installer never falls back to Hex.
+- **Source-build packaging (v1):** the engine builds from source with `rust`, `cmake`, `clang`, `vulkan-headers`, `spirv-headers` and `shaderc` (or CPU-only via `OMARCHY_DIVE_ENGINE_CPU_ONLY=1`). There are no prebuilt downloads/AUR/release artifacts yet; prebuilt packaging is planned later. The installer never falls back to Hex.
 - **Model/cleanup downloads:** a speech model must be installed before dictation (`omarchy-dive voice model install <id>`; the default Parakeet Unified English model is ~700 MB; migration reuses verified Hex weights). Cleanup needs the `cleanup-v3` bundle downloaded on demand; without it, or on failure, dictation keeps the corrected transcript (fail-open). Weights are not sold or shipped here; each model carries its own upstream license.
 - **No Omarchy dictation backend coupling:** Dive manages its own microphone capture and transcript pipeline; Omarchy's built-in voice/dictation tools are unaffected and not required.
 - **Single monitor capture:** focused monitor by default or one pinned `capture.monitor`; mixed-DPI multi-monitor layouts are not comprehensively tested. Optional window-only capture covers the focused window.
