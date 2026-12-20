@@ -21,5 +21,19 @@
   "tool.annotate": "Annotation",
   "tool.clear_annotations": "Effacement des annotations",
   "tool.wait": "Attente",
-  "tool.finish": "Finalisation"
+  "tool.finish": "Finalisation",
+  "settings.title": "Paramètres",
+  "settings.provider": "Fournisseur",
+  "settings.model": "Modèle",
+  "settings.capture": "Capture",
+  "settings.capture.monitor": "Écran",
+  "settings.capture.window": "Fenêtre",
+  "settings.confirm": "Confirmer les actions risquées",
+  "settings.autoStop": "Arrêt auto après silence",
+  "settings.bargeIn": "Interruption vocale",
+  "settings.speakReplies": "Réponses parlées",
+  "settings.speakReplies.off": "Désactivé",
+  "settings.speakReplies.final": "Réponse finale",
+  "settings.speakReplies.all": "Tous les signaux",
+  "settings.language": "Langue TTS"
 }

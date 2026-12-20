@@ -22,6 +22,7 @@ Item {
   readonly property int pillHeight: 38
   readonly property int contentHeight: 118
   readonly property int maxTextWidth: 620
+  readonly property string gearGlyph: "\u2699"
   // Prefer the monitor of the last capture (state.captureMonitor), so pinned
   // capture.monitor and annotations stay aligned. Fall back to the active
   // window's monitor, then the focused monitor.
@@ -665,7 +666,7 @@ Item {
 
           Text {
             anchors.centerIn: parent
-            text: "\u2699"
+            text: root.gearGlyph
             textFormat: Text.PlainText
             color: Commons.Color.popups.text
             font.family: Style.font.family

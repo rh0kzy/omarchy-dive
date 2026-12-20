@@ -188,7 +188,7 @@ describe("chatCompletion", () => {
         choices: [{ finish_reason: "stop", message: { role: "assistant", content: "ok" } }],
         total_cost: "0.0015",
       });
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
     const first = await chatCompletionOpenAI({
       config: defaultConfig(),
       token: "t",

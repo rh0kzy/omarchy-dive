@@ -23,7 +23,7 @@ describe("ParecMicWatcher", () => {
       calls.push({ cmd, args });
       return child;
     }) as any;
-    const voice = { autoStopOnSilence: true, bargeIn: true, silenceMs: 100, speechRmsThreshold: 700, silenceRmsThreshold: 450 };
+    const voice = { autoStopOnSilence: true, bargeIn: true, silenceMs: 100, speechRmsThreshold: 700, silenceRmsThreshold: 450, speakReplies: "off" as const, language: "en" };
     const watcher = new ParecMicWatcher(voice, { spawnFn });
     let silenced = 0;
     let speechStarts = 0;
@@ -57,7 +57,7 @@ describe("ParecMicWatcher", () => {
       spawned += 1;
       return new EventEmitter();
     }) as any;
-    const voice = { autoStopOnSilence: false, bargeIn: true, silenceMs: 100, speechRmsThreshold: 700, silenceRmsThreshold: 450 };
+    const voice = { autoStopOnSilence: false, bargeIn: true, silenceMs: 100, speechRmsThreshold: 700, silenceRmsThreshold: 450, speakReplies: "off" as const, language: "en" };
     const watcher = new ParecMicWatcher(voice, { spawnFn });
     watcher.start(() => {});
     expect(spawned).toBe(0);

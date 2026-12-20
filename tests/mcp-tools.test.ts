@@ -119,6 +119,7 @@ describe("mcp-tools", () => {
     };
     const session: McpToolSession = {};
     let seenOptions: CaptureOptions | null = null;
+    const getSeenOptions = (): CaptureOptions | null => seenOptions;
     const result = await callMcpTool(
       "screenshot",
       {},
@@ -139,7 +140,7 @@ describe("mcp-tools", () => {
       }),
     );
     expect(result.isError).toBeUndefined();
-    expect(seenOptions?.monitor?.name).toBe("HDMI-A-1");
+    expect(getSeenOptions()?.monitor?.name).toBe("HDMI-A-1");
     expect(session.monitor?.name).toBe("HDMI-A-1");
     expect(result.content[1]).toEqual({ type: "text", text: "Monitor HDMI-A-1 2560x1440 scale 1" });
 

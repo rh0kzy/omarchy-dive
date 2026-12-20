@@ -21,5 +21,19 @@
   "tool.annotate": "إضافة تعليق توضيحي",
   "tool.clear_annotations": "مسح التعليقات التوضيحية",
   "tool.wait": "الانتظار",
-  "tool.finish": "الإنهاء"
+  "tool.finish": "الإنهاء",
+  "settings.title": "الإعدادات",
+  "settings.provider": "المزوّد",
+  "settings.model": "النموذج",
+  "settings.capture": "الالتقاط",
+  "settings.capture.monitor": "الشاشة",
+  "settings.capture.window": "النافذة",
+  "settings.confirm": "تأكيد الإجراءات الخطرة",
+  "settings.autoStop": "الإيقاف التلقائي عند السكوت",
+  "settings.bargeIn": "المقاطعة الصوتية",
+  "settings.speakReplies": "نطق الردود",
+  "settings.speakReplies.off": "إيقاف",
+  "settings.speakReplies.final": "الرد النهائي",
+  "settings.speakReplies.all": "كل التنبيهات",
+  "settings.language": "لغة النطق"
 }
