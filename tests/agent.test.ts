@@ -161,23 +161,71 @@ describe("Agent", () => {
     expect(captures).toBe(1);
   });
 
-  test("plain text reply with no tool calls finishes", async () => {
-    const agent = new Agent({
-      config: defaultConfig(),
-      token: "t",
-      actuator: {} as Actuator,
-      capture: async () => shot("data:image/jpeg;base64,A"),
-      chat: (async () => ({
-        content: "Nothing to do.",
-        toolCalls: [],
-        finishReason: "stop",
-        assistantMessage: { role: "assistant", content: "Nothing to do." },
-      })) as any,
-      sleep: async () => {},
-    });
-    const result = await agent.run("Just tell me", new AbortController().signal, {});
-    expect(result).toEqual({ finalMessage: "Nothing to do.", steps: 1 });
+test("plain text reply with no tool calls finishes", async () => {
+  const agent = new Agent({
+    config: defaultConfig(),
+    token: "t",
+    actuator: {} as Actuator,
+    capture: async () => shot("data:image/jpeg;base64,A"),
+    chat: (async () => ({
+      content: "Nothing to do.",
+      toolCalls: [],
+      finishReason: "stop",
+      assistantMessage: { role: "assistant", content: "Nothing to do." },
+    })) as any,
+    sleep: async () => {},
   });
+  const result = await agent.run("Just tell me", new AbortController().signal, {});
+  expect(result).toEqual({ finalMessage: "Nothing to do.", steps: 1 });
+});
+
+test("onUsage fires once per response with provider/model/usage, swallows hook errors, and keeps AgentResult shape", async () => {
+  const events: Array<{ provider: string; model: string; usage: unknown }> = [];
+  const makeResponses = (): ChatResult[] => [
+    {
+      ...toolResult(call("click", { x: 10, y: 10 })),
+      usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+    },
+    {
+      ...toolResult(call("finish", { message: "done" }, "c2")),
+      usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+    },
+  ];
+  let responses = makeResponses();
+  const agent = new Agent({
+    config: { ...defaultConfig(), model: "usage-model" },
+    token: "t",
+    actuator: { click: async () => {} } as unknown as Actuator,
+    capture: async () => shot("data:image/jpeg;base64,A"),
+    chat: (async () => responses.shift()) as any,
+    sleep: async () => {},
+  });
+  const result = await agent.run("click it", new AbortController().signal, {
+    onUsage: (event) => events.push(event),
+  });
+  expect(result).toEqual({ finalMessage: "done", steps: 2 });
+  expect(events).toEqual([
+    { provider: "opencode", model: "usage-model", usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } },
+    { provider: "opencode", model: "usage-model", usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } },
+  ]);
+
+  responses = [
+    {
+      content: "ok",
+      toolCalls: [],
+      finishReason: "stop",
+      assistantMessage: { role: "assistant", content: "ok" },
+      usage: { total_tokens: 1 },
+    },
+  ];
+  const throwing = await agent.run("just answer", new AbortController().signal, {
+    onUsage: () => {
+      throw new Error("usage hook broke");
+    },
+  });
+  expect(throwing).toEqual({ finalMessage: "ok", steps: 1 });
+});
+
 });
 
 describe("Agent safety gate", () => {

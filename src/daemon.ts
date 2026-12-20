@@ -481,6 +481,7 @@ export class DiveDaemon {
           annotations: [],
           hideHud: false,
         });
+        this.speak("No selected or copied text to rewrite.", "error");
         return { ok: false, error: "No selected or copied text to rewrite." };
       }
     }

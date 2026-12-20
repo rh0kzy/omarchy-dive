@@ -144,24 +144,27 @@ describe("settings", () => {
   });
 
   test("interactive settings loop updates values and quits", async () => {
-    await new Promise<void>((resolvePromise) => {
-      withEnvFile(null, (env) => {
-        const answers = ["9", "final", "9", "all", "q"];
-        const lines: string[] = [];
-        runSettingsInteractive({
-          env,
-          io: {
-            ask: async () => answers.shift() ?? "q",
-            write: (line) => lines.push(line),
-          },
-        }).then((code) => {
-          expect(code).toBe(0);
-          expect(loadConfig(env).voice.speakReplies).toBe("all");
-          expect(lines.some((line) => line.includes("voice.speakReplies = all"))).toBe(true);
-          resolvePromise();
-        });
+    const dir = mkdtempSync(join(tmpdir(), "omarchy-dive-settings-interactive-"));
+    try {
+      const env: NodeJS.ProcessEnv = {
+        HOME: join(dir, "home"),
+        OMARCHY_DIVE_CONFIG: join(dir, "config", "dive.json"),
+      };
+      const answers = ["9", "final", "9", "all", "q"];
+      const lines: string[] = [];
+      const code = await runSettingsInteractive({
+        env,
+        io: {
+          ask: async () => answers.shift() ?? "q",
+          write: (line) => lines.push(line),
+        },
       });
-    });
+      expect(code).toBe(0);
+      expect(loadConfig(env).voice.speakReplies).toBe("all");
+      expect(lines.some((line) => line.includes("voice.speakReplies = all"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("CLI non-interactive settings get/set/list and exit codes", () => {

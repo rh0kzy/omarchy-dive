@@ -93,4 +93,43 @@ describe("quick helpers", () => {
       rewriteDictation({ text: "x", instruction: "y", config: defaultConfig(), token: "t", chat }),
     ).rejects.toThrow("Quick write model returned empty text");
   });
+
+  test("forwards usage to onUsage and swallows onUsage errors", async () => {
+    const usage = { prompt_tokens: 6, completion_tokens: 2, total_tokens: 8 };
+    const chatWithUsage = (async () => ({
+      content: " cleaned ",
+      toolCalls: [],
+      finishReason: "stop",
+      assistantMessage: { role: "assistant", content: " cleaned " },
+      usage,
+    })) as unknown as typeof chatCompletion;
+
+    const cleanedUsages: unknown[] = [];
+    expect(
+      await cleanDictation({
+        text: "hello",
+        config: defaultConfig(),
+        token: "t",
+        chat: chatWithUsage,
+        onUsage: (value) => cleanedUsages.push(value),
+      }),
+    ).toBe("cleaned");
+    expect(cleanedUsages).toEqual([usage]);
+
+    const rewrittenUsages: unknown[] = [];
+    expect(
+      await rewriteDictation({
+        text: "original",
+        instruction: "shorten",
+        config: defaultConfig(),
+        token: "t",
+        chat: chatWithUsage,
+        onUsage: (value) => {
+          rewrittenUsages.push(value);
+          throw new Error("usage callback broke");
+        },
+      }),
+    ).toBe("cleaned");
+    expect(rewrittenUsages).toEqual([usage]);
+  });
 });

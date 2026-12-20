@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig, type Config } from "../src/config";
@@ -7,6 +7,7 @@ import { DiveDaemon, formatTiming, type QuickRequest } from "../src/daemon";
 import type { AgentHooks, AgentResult } from "../src/agent";
 import type { HexStopResult } from "../src/hex";
 import { readState, sendControlCommand } from "../src/state";
+import { readUsage } from "../src/usage";
 
 function makePaths() {
   const dir = mkdtempSync(join(tmpdir(), "opendive-daemon-"));
@@ -1620,4 +1621,416 @@ test("logs a compact timing line from the task runner", async () => {
     await daemon.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+function makeFakeTts() {
+  const state = {
+    spoken: [] as Array<{ text: string; language?: string }>,
+    stops: 0,
+    mode: "ok" as "ok" | "throw" | "false",
+  };
+  return {
+    state,
+    tts: {
+      speak: (text: string, language?: string) => {
+        if (state.mode === "throw") throw new Error("tts broke");
+        state.spoken.push({ text, language });
+        return state.mode !== "false";
+      },
+      stop: () => {
+        state.stops += 1;
+      },
+    },
+  };
+}
+
+function ttsConfig(mode: "off" | "final" | "all", language = "en", bargeIn = false): Config {
+  const cfg = defaultConfig();
+  return {
+    ...cfg,
+    voice: { ...cfg.voice, bargeIn, speakReplies: mode, language },
+  };
+}
+
+describe("daemon TTS", () => {
+  test("off and final modes speak final replies and errors with the configured language", async () => {
+    const { dir, paths } = makePaths();
+    const fakeOff = makeFakeTts();
+    const daemonOff = new DiveDaemon({
+      config: ttsConfig("off", "fr"),
+      paths,
+      hex: makeHex().hex,
+      sleep: async () => {},
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      tts: fakeOff.tts,
+      createRunner: () => async () => ({ finalMessage: "All done", steps: 1 }),
+    });
+    await daemonOff.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "hello" });
+      await waitFor(() => daemonOff.getState().phase === "idle" && daemonOff.getState().message === "All done");
+      expect(fakeOff.state.spoken).toEqual([]);
+    } finally {
+      await daemonOff.close();
+    }
+
+    const fakeFinal = makeFakeTts();
+    const daemon = new DiveDaemon({
+      config: ttsConfig("final", "fr"),
+      paths,
+      hex: makeHex().hex,
+      sleep: async () => {},
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      tts: fakeFinal.tts,
+      createRunner: () => async (transcript: string) => {
+        if (transcript === "fail") throw new Error("boom");
+        return { finalMessage: "All done", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "hello" });
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "All done");
+      expect(fakeFinal.state.spoken).toEqual([{ text: "All done", language: "fr" }]);
+
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "fail" });
+      await waitFor(() => daemon.getState().phase === "error" && daemon.getState().error === "boom");
+      expect(fakeFinal.state.spoken).toEqual([
+        { text: "All done", language: "fr" },
+        { text: "boom", language: "fr" },
+      ]);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("all mode also speaks state cues", async () => {
+    const { dir, paths } = makePaths();
+    const fake = makeFakeTts();
+    const cfg = ttsConfig("all", "es");
+    const daemon = new DiveDaemon({
+      config: cfg,
+      paths,
+      hex: makeHex().hex,
+      sleep: async () => {},
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      tts: fake.tts,
+      createRunner: () => async () => ({ finalMessage: "Done", steps: 1 }),
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "delete everything" });
+      await waitFor(() => daemon.getState().phase === "confirming");
+      expect(fake.state.spoken).toContainEqual({ text: "Waiting for confirmation.", language: "es" });
+      await sendControlCommand(paths.controlSocket, "confirm");
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Done");
+      expect(fake.state.spoken).toContainEqual({ text: "Done", language: "es" });
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("TTS throwing or returning false never fails a task", async () => {
+    const { dir, paths } = makePaths();
+    const fake = makeFakeTts();
+    fake.state.mode = "throw";
+    const daemon = new DiveDaemon({
+      config: ttsConfig("final", "en"),
+      paths,
+      hex: makeHex().hex,
+      sleep: async () => {},
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      tts: fake.tts,
+      createRunner: () => async () => ({ finalMessage: "Still done", steps: 1 }),
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "hello" });
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Still done");
+      expect(daemon.getState().error).toBeUndefined();
+
+      fake.state.mode = "false";
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "again" });
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Still done");
+      expect(daemon.getState().error).toBeUndefined();
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("stop/barge-in/listen/quick/ask/close call tts.stop", async () => {
+    const { dir, paths } = makePaths();
+    const fake = makeFakeTts();
+    const { hex, state: hexState } = makeHex();
+    const mic = makeControlledWatcher();
+    let resolveTask: ((result: AgentResult) => void) | null = null;
+    const daemon = new DiveDaemon({
+      config: ttsConfig("off", "en", true),
+      paths,
+      hex,
+      sleep: async () => {},
+      createMicWatcher: () => mic.create(),
+      readSelection: async () => "   ",
+      tts: fake.tts,
+      createRunner: () => async (_transcript, signal) => {
+        return new Promise<AgentResult>((resolve, reject) => {
+          resolveTask = resolve;
+          signal.addEventListener("abort", () => {
+            const error = new Error("Aborted");
+            error.name = "AbortError";
+            reject(error);
+          });
+        });
+      },
+    });
+    await daemon.start();
+    try {
+      const beforeListen = fake.state.stops;
+      await sendControlCommand(paths.controlSocket, "listen");
+      expect(fake.state.stops).toBe(beforeListen + 1);
+
+      await sendControlCommand(paths.controlSocket, "stop");
+      expect(fake.state.stops).toBe(beforeListen + 2);
+
+      const beforeQuick = fake.state.stops;
+      const quick = await sendControlCommand(paths.controlSocket, { cmd: "quick", mode: "rewrite" });
+      expect(quick.ok).toBe(false);
+      expect(fake.state.stops).toBe(beforeQuick + 1);
+
+      const beforeAsk = fake.state.stops;
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "long task" });
+      expect(fake.state.stops).toBe(beforeAsk + 1);
+      expect(daemon.getState().phase).toBe("working");
+      expect(hexState.starts).toBe(2);
+      await waitFor(() => mic.hasSpeech());
+      const beforeSpeech = fake.state.stops;
+      mic.speech();
+      expect(fake.state.stops).toBe(beforeSpeech + 1);
+      expect(daemon.getState().phase).toBe("listening");
+
+      await sendControlCommand(paths.controlSocket, "stop");
+      const beforeClose = fake.state.stops;
+      await daemon.close();
+      expect(fake.state.stops).toBe(beforeClose + 1);
+      expect(resolveTask).not.toBeNull();
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("quick rewrite with empty selection speaks the error", async () => {
+    const { dir, paths } = makePaths();
+    const fake = makeFakeTts();
+    const daemon = new DiveDaemon({
+      config: ttsConfig("final", "de"),
+      paths,
+      hex: makeHex().hex,
+      sleep: async () => {},
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      readSelection: async () => "   ",
+      tts: fake.tts,
+      createRunner: () => async () => ({ finalMessage: "unused", steps: 1 }),
+    });
+    await daemon.start();
+    try {
+      const res = await sendControlCommand(paths.controlSocket, { cmd: "quick", mode: "rewrite" });
+      expect(res.ok).toBe(false);
+      expect(fake.state.spoken).toEqual([{ text: "No selected or copied text to rewrite.", language: "de" }]);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("daemon usage tracking", () => {
+  test("records per-request and per-task totals for ok/error/stopped without double counting", async () => {
+    const { dir, paths } = makePaths();
+    const timing = { steps: 2, captureMs: 10, settleMs: 5, modelMs: 120, toolsMs: 7, totalMs: 200 };
+    let resolveStopUsage: (() => void) | null = null;
+    const daemon = new DiveDaemon({
+      config: ttsConfig("off"),
+      paths,
+      hex: makeHex().hex,
+      sleep: async () => {},
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      createRunner: () => async (transcript: string, signal: AbortSignal, hooks: AgentHooks) => {
+        if (transcript === "ok") {
+          hooks.onUsage?.({
+            provider: "opencode",
+            model: "m-one",
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, cost: 0.001 },
+          });
+          hooks.onUsage?.({
+            provider: "opencode",
+            model: "m-one",
+            usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
+          });
+          hooks.onTiming?.(timing);
+          return { finalMessage: "done", steps: 2 };
+        }
+        if (transcript === "error") {
+          hooks.onUsage?.({
+            provider: "anthropic",
+            model: "m-two",
+            usage: { input_tokens: 1, output_tokens: 1 },
+          });
+          hooks.onTiming?.({ ...timing, steps: 1, totalMs: 40 });
+          throw new Error("boom");
+        }
+        hooks.onUsage?.({
+          provider: "opencode",
+          model: "m-three",
+          usage: { prompt_tokens: 4, completion_tokens: 0, total_tokens: 4 },
+        });
+        resolveStopUsage?.();
+        return new Promise<AgentResult>((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            const error = new Error("Aborted");
+            error.name = "AbortError";
+            reject(error);
+          });
+        });
+      },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "ok" });
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "done");
+      let usage = readUsage(paths.usagePath);
+      expect(usage.totals).toMatchObject({
+        requests: 2,
+        tasks: 1,
+        promptTokens: 12,
+        completionTokens: 8,
+        totalTokens: 20,
+        costUsd: 0.001,
+        costReported: true,
+      });
+      expect(usage.lastTask).toMatchObject({
+        provider: "opencode",
+        model: "m-one",
+        status: "ok",
+        steps: 2,
+        requests: 2,
+        promptTokens: 12,
+        completionTokens: 8,
+        totalTokens: 20,
+        costUsd: 0.001,
+        timing,
+      });
+
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "error" });
+      await waitFor(() => daemon.getState().phase === "error" && daemon.getState().error === "boom");
+      usage = readUsage(paths.usagePath);
+      expect(usage.totals).toMatchObject({ requests: 3, tasks: 2, promptTokens: 13, completionTokens: 9, totalTokens: 22 });
+      expect(usage.lastTask).toMatchObject({
+        provider: "anthropic",
+        model: "m-two",
+        status: "error",
+        requests: 1,
+        totalTokens: 2,
+      });
+
+      const stopped = new Promise<void>((resolve) => {
+        resolveStopUsage = resolve;
+      });
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "stop me" });
+      await stopped;
+      await sendControlCommand(paths.controlSocket, "stop");
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "Stopped.");
+      await waitFor(() => readUsage(paths.usagePath).lastTask?.status === "stopped");
+      usage = readUsage(paths.usagePath);
+      expect(usage.totals).toMatchObject({ requests: 4, tasks: 3, promptTokens: 17, completionTokens: 9, totalTokens: 26 });
+      expect(usage.lastTask).toMatchObject({
+        provider: "opencode",
+        model: "m-three",
+        status: "stopped",
+        requests: 1,
+        totalTokens: 4,
+      });
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("records quick-write requests without counting them as tasks", async () => {
+    const { dir, paths } = makePaths();
+    const { hex } = makeHex();
+    const mic = makeControlledWatcher();
+    const typed: string[] = [];
+    const daemon = new DiveDaemon({
+      config: ttsConfig("off"),
+      paths,
+      hex,
+      sleep: async () => {},
+      createMicWatcher: () => mic.create(),
+      readSelection: async () => "source",
+      typeText: async (text) => {
+        typed.push(text);
+      },
+      createRunner: () => async () => ({ finalMessage: "unused", steps: 1 }),
+      createQuickRunner: () => async (request: QuickRequest) => {
+        request.onUsage?.({ prompt_tokens: 7, completion_tokens: 3, total_tokens: 10, cost: "0.0005" });
+        return "Hello.";
+      },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "quick" });
+      mic.silence();
+      await waitFor(() => typed.length === 1 && daemon.getState().phase === "idle");
+      const usage = readUsage(paths.usagePath);
+      expect(usage.totals).toMatchObject({
+        requests: 1,
+        tasks: 0,
+        promptTokens: 7,
+        completionTokens: 3,
+        totalTokens: 10,
+        costUsd: 0.0005,
+        costReported: true,
+      });
+      expect(usage.lastTask).toBeUndefined();
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("corrupt or unwritable usage files never break tasks", async () => {
+    const { dir, paths } = makePaths();
+    mkdirSync(join(dir, "state"), { recursive: true });
+    writeFileSync(paths.usagePath, "{corrupt");
+    const daemon = new DiveDaemon({
+      config: ttsConfig("off"),
+      paths,
+      hex: makeHex().hex,
+      sleep: async () => {},
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      createRunner: () => async (_transcript, _signal, hooks: AgentHooks) => {
+        hooks.onUsage?.({ provider: "opencode", model: "m", usage: { total_tokens: 9 } });
+        return { finalMessage: "survived", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "hello" });
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "survived");
+      expect(readUsage(paths.usagePath).totals).toMatchObject({ requests: 1, tasks: 1, totalTokens: 9 });
+
+      // Replace the usage file with a directory so writes fail.
+      rmSync(paths.usagePath, { force: true });
+      mkdirSync(paths.usagePath);
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "again" });
+      await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "survived");
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

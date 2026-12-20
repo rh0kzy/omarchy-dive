@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AgentTiming } from "../src/agent";
@@ -175,6 +175,30 @@ describe("usage storage", () => {
       expect(readUsage(path).totals.requests).toBe(0);
       writeUsage(path, { ...reset, updatedAt: "2026-01-01T00:00:00.000Z" });
       expect(readUsage(path).updatedAt).toBe("2026-01-01T00:00:00.000Z");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("writeUsage preserves existing dir modes and cleans temp files on failure", () => {
+    const dir = mkdtempSync(join(tmpdir(), "omarchy-dive-usage-"));
+    try {
+      const existing = join(dir, "existing");
+      mkdirSync(existing, { mode: 0o755 });
+      chmodSync(existing, 0o755);
+      const path = join(existing, "usage.json");
+      writeUsage(path, emptyUsageRecord());
+      expect(statSync(existing).mode & 0o777).toBe(0o755);
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+
+      const created = join(dir, "new-state", "usage.json");
+      writeUsage(created, emptyUsageRecord());
+      expect(statSync(join(dir, "new-state")).mode & 0o777).toBe(0o700);
+
+      const unwritable = join(dir, "as-directory");
+      mkdirSync(unwritable);
+      expect(() => writeUsage(unwritable, emptyUsageRecord())).toThrow();
+      expect(readdirSync(dir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -21,6 +21,7 @@ function stubRun(overrides: Record<string, Partial<ExecResult>> = {}): RunComman
       stdout: JSON.stringify([{ name: "eDP-1", width: 1920, height: 1080, scale: 1.25 }]),
     },
     "systemctl --user is-active ydotool.service": { stdout: "active\n" },
+    "systemctl --user is-active omarchy-dive.service": { stdout: "active\n" },
     "omarchy version": { stdout: "4.6.0.r9510.g94e09f0-1\n" },
     "omarchy-shell shell ping": { stdout: "pong\n" },
     "omarchy default dictation": { stdout: "hex\n" },
@@ -140,6 +141,7 @@ test("failing checks include exact remediation fixes and formatDoctor prints the
       "omarchy-shell shell ping": { code: 1, stderr: "shell not running" },
       "omarchy default dictation": { code: 0, stdout: "superwhisper\n" },
       "systemctl --user is-active ydotool.service": { code: 3, stdout: "inactive\n" },
+      "hyprctl monitors -j": { code: 1, stderr: "no hyprland" },
       "omarchy plugin list --json": { code: 0, stdout: "[]" },
       "hex status --json": {
         stdout: JSON.stringify({
@@ -154,21 +156,28 @@ test("failing checks include exact remediation fixes and formatDoctor prints the
   });
   const byName = (name: string) => checks.find((c) => c.name === name)!;
 
-  expect(byName("omarchy").fix).toContain("omarchy update");
-  expect(byName("hex").fix).toContain("omarchy install dictation hex");
-  expect(byName("hex").fix).toContain("hex status --json");
+  expect(byName("omarchy").fix).toBe("omarchy update");
+  expect(byName("hex").fix).toBe("hex onboarding; hex status --json");
   expect(byName("grim").fix).toBe("omarchy pkg add grim");
+  expect(byName("hyprland").fix).toBe("hyprctl reload");
   expect(byName("ydotool").fix).toContain("omarchy pkg add ydotool");
   expect(byName("ydotool").fix).toContain('sudo usermod -aG input "$USER"');
+  expect(byName("ydotool").fix).toContain("sudo udevadm control --reload-rules");
+  expect(byName("ydotool").fix).toContain("sudo udevadm trigger /dev/uinput");
   expect(byName("ydotool").fix).toContain("systemctl --user enable --now ydotool.service");
+  expect(byName("ydotool").fix).not.toContain("(");
   expect(byName("clipboard").fix).toBe("omarchy pkg add wl-clipboard");
   expect(byName("audio").fix).toBe("omarchy pkg add libpulse");
-  expect(byName("plugin").fix).toContain("scripts/install.sh");
-  expect(byName("plugin").fix).toContain("omarchy plugin enable rh0kzy.dive");
+  expect(byName("plugin").fix).toBe("bash scripts/install.sh; omarchy plugin enable rh0kzy.dive; omarchy restart shell");
   expect(byName("omarchy-shell").fix).toBe("omarchy restart shell");
   expect(byName("dictation").fix).toBe("omarchy default dictation hex");
   expect(byName("plugin").detail).toContain("scripts/install.sh");
-  expect(byName("omarchy").fix).toBeDefined();
+  expect(byName("service").fix).toBeUndefined();
+  for (const check of checks) {
+    if (check.fix) {
+      expect(check.fix).not.toMatch(/install |then |verify |\(|\)|<|>/i);
+    }
+  }
 
   const formatted = formatDoctor(checks);
   expect(formatted).toContain("fix: omarchy pkg add grim");
@@ -183,14 +192,94 @@ test("failing checks include exact remediation fixes and formatDoctor prints the
   expect(json.find((c: { name: string }) => c.name === "grim").fix).toBe("omarchy pkg add grim");
 });
 
-test("provider failure carries auth hint fix", async () => {
-  const checks = await runDoctor({
-    ...doctorEnv(),
-    env: { HOME: "/home/u" } as NodeJS.ProcessEnv,
-    fetch: undefined,
+test("hex install vs permissions fixes and daemon service fix are exact commands", async () => {
+  const checks = await runDoctor(
+    doctorEnv({
+      "hex status --json": { code: 1, stderr: "not installed" },
+      "systemctl --user is-active omarchy-dive.service": { code: 3, stdout: "inactive\n" },
+    }),
+  );
+  const hex = checks.find((c) => c.name === "hex")!;
+  expect(hex.fix).toBe("omarchy install dictation hex; hex status --json");
+  const service = checks.find((c) => c.name === "service")!;
+  expect(service.ok).toBe(false);
+  expect(service.required).toBe(false);
+  expect(service.fix).toBe("systemctl --user enable --now omarchy-dive.service");
+});
+
+test("provider remediation is tailored and never suggests provider use", async () => {
+  const fixFor = async (config: ReturnType<typeof defaultConfig>, env: NodeJS.ProcessEnv = { HOME: "/home/u" }) => {
+    const checks = await runDoctor({
+      ...doctorEnv(),
+      config,
+      env,
+    });
+    const provider = checks.find((c) => c.name === "provider")!;
+    expect(provider.ok).toBe(false);
+    expect(provider.fix).toBeDefined();
+    expect(provider.fix).not.toContain("provider use");
+    expect(provider.fix!.endsWith("omarchy-dive provider test")).toBe(true);
+    return provider.fix!;
+  };
+
+  const opencode = await fixFor(defaultConfig());
+  expect(opencode).toBe("opencode auth login; omarchy-dive provider test");
+
+  const anthropic = await fixFor({
+    ...defaultConfig(),
+    provider: "anthropic",
+    apiBaseUrl: "https://api.anthropic.com/v1",
+    apiKeyEnv: "ANTHROPIC_API_KEY",
+    model: "claude-test",
   });
-  const provider = checks.find((c) => c.name === "provider");
-  expect(provider?.ok).toBe(false);
-  expect(provider?.fix).toContain("OPENCODE_API_KEY");
-  expect(provider?.fix).toContain("omarchy-dive provider test");
+  expect(anthropic).toBe("omarchy voice brain key anthropic; omarchy-dive provider test");
+  expect(anthropic).not.toContain("opencode auth");
+
+  const deepseek = await fixFor({
+    ...defaultConfig(),
+    provider: "deepseek",
+    apiBaseUrl: "https://api.deepseek.com/v1",
+    apiKeyEnv: "DEEPSEEK_API_KEY",
+    model: "deepseek-chat",
+  });
+  expect(deepseek).toBe("read -rs DEEPSEEK_API_KEY && export DEEPSEEK_API_KEY; omarchy-dive provider test");
+  expect(deepseek).not.toContain("opencode auth");
+  expect(deepseek).not.toContain("omarchy voice brain key");
+
+  const compatible = await fixFor({
+    ...defaultConfig(),
+    provider: "openai-compatible",
+    apiBaseUrl: "http://127.0.0.1:1234/v1",
+    apiKeyEnv: "LOCAL_KEY",
+    model: "local",
+  });
+  expect(compatible).toBe("read -rs LOCAL_KEY && export LOCAL_KEY; omarchy-dive provider test");
+  expect(compatible).not.toContain("opencode auth");
+  expect(compatible).not.toContain("omarchy voice brain key");
+
+  const compatibleKeyless = await fixFor(
+    {
+      ...defaultConfig(),
+      provider: "openai-compatible",
+      apiBaseUrl: "http://127.0.0.1:1234/v1",
+      apiKeyEnv: "",
+      model: "missing-model",
+    },
+    { HOME: "/home/u" },
+  );
+  expect(compatibleKeyless).toBe("omarchy-dive provider test");
+
+  const ollama = await fixFor(
+    {
+      ...defaultConfig(),
+      provider: "ollama",
+      apiBaseUrl: "http://127.0.0.1:11434/v1",
+      apiKeyEnv: "",
+      model: "missing-model",
+    },
+    { HOME: "/home/u" },
+  );
+  expect(ollama).toBe("omarchy-dive provider test");
+  expect(ollama).not.toContain("opencode auth");
+  expect(ollama).not.toContain("omarchy voice brain key");
 });

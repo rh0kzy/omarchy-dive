@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import type { AgentTiming } from "./agent";
 import type { Config, ProviderName } from "./config";
@@ -240,23 +241,35 @@ export function readUsage(path: string): UsageRecord {
 
 export function writeUsage(path: string, record: UsageRecord): void {
   const dir = dirname(path);
-  if (dir) {
+  if (dir && dir !== ".") {
+    const existed = existsSync(dir);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (!existed) {
+      try {
+        chmodSync(dir, 0o700);
+      } catch {
+        // best effort mode enforcement for the directory we just created
+      }
+    }
+  }
+  const tmp = path + "." + randomUUID() + ".tmp";
+  const payload: UsageRecord = { ...record, version: 1 };
+  try {
+    writeFileSync(tmp, JSON.stringify(payload, null, 2) + "\n", { mode: 0o600 });
     try {
-      chmodSync(dir, 0o700);
+      chmodSync(tmp, 0o600);
     } catch {
       // best effort mode enforcement
     }
+    renameSync(tmp, path);
+  } catch (error) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // temp file was never created or already removed
+    }
+    throw error;
   }
-  const tmp = path + "." + String(process.pid) + "." + String(Date.now()) + ".tmp";
-  const payload: UsageRecord = { ...record, version: 1 };
-  writeFileSync(tmp, JSON.stringify(payload, null, 2) + "\n", { mode: 0o600 });
-  try {
-    chmodSync(tmp, 0o600);
-  } catch {
-    // best effort mode enforcement
-  }
-  renameSync(tmp, path);
 }
 
 export interface ModelRequestUsageInput {

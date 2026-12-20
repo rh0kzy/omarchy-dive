@@ -251,9 +251,7 @@ function authHint(config: Config, currentPreset: ProviderPreset): string {
     tried +
     ", or ~/.config/omarchy/agents/" +
     config.provider +
-    ".json. Use: omarchy-dive provider use " +
-    config.provider +
-    " <model>"
+    ".json. Check credentials with: omarchy-dive provider test"
   );
 }
 

@@ -53,6 +53,8 @@ Item {
   readonly property bool active: root.phase === "listening" || root.phase === "working" || root.phase === "confirming" || root.phase === "error"
   readonly property bool hudVisible: !root.hideHud && (root.active || root.settingsOpen || (root.phase === "idle" && root.showIdleMessage && (root.message !== "" || root.transcript !== "")))
   readonly property bool annotationsVisible: !root.hideHud && root.annotations.length > 0
+  // Lock must close any visible HUD surface, including an idle settings popup.
+  readonly property bool lockWatchActive: root.active || root.settingsOpen || root.hudVisible
 
   Commons.Translations {
     id: strings
@@ -335,7 +337,7 @@ Item {
     target: root.shell
     ignoreUnknownSignals: true
     function onSessionLockedChanged() {
-      if (root.shell && root.shell.sessionLocked && root.active) {
+      if (root.shell && root.shell.sessionLocked && root.lockWatchActive) {
         root.close()
         Quickshell.execDetached(["omarchy-dive", "stop"])
       }
@@ -351,7 +353,7 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        if (text.trim() === "true" && root.active) {
+        if (text.trim() === "true" && root.lockWatchActive) {
           root.close()
           Quickshell.execDetached(["omarchy-dive", "stop"])
         }
@@ -363,7 +365,7 @@ Item {
     id: lockTimer
     interval: 1000
     repeat: true
-    running: root.active
+    running: root.lockWatchActive
     onTriggered: if (!lockProbe.running) lockProbe.running = true
   }
 

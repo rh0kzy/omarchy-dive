@@ -101,8 +101,22 @@ export async function runSetup(options: SetupOptions = {}, deps: SetupDeps = {})
   const write = deps.write ?? ((line: string) => console.log(line));
   const interactive =
     deps.isInteractive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  const doctor = deps.runDoctor ?? runDoctor;
+  const doctor =
+    deps.runDoctor ??
+    ((options?: DoctorDeps) =>
+      runDoctor({
+        env,
+        config,
+        paths,
+        ...(deps.run ? { run: deps.run } : {}),
+        ...(options ?? {}),
+      }));
   const providerCheck = deps.checkProvider ?? checkProvider;
+  const providerOptions: ProviderAuthOptions & { fetchImpl?: typeof fetch } = {
+    env,
+    ...(deps.run ? { run: deps.run } : {}),
+    ...(deps.providerOptions ?? {}),
+  };
   const scriptPath = deps.scriptPath ?? resolve(import.meta.dir, "..", "scripts", "install.sh");
 
   if (options.yes && options.noInstall) {
@@ -118,7 +132,7 @@ export async function runSetup(options: SetupOptions = {}, deps: SetupDeps = {})
   }
 
   let checks = await doctor(deps.doctorDeps);
-  const providerResult = await providerCheck(config, deps.providerOptions);
+  const providerResult = await providerCheck(config, providerOptions);
 
   write("Omarchy Dive setup");
   write("");
@@ -143,8 +157,10 @@ export async function runSetup(options: SetupOptions = {}, deps: SetupDeps = {})
   write("");
 
   const pluginCheck = checks.find((check) => check.name === "plugin");
+  const serviceCheck = checks.find((check) => check.name === "service");
   const omarchyCheck = checks.find((check) => check.name === "omarchy");
-  const needsInstall = pluginCheck ? !pluginCheck.ok : false;
+  const needsInstall =
+    (pluginCheck ? !pluginCheck.ok : false) || (serviceCheck ? !serviceCheck.ok : false);
   const omarchyOk = omarchyCheck ? omarchyCheck.ok : true;
   let installed = false;
   let installAttempted = false;

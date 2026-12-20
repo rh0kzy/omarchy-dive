@@ -172,4 +172,45 @@ describe("chatCompletion", () => {
     expect(headers["x-opencode-session"]).toBeUndefined();
     expect(headers["Content-Type"]).toBe("application/json");
   });
+
+  test("merges top-level cost into usage and preserves cost without usage", async () => {
+    let callIndex = 0;
+    const fetchImpl = (async () => {
+      callIndex += 1;
+      if (callIndex === 1) {
+        return jsonResponse({
+          choices: [{ finish_reason: "stop", message: { role: "assistant", content: "ok" } }],
+          usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+          cost: 0.003,
+        });
+      }
+      return jsonResponse({
+        choices: [{ finish_reason: "stop", message: { role: "assistant", content: "ok" } }],
+        total_cost: "0.0015",
+      });
+    }) as typeof fetch;
+    const first = await chatCompletionOpenAI({
+      config: defaultConfig(),
+      token: "t",
+      sessionId: "s",
+      messages: [{ role: "user", content: "hi" }],
+      tools: [],
+      fetchImpl,
+    });
+    expect(first.usage).toMatchObject({
+      prompt_tokens: 5,
+      completion_tokens: 2,
+      total_tokens: 7,
+      cost: 0.003,
+    });
+    const second = await chatCompletionOpenAI({
+      config: defaultConfig(),
+      token: "t",
+      sessionId: "s",
+      messages: [{ role: "user", content: "hi" }],
+      tools: [],
+      fetchImpl,
+    });
+    expect(second.usage).toEqual({ total_cost: "0.0015" });
+  });
 });

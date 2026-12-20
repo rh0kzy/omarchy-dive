@@ -269,6 +269,94 @@ describe("runSetup", () => {
     }
   });
 
+  test("triggers install when plugin is enabled but the daemon service is inactive", async () => {
+    const dirPaths = paths();
+    const calls: string[][] = [];
+    let doctorCalls = 0;
+    try {
+      const result = await runSetup(
+        { yes: true },
+        {
+          config: defaultConfig(),
+          paths: dirPaths,
+          write: () => {},
+          runDoctor: async () => {
+            doctorCalls += 1;
+            if (doctorCalls === 1) {
+              return baseChecks(true).concat([
+                check("service", false, false, "systemctl --user enable --now omarchy-dive.service"),
+              ]);
+            }
+            return baseChecks(true);
+          },
+          checkProvider: async () => ({ ok: true, detail: "ok" }),
+          run: async (cmd, args) => {
+            calls.push([cmd, ...args]);
+            return exec();
+          },
+        },
+      );
+      expect(result.exitCode).toBe(0);
+      expect(result.installed).toBe(true);
+      expect(doctorCalls).toBe(2);
+      expect(calls.length).toBe(1);
+    } finally {
+      rmSync(join(dirPaths.configDir, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("default doctor/provider checks receive SetupDeps env/config/paths/providerOptions", async () => {
+    const dirPaths = paths();
+    const lines: string[] = [];
+    const seen: string[] = [];
+    const fetchStub = (async () =>
+      new Response(JSON.stringify({ data: [{ id: "custom-model", name: "Custom" }] }), { status: 200 })) as unknown as typeof fetch;
+    const outputs: Record<string, Partial<ExecResult>> = {
+      "omarchy version": { stdout: "4.6.0\n" },
+      "omarchy-shell shell ping": { stdout: "pong\n" },
+      "omarchy default dictation": { stdout: "hex\n" },
+      "hex status --json": {
+        stdout: JSON.stringify({ app_version: "3.9.1", permissions: { ready: true }, model: { name: "m" } }),
+      },
+      "hyprctl monitors -j": { stdout: JSON.stringify([{ name: "eDP-1", width: 1920, height: 1080, scale: 1 }]) },
+      "systemctl --user is-active ydotool.service": { stdout: "active\n" },
+      "systemctl --user is-active omarchy-dive.service": { stdout: "active\n" },
+      "omarchy plugin list --json": { stdout: JSON.stringify([{ id: "rh0kzy.dive", enabled: true }]) },
+    };
+    try {
+      const result = await runSetup(
+        {},
+        {
+          env: { HOME: join(dirPaths.configDir, ".."), OPENCODE_API_KEY: "t" },
+          config: { ...defaultConfig(), model: "custom-model" },
+          paths: dirPaths,
+          isInteractive: false,
+          write: (line) => lines.push(line),
+          doctorDeps: {
+            fetch: fetchStub,
+            which: () => "/usr/bin/tool",
+            accessWritable: () => true,
+            fileExists: () => true,
+          },
+          providerOptions: { fetchImpl: fetchStub },
+          run: async (cmd, args) => {
+            const key = [cmd, ...args].join(" ");
+            seen.push(key);
+            return exec(outputs[key]);
+          },
+        },
+      );
+      expect(result.exitCode, lines.join("\n")).toBe(0);
+      expect(seen.join("\n")).not.toContain("scripts/install.sh");
+      const text = lines.join("\n");
+      expect(text).toContain("model=custom-model");
+      expect(text).toContain("state=" + dirPaths.statePath);
+      expect(text).toContain("PASS  provider=opencode, model=custom-model");
+    } finally {
+      rmSync(join(dirPaths.configDir, ".."), { recursive: true, force: true });
+    }
+  });
+
   test("dataFlowNotice distinguishes local and cloud endpoints", () => {
     const cloud = dataFlowNotice(defaultConfig()).join("\n");
     expect(cloud).toContain("opencode (cloud)");

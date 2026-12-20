@@ -1,7 +1,13 @@
 import { accessSync, constants, existsSync } from "node:fs";
 import { loadConfig, getPaths, Config, DivePaths } from "./config";
 import { runCommand, RunCommand } from "./exec";
-import { checkProvider, isLocalApiBaseUrl } from "./provider";
+import {
+  CredentialInspection,
+  PROVIDER_PRESETS,
+  checkProvider,
+  inspectProviderCredentials,
+  isLocalApiBaseUrl,
+} from "./provider";
 
 export interface DoctorCheck {
   name: string;
@@ -28,6 +34,50 @@ const defaultWhich = (cmd: string): string | null => {
   const path = result.stdout.toString().trim();
   return result.exitCode === 0 && path ? path : null;
 };
+
+function validEnvName(name: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
+}
+
+function exportEnvCommand(name: string): string {
+  return "read -rs " + name + " && export " + name;
+}
+
+/**
+ * Provider remediation: exact executable commands only (no prose or
+ * placeholders), tailored to the provider and whether credentials were found.
+ */
+async function providerRemediation(
+  config: Config,
+  env: NodeJS.ProcessEnv,
+  run: RunCommand,
+  ok: boolean,
+): Promise<string | undefined> {
+  if (ok) return undefined;
+  let inspection: CredentialInspection | null = null;
+  try {
+    inspection = await inspectProviderCredentials(config, { env, run });
+  } catch {
+    inspection = null;
+  }
+  const hasCredentials = inspection !== null && (inspection.token !== null || !inspection.required);
+  const commands: string[] = [];
+  if (!hasCredentials) {
+    const envName = config.apiKeyEnv;
+    if (config.provider === "opencode") {
+      commands.push("opencode auth login");
+    } else if (config.provider === "openai-compatible" || config.provider === "ollama") {
+      // Custom endpoint/key providers: never suggest keyring or OpenCode auth.
+      if (envName && validEnvName(envName)) commands.push(exportEnvCommand(envName));
+    } else if (PROVIDER_PRESETS[config.provider]?.keyring) {
+      commands.push("omarchy voice brain key " + config.provider);
+    } else if (envName && validEnvName(envName)) {
+      commands.push(exportEnvCommand(envName));
+    }
+  }
+  commands.push("omarchy-dive provider test");
+  return commands.join("; ");
+}
 
 export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
   const run = deps.run ?? runCommand;
@@ -85,7 +135,7 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
     omarchyOk,
     omarchyDetail,
     true,
-    "Install Omarchy 4.6+ (https://omarchy.org) or update: omarchy update; verify: omarchy version",
+    "omarchy update",
   );
 
   const shellPing = await run("omarchy-shell", ["shell", "ping"], { timeoutMs: 5000 });
@@ -112,6 +162,8 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
 
   const hexStatus = await run("hex", ["status", "--json"], { timeoutMs: 5000 });
   let hexOk = hexStatus.code === 0 && !hexStatus.timedOut;
+  let hexResponded = false;
+  let hexPermissionsReady = false;
   let hexDetail = hexOk
     ? "hex status ok"
     : "hex status failed (exit " + String(hexStatus.code ?? "?") + ": " + (hexStatus.stderr.trim() || hexStatus.error || "timeout") + ")";
@@ -123,7 +175,9 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
         permissions?: { ready?: boolean };
         model?: { name?: string };
       };
-      hexOk = parsed.permissions?.ready === true;
+      hexResponded = true;
+      hexPermissionsReady = parsed.permissions?.ready === true;
+      hexOk = hexPermissionsReady;
       hexDetail =
         "Hex " +
         (parsed.app_version ?? "?") +
@@ -141,18 +195,11 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
     hexOk,
     hexDetail,
     true,
-    "omarchy install dictation hex; grant microphone/accessibility permissions in Hex (hex onboarding); verify: hex status --json",
+    hexResponded && !hexPermissionsReady ? "hex onboarding; hex status --json" : "omarchy install dictation hex; hex status --json",
   );
 
   const providerResult = await checkProvider(config, { env, run, fetchImpl });
-  const providerFix = [
-    config.apiKeyEnv ? "export " + config.apiKeyEnv + "=..." : "",
-    config.provider !== "ollama" && config.provider !== "openai-compatible" ? "opencode auth login" : "",
-    "omarchy-dive provider use " + config.provider + " <model>",
-    "omarchy-dive provider test",
-  ]
-    .filter(Boolean)
-    .join("; ");
+  const providerFix = await providerRemediation(config, env, run, providerResult.ok);
   add("provider", providerResult.ok, providerResult.detail, true, providerFix);
 
   const local = isLocalApiBaseUrl(config.apiBaseUrl);
@@ -200,7 +247,7 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
       monDetail = "Could not parse hyprctl monitors JSON: " + (error instanceof Error ? error.message : String(error));
     }
   }
-  add("hyprland", monOk, monDetail, true, "Start Hyprland (or reload: hyprctl reload); verify: hyprctl monitors -j");
+  add("hyprland", monOk, monDetail, true, "hyprctl reload");
 
   const ydotool = which("ydotool");
   const uinputWritable = accessWritable("/dev/uinput");
@@ -211,7 +258,9 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
   if (!ydotool) ydoFixes.push("omarchy pkg add ydotool");
   if (!uinputWritable) {
     ydoFixes.push(
-      'sudo usermod -aG input "$USER" (log out/in afterwards); sudo udevadm control --reload-rules && sudo udevadm trigger /dev/uinput',
+      'sudo usermod -aG input "$USER"',
+      "sudo udevadm control --reload-rules",
+      "sudo udevadm trigger /dev/uinput",
     );
   }
   if (!ydoActive) ydoFixes.push("systemctl --user enable --now ydotool.service");
@@ -278,6 +327,16 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
     pluginDetail,
     true,
     "bash scripts/install.sh; omarchy plugin enable rh0kzy.dive; omarchy restart shell",
+  );
+
+  const daemonService = await run("systemctl", ["--user", "is-active", "omarchy-dive.service"], { timeoutMs: 5000 });
+  const serviceActive = daemonService.code === 0 && daemonService.stdout.trim() === "active";
+  add(
+    "service",
+    serviceActive,
+    "daemon service=" + (daemonService.stdout.trim() || "unknown"),
+    false,
+    "systemctl --user enable --now omarchy-dive.service",
   );
 
   add(
