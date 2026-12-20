@@ -102,6 +102,169 @@ describe("mcp-tools", () => {
     expect(seenOptions?.blockedApps).toContain("keepassxc");
   });
 
+  test("screenshot and actions follow the active window's monitor on multi-monitor layouts", async () => {
+    const monitors = [
+      { id: 0, name: "eDP-1", width: 1920, height: 1080, scale: 1.25, x: 0, y: 0, focused: true },
+      { id: 1, name: "HDMI-A-1", width: 2560, height: 1440, scale: 1, x: -2560, y: 0, focused: false },
+    ];
+    const active = { at: [-2400, 120], size: [900, 700], monitor: 1, class: "tk", initialClass: "tk", title: "Test" };
+    const run: RunCommand = async (cmd, args) => {
+      if (cmd === "hyprctl" && args[0] === "monitors") {
+        return { code: 0, stdout: JSON.stringify(monitors), stderr: "", timedOut: false };
+      }
+      if (cmd === "hyprctl" && args[0] === "activewindow") {
+        return { code: 0, stdout: JSON.stringify(active), stderr: "", timedOut: false };
+      }
+      return { code: 0, stdout: "", stderr: "", timedOut: false };
+    };
+    const session: McpToolSession = {};
+    let seenOptions: CaptureOptions | null = null;
+    const result = await callMcpTool(
+      "screenshot",
+      {},
+      deps({
+        run,
+        session,
+        capture: async (options) => {
+          seenOptions = options;
+          return {
+            dataUrl: "data:image/jpeg;base64,AAAA",
+            mime: "image/jpeg",
+            width: 2560,
+            height: 1440,
+            bytes: 3,
+            monitor: options.monitor!,
+          };
+        },
+      }),
+    );
+    expect(result.isError).toBeUndefined();
+    expect(seenOptions?.monitor?.name).toBe("HDMI-A-1");
+    expect(session.monitor?.name).toBe("HDMI-A-1");
+    expect(result.content[1]).toEqual({ type: "text", text: "Monitor HDMI-A-1 2560x1440 scale 1" });
+
+    const calls: unknown[][] = [];
+    const click = await callMcpTool("click", { x: 100, y: 100 }, deps({ run, session, actuator: fakeActuator(calls) }));
+    expect(click.isError).toBeUndefined();
+    expect(calls[0]).toEqual(["click", -2460, 100, "left"]);
+  });
+
+  test("same-session screenshots re-resolve the active window monitor and update the session", async () => {
+    const monitors = [
+      { id: 0, name: "eDP-1", width: 1920, height: 1080, scale: 1.25, x: 0, y: 0, focused: true },
+      { id: 1, name: "HDMI-A-1", width: 2560, height: 1440, scale: 1, x: -2560, y: 0, focused: false },
+    ];
+    const activeWindows = [
+      { at: [100, 100], size: [800, 600], monitor: 0, class: "tk", initialClass: "tk", title: "One" },
+      { at: [-2400, 120], size: [900, 700], monitor: 1, class: "tk", initialClass: "tk", title: "Two" },
+    ];
+    let activeMonitorId = 0;
+    const run: RunCommand = async (cmd, args) => {
+      if (cmd === "hyprctl" && args[0] === "monitors") {
+        return { code: 0, stdout: JSON.stringify(monitors), stderr: "", timedOut: false };
+      }
+      if (cmd === "hyprctl" && args[0] === "activewindow") {
+        return { code: 0, stdout: JSON.stringify(activeWindows[activeMonitorId]), stderr: "", timedOut: false };
+      }
+      return { code: 0, stdout: "", stderr: "", timedOut: false };
+    };
+    const session: McpToolSession = {};
+    const seenMonitors: string[] = [];
+    const capture = async (options: CaptureOptions): Promise<Screenshot> => {
+      const m = options.monitor!;
+      seenMonitors.push(m.name);
+      return { dataUrl: "data:image/jpeg;base64,AAAA", mime: "image/jpeg", width: m.width, height: m.height, bytes: 3, monitor: m };
+    };
+
+    const first = await callMcpTool("screenshot", {}, deps({ run, session, capture }));
+    expect(first.isError).toBeUndefined();
+    expect(seenMonitors).toEqual(["eDP-1"]);
+    expect(session.monitor?.name).toBe("eDP-1");
+
+    activeMonitorId = 1;
+    const second = await callMcpTool("screenshot", {}, deps({ run, session, capture }));
+    expect(second.isError).toBeUndefined();
+    expect(seenMonitors).toEqual(["eDP-1", "HDMI-A-1"]);
+    expect(session.monitor?.name).toBe("HDMI-A-1");
+    expect(session.screenshotWidth).toBe(2560);
+    expect(session.screenshotHeight).toBe(1440);
+    expect(second.content[1]).toEqual({ type: "text", text: "Monitor HDMI-A-1 2560x1440 scale 1" });
+
+    // Actions keep using the cached last-screenshot monitor even if the active window moves again.
+    activeMonitorId = 0;
+    const calls: unknown[][] = [];
+    const click = await callMcpTool("click", { x: 100, y: 100 }, deps({ run, session, actuator: fakeActuator(calls) }));
+    expect(click.isError).toBeUndefined();
+    expect(calls[0]).toEqual(["click", -2460, 100, "left"]);
+  });
+
+  test("window-mode screenshot stores the synthetic window monitor for later actions", async () => {
+    const monitors = [
+      { id: 0, name: "eDP-1", width: 1920, height: 1080, scale: 1.25, x: 0, y: 0, focused: true },
+      { id: 1, name: "HDMI-A-1", width: 2560, height: 1440, scale: 1, x: -2560, y: 0, focused: false },
+    ];
+    const run: RunCommand = async (cmd, args) => {
+      if (cmd === "hyprctl" && args[0] === "monitors") {
+        return { code: 0, stdout: JSON.stringify(monitors), stderr: "", timedOut: false };
+      }
+      if (cmd === "hyprctl" && args[0] === "activewindow") {
+        return {
+          code: 0,
+          stdout: JSON.stringify({ at: [-2300, 70], size: [1000, 700], monitor: 1, class: "tk", initialClass: "tk", title: "Test" }),
+          stderr: "",
+          timedOut: false,
+        };
+      }
+      return { code: 0, stdout: "", stderr: "", timedOut: false };
+    };
+    const cfg = defaultConfig();
+    cfg.capture.mode = "window";
+    const session: McpToolSession = {};
+    const synthetic: Monitor = { name: "window", width: 1000, height: 700, scale: 1, x: -2300, y: 70, focused: true };
+    const result = await callMcpTool(
+      "screenshot",
+      {},
+      deps({
+        run,
+        config: cfg,
+        session,
+        capture: async (options) => {
+          expect(options.monitor?.name).toBe("HDMI-A-1");
+          return { dataUrl: "data:image/jpeg;base64,AAAA", mime: "image/jpeg", width: 1000, height: 700, bytes: 3, monitor: synthetic };
+        },
+      }),
+    );
+    expect(result.isError).toBeUndefined();
+    expect(session.monitor).toEqual(synthetic);
+    const calls: unknown[][] = [];
+    await callMcpTool("click", { x: 500, y: 350 }, deps({ run, config: cfg, session, actuator: fakeActuator(calls) }));
+    expect(calls[0]).toEqual(["click", -1800, 420, "left"]);
+  });
+
+  test("pinned capture.monitor wins over the active window in MCP sessions", async () => {
+    const monitors = [
+      { id: 0, name: "eDP-1", width: 1920, height: 1080, scale: 1.25, x: 0, y: 0, focused: true },
+      { id: 1, name: "HDMI-A-1", width: 2560, height: 1440, scale: 1, x: -2560, y: 0, focused: false },
+    ];
+    const run: RunCommand = async (cmd, args) => {
+      if (cmd === "hyprctl" && args[0] === "monitors") {
+        return { code: 0, stdout: JSON.stringify(monitors), stderr: "", timedOut: false };
+      }
+      if (cmd === "hyprctl" && args[0] === "activewindow") {
+        return { code: 0, stdout: JSON.stringify({ at: [-2400, 120], size: [900, 700], monitor: 1 }), stderr: "", timedOut: false };
+      }
+      return { code: 0, stdout: "", stderr: "", timedOut: false };
+    };
+    const cfg = defaultConfig();
+    cfg.capture.monitor = "eDP-1";
+    const calls: unknown[][] = [];
+    const session: McpToolSession = {};
+    const result = await callMcpTool("move_mouse", { x: 960, y: 540 }, deps({ run, config: cfg, session, actuator: fakeActuator(calls) }));
+    expect(result.isError).toBeUndefined();
+    expect(session.monitor?.name).toBe("eDP-1");
+    expect(calls[0]).toEqual(["moveTo", 768, 432]);
+  });
+
   test("capture failure becomes an isError result, not a throw", async () => {
     const result = await callMcpTool("screenshot", {}, deps({ capture: async () => { throw new Error("grim screenshot failed"); } }));
     expect(result.isError).toBe(true);

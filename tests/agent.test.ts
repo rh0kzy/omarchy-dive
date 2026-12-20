@@ -90,6 +90,29 @@ describe("Agent", () => {
     expect(annotationSnapshots.length).toBe(0);
   });
 
+  test("reports each capture monitor through onCapture for initial and after-action captures", async () => {
+    const hdmi = { name: "HDMI-A-1", width: 2560, height: 1440, scale: 1, x: -2560, y: 0, focused: false };
+    const initial: Screenshot = { dataUrl: "data:image/jpeg;base64,ONE", mime: "image/jpeg", width: 1920, height: 1080, bytes: 10, monitor };
+    const after: Screenshot = { dataUrl: "data:image/jpeg;base64,TWO", mime: "image/jpeg", width: 2560, height: 1440, bytes: 10, monitor: hdmi };
+    const responses = [toolResult(call("click", { x: 10, y: 10 })), toolResult(call("finish", { message: "done" }, "c2"))];
+    const agent = new Agent({
+      config: { ...defaultConfig(), maxSteps: 4 },
+      token: "t",
+      actuator: { click: async () => {} } as unknown as Actuator,
+      capture: async () => initial,
+      captureAfterAction: async () => ({ screenshot: after, stillChanging: false }),
+      chat: (async () => responses.shift()!) as any,
+      sleep: async () => {},
+    });
+    const seen: string[] = [];
+    await agent.run("move", new AbortController().signal, {
+      onCapture: (screenshot) => {
+        seen.push(screenshot.monitor.name);
+      },
+    });
+    expect(seen).toEqual(["eDP-1", "HDMI-A-1"]);
+  });
+
   test("hits max steps and reports truthfully", async () => {
     let captures = 0;
     const fakeActuator = { click: async () => {} } as unknown as Actuator;

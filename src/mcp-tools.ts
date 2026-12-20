@@ -1,7 +1,7 @@
 import { Actuator } from "./actuator";
 import { Config } from "./config";
 import { RunCommand } from "./exec";
-import { CaptureOptions, Monitor, Screenshot, captureScreen, getMonitors, pickMonitor } from "./screen";
+import { CaptureOptions, Monitor, Screenshot, captureScreen, resolveCaptureMonitor } from "./screen";
 import { TOOL_SCHEMAS, ToolContext, executeToolCall } from "./tools";
 
 export type McpContent =
@@ -53,7 +53,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
 
 async function resolveMonitor(deps: McpToolDeps, session: McpToolSession): Promise<Monitor> {
   if (!session.monitor) {
-    session.monitor = pickMonitor(await getMonitors(deps.run), deps.config.capture.monitor);
+    session.monitor = await resolveCaptureMonitor(deps.config.capture, deps.run);
   }
   return session.monitor;
 }
@@ -62,7 +62,10 @@ export async function callMcpTool(name: string, args: Record<string, unknown>, d
   const session = deps.session ?? {};
   try {
     if (name === "screenshot") {
-      const monitor = await resolveMonitor(deps, session);
+      // Always resolve the current target so a task that moves to another
+      // monitor picks it up on the next screenshot; actions keep using the
+      // cached monitor from the last screenshot for coordinate consistency.
+      const monitor = await resolveCaptureMonitor(deps.config.capture, deps.run);
       const capture = deps.capture ?? captureScreen;
       const result = await capture({
         config: deps.config.capture,

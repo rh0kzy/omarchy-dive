@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Shapes
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
@@ -21,6 +22,49 @@ Item {
   readonly property int pillHeight: 38
   readonly property int contentHeight: 118
   readonly property int maxTextWidth: 620
+  // Prefer the monitor of the last capture (state.captureMonitor), so pinned
+  // capture.monitor and annotations stay aligned. Fall back to the active
+  // window's monitor, then the focused monitor.
+  function screenForMonitorName(name) {
+    if (!name) return null
+    var screens = Quickshell.screens || []
+    for (var i = 0; i < screens.length; i += 1) {
+      if (screens[i] && screens[i].name === name) return screens[i]
+    }
+    return null
+  }
+  readonly property var activeHudMonitor: {
+    var active = Hyprland.activeToplevel
+    if (active && active.monitor) return active.monitor
+    return Hyprland.focusedMonitor || null
+  }
+  readonly property var hudMonitor: {
+    var capture = root.captureMonitor
+    if (capture && capture.name && root.screenForMonitorName(capture.name)) return capture
+    return root.activeHudMonitor
+  }
+  readonly property var hudScreen: {
+    var capture = root.captureMonitor
+    if (capture && capture.name) {
+      var capturedScreen = root.screenForMonitorName(capture.name)
+      if (capturedScreen) return capturedScreen
+    }
+    var active = root.activeHudMonitor
+    if (active && active.name) {
+      var activeScreen = root.screenForMonitorName(active.name)
+      if (activeScreen) return activeScreen
+    }
+    var screens = Quickshell.screens || []
+    for (var j = 0; j < screens.length; j += 1) {
+      var candidate = screens[j]
+      if (candidate && candidate.name && candidate.name !== "FALLBACK" && candidate.width > 0 && candidate.height > 0) return candidate
+    }
+    return screens.length > 0 ? screens[0] : null
+  }
+  // Annotations are stored in Hyprland layout coordinates; shift them into the
+  // overlay surface's local logical coordinates on monitors away from 0,0.
+  readonly property real layoutOriginX: root.hudMonitor ? (Number(root.hudMonitor.x) || 0) : 0
+  readonly property real layoutOriginY: root.hudMonitor ? (Number(root.hudMonitor.y) || 0) : 0
   readonly property string markPath: "M84 54h96v12h-96zM84 66h120v12h-120zM84 78h36v12h-36zM180 78h36v12h-36zM84 90h36v12h-36zM180 90h36v12h-36zM84 102h36v12h-36zM180 102h36v12h-36zM84 114h36v12h-36zM180 114h36v12h-36zM84 126h36v12h-36zM180 126h36v12h-36zM84 138h36v12h-36zM180 138h36v12h-36zM84 150h36v12h-36zM180 150h36v12h-36zM84 162h36v12h-36zM180 162h36v12h-36zM84 174h36v12h-36zM180 174h36v12h-36zM84 186h36v12h-36zM180 186h36v12h-36zM84 198h36v12h-36zM180 198h36v12h-36zM84 210h36v12h-36zM180 210h36v12h-36zM84 222h120v12h-120zM84 234h96v12h-96z"
 
   property string phase: "idle"
@@ -32,6 +76,7 @@ Item {
   property string confirmationTitle: ""
   property string confirmationDetail: ""
   property var annotations: []
+  property var captureMonitor: null
   property bool hideHud: false
   property bool showIdleMessage: false
   property real orbScale: 1.0
@@ -132,6 +177,7 @@ Item {
     root.confirmationTitle = ""
     root.confirmationDetail = ""
     root.annotations = []
+    root.captureMonitor = null
     root.hideHud = false
     root.showIdleMessage = false
   }
@@ -169,6 +215,17 @@ Item {
       nextConfId = root.safeText(parsed.confirmation.id, 120)
       nextConfTitle = root.safeText(parsed.confirmation.title, 200)
       nextConfDetail = root.safeText(parsed.confirmation.detail, 8000)
+    }
+    var nextCaptureMonitor = null
+    if (parsed.captureMonitor && typeof parsed.captureMonitor === "object") {
+      var cm = parsed.captureMonitor
+      var cmName = root.safeText(cm.name, 120)
+      var cmX = Number(cm.x)
+      var cmY = Number(cm.y)
+      var cmScale = Number(cm.scale)
+      if (cmName !== "" && isFinite(cmX) && isFinite(cmY) && isFinite(cmScale) && cmScale > 0) {
+        nextCaptureMonitor = { name: cmName, x: cmX, y: cmY, scale: cmScale }
+      }
     }
 
     var clean = []
@@ -211,6 +268,7 @@ Item {
     root.confirmationDetail = nextConfDetail
     root.hideHud = nextHide
     root.annotations = clean
+    root.captureMonitor = nextCaptureMonitor
 
     if (nextPhase === "idle" && (nextMessage !== "" || nextTranscript !== "")) {
       if (previousPhase !== "idle" || previousMessage !== nextMessage) {
@@ -313,6 +371,7 @@ Item {
   OverlayWindow {
     id: hudWindow
     shown: root.hudVisible
+    screen: root.hudScreen
     shownKeyboardFocus: WlrKeyboardFocus.None
     WlrLayershell.namespace: "omarchy-dive-hud"
     mask: Region { item: pill }
@@ -548,6 +607,7 @@ Item {
   OverlayWindow {
     id: annotationWindow
     shown: root.annotationsVisible
+    screen: root.hudScreen
     shownKeyboardFocus: WlrKeyboardFocus.None
     WlrLayershell.namespace: "omarchy-dive-annotations"
     mask: Region {}
@@ -563,19 +623,27 @@ Item {
         function onAnnotationsChanged() {
           canvas.requestPaint()
         }
+        function onLayoutOriginXChanged() {
+          if (canvas.visible) canvas.requestPaint()
+        }
+        function onLayoutOriginYChanged() {
+          if (canvas.visible) canvas.requestPaint()
+        }
       }
 
-      function drawArrow(ctx, a, color) {
-        var endX = Number(a.x2 || a.x)
-        var endY = Number(a.y2 || a.y)
+      function drawArrow(ctx, a, color, offsetX, offsetY) {
+        var startX = Number(a.x) - offsetX
+        var startY = Number(a.y) - offsetY
+        var endX = Number(a.x2 !== undefined ? a.x2 : a.x) - offsetX
+        var endY = Number(a.y2 !== undefined ? a.y2 : a.y) - offsetY
         ctx.strokeStyle = color
         ctx.fillStyle = color
         ctx.lineWidth = 5
         ctx.beginPath()
-        ctx.moveTo(a.x, a.y)
+        ctx.moveTo(startX, startY)
         ctx.lineTo(endX, endY)
         ctx.stroke()
-        var angle = Math.atan2(endY - a.y, endX - a.x)
+        var angle = Math.atan2(endY - startY, endX - startX)
         var head = 18
         ctx.beginPath()
         ctx.moveTo(endX, endY)
@@ -589,9 +657,13 @@ Item {
         var ctx = getContext("2d")
         ctx.clearRect(0, 0, width, height)
         var defaultColor = String(Commons.Color.accent)
+        var offsetX = root.layoutOriginX
+        var offsetY = root.layoutOriginY
         for (var i = 0; i < root.annotations.length; i++) {
           var a = root.annotations[i]
           var color = a.color || defaultColor
+          var ax = Number(a.x) - offsetX
+          var ay = Number(a.y) - offsetY
           ctx.save()
           ctx.shadowColor = String(Commons.Color.background)
           ctx.shadowBlur = 10
@@ -601,18 +673,18 @@ Item {
             ctx.strokeStyle = color
             ctx.lineWidth = 5
             ctx.beginPath()
-            ctx.arc(a.x, a.y, radius, 0, Math.PI * 2)
+            ctx.arc(ax, ay, radius, 0, Math.PI * 2)
             ctx.stroke()
             ctx.fillStyle = color
             ctx.globalAlpha = 0.14
             ctx.fill()
             ctx.globalAlpha = 1.0
           } else if (a.type === "arrow") {
-            drawArrow(ctx, a, color)
+            drawArrow(ctx, a, color, offsetX, offsetY)
           } else if (a.type === "text") {
             ctx.fillStyle = color
             ctx.font = "600 " + Style.font.heading + "px " + Style.font.family
-            ctx.fillText(String(a.text || ""), a.x, a.y - 8)
+            ctx.fillText(String(a.text || ""), ax, ay - 8)
           }
           ctx.restore()
         }

@@ -149,24 +149,41 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
   if (monOk) {
     try {
       const parsed = JSON.parse(monitors.stdout) as Array<{
-        name?: string;
-        width?: number;
-        height?: number;
-        scale?: number;
+        name?: unknown;
+        width?: unknown;
+        height?: unknown;
+        scale?: unknown;
+        x?: unknown;
+        y?: unknown;
+        focused?: unknown;
       }>;
       monOk = Array.isArray(parsed) && parsed.length > 0;
-      const m = parsed[0];
-      monDetail = monOk
-        ? String(parsed.length) +
-          " monitor(s); primary " +
-          String(m?.name) +
-          " " +
-          String(m?.width) +
-          "x" +
-          String(m?.height) +
-          " scale " +
-          String(m?.scale)
-        : "no monitors reported";
+      if (monOk) {
+        const layout = parsed.map((m) => {
+          const width = Number(m?.width);
+          const height = Number(m?.height);
+          const scale = Number(m?.scale);
+          const x = Number(m?.x);
+          const y = Number(m?.y);
+          return (
+            (typeof m?.name === "string" && m.name ? m.name : "?") +
+            " " +
+            (Number.isFinite(width) ? String(width) : "?") +
+            "x" +
+            (Number.isFinite(height) ? String(height) : "?") +
+            " scale " +
+            (Number.isFinite(scale) ? String(scale) : "?") +
+            " at " +
+            (Number.isFinite(x) ? String(x) : "0") +
+            "," +
+            (Number.isFinite(y) ? String(y) : "0") +
+            (m?.focused === true ? " (focused)" : "")
+          );
+        });
+        monDetail = String(parsed.length) + " monitor(s): " + layout.join("; ");
+      } else {
+        monDetail = "no monitors reported";
+      }
     } catch (error) {
       monOk = false;
       monDetail = "Could not parse hyprctl monitors JSON: " + (error instanceof Error ? error.message : String(error));

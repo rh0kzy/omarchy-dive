@@ -6,6 +6,7 @@ import { RunBinaryCommand, RunCommand, runBinaryCommand, runCommand } from "./ex
 import { frameDiffRatio, parsePpm, PpmFrame, SCREEN_CHANGED_RATIO } from "./motion";
 
 export interface Monitor {
+  id?: number;
   name: string;
   width: number;
   height: number;
@@ -35,6 +36,12 @@ export interface ActiveWindowInfo {
   title: string;
 }
 
+export interface ActiveWindowPlacement {
+  geometry?: ActiveWindowGeometry;
+  monitorId?: number;
+  monitorName?: string;
+}
+
 export interface CaptureOptions {
   config: CaptureConfig;
   maxBytes: number;
@@ -44,6 +51,7 @@ export interface CaptureOptions {
   unlink?: (path: string) => void;
   tmpDir?: string;
   monitor?: Monitor;
+  target?: CaptureTarget;
   timeoutMs?: number;
   filePrefix?: string;
   blockedApps?: string[];
@@ -60,6 +68,7 @@ export interface ScreenProbeOptions {
   run?: RunCommand;
   runBinary?: RunBinaryCommand;
   monitor?: Monitor;
+  target?: CaptureTarget;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -101,7 +110,7 @@ export async function getMonitors(run: RunCommand = runCommand): Promise<Monitor
     const height = Number(m.height);
     const scale = Number(m.scale);
     if (typeof m.name !== "string" || !Number.isFinite(width) || !Number.isFinite(height) || !Number.isFinite(scale) || scale <= 0) continue;
-    monitors.push({
+    const monitor: Monitor = {
       name: m.name,
       width,
       height,
@@ -109,69 +118,70 @@ export async function getMonitors(run: RunCommand = runCommand): Promise<Monitor
       x: Number(m.x) || 0,
       y: Number(m.y) || 0,
       focused: m.focused === true,
-    });
+    };
+    if (typeof m.id === "number" && Number.isFinite(m.id)) monitor.id = m.id;
+    monitors.push(monitor);
   }
   if (monitors.length === 0) throw new Error("No monitors reported by Hyprland");
   return monitors;
 }
 
-export function pickMonitor(monitors: Monitor[], preferredName?: string): Monitor {
+function logicalMonitorSize(monitor: Monitor): { width: number; height: number } {
+  return {
+    width: Math.max(1, Math.round(monitor.width / monitor.scale)),
+    height: Math.max(1, Math.round(monitor.height / monitor.scale)),
+  };
+}
+
+export function pickMonitorForActiveWindow(monitors: Monitor[], activeWindow?: ActiveWindowPlacement | null): Monitor | null {
+  if (!activeWindow) return null;
+  if (activeWindow.monitorId !== undefined) {
+    const byId = monitors.find((m) => m.id === activeWindow.monitorId);
+    if (byId) return byId;
+  }
+  if (activeWindow.monitorName) {
+    const byName = monitors.find((m) => m.name === activeWindow.monitorName);
+    if (byName) return byName;
+  }
+  const geometry = activeWindow.geometry;
+  if (!geometry) return null;
+  let best: Monitor | null = null;
+  let bestArea = 0;
+  for (const monitor of monitors) {
+    const size = logicalMonitorSize(monitor);
+    const left = Math.max(monitor.x, geometry.at[0]);
+    const top = Math.max(monitor.y, geometry.at[1]);
+    const right = Math.min(monitor.x + size.width, geometry.at[0] + geometry.size[0]);
+    const bottom = Math.min(monitor.y + size.height, geometry.at[1] + geometry.size[1]);
+    const area = Math.max(0, right - left) * Math.max(0, bottom - top);
+    if (area > bestArea) {
+      bestArea = area;
+      best = monitor;
+    }
+  }
+  return best;
+}
+
+export function pickMonitor(monitors: Monitor[], preferredName?: string, activeWindow?: ActiveWindowPlacement | null): Monitor {
   if (preferredName) {
     const named = monitors.find((m) => m.name === preferredName);
     if (named) return named;
   }
+  const active = pickMonitorForActiveWindow(monitors, activeWindow);
+  if (active) return active;
   return monitors.find((m) => m.focused) ?? monitors[0];
 }
 
 export async function getActiveWindow(run: RunCommand = runCommand): Promise<ActiveWindowGeometry> {
-  const result = await run("hyprctl", ["activewindow", "-j"], { timeoutMs: 5000 });
-  if (result.timedOut) throw new Error("hyprctl activewindow timed out");
-  if (result.code !== 0) throw new Error("hyprctl activewindow failed: " + (result.stderr.trim() || result.error || String(result.code)));
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(result.stdout);
-  } catch {
-    throw new Error("Could not parse hyprctl activewindow JSON");
-  }
-  if (!parsed || typeof parsed !== "object") throw new Error("No focused window for private capture");
-  const raw = parsed as { at?: unknown; size?: unknown };
-  if (
-    !Array.isArray(raw.at) ||
-    !Array.isArray(raw.size) ||
-    raw.at.length < 2 ||
-    raw.size.length < 2 ||
-    !Number.isFinite(Number(raw.at[0])) ||
-    !Number.isFinite(Number(raw.at[1])) ||
-    !Number.isFinite(Number(raw.size[0])) ||
-    !Number.isFinite(Number(raw.size[1])) ||
-    Number(raw.size[0]) <= 0 ||
-    Number(raw.size[1]) <= 0
-  ) {
-    throw new Error("No focused window for private capture");
-  }
-  return {
-    at: [Math.round(Number(raw.at[0])), Math.round(Number(raw.at[1]))],
-    size: [Math.round(Number(raw.size[0])), Math.round(Number(raw.size[1]))],
-  };
+  const snapshot = await fetchActiveWindow(run);
+  if (!snapshot || !snapshot.geometry) throw new Error("No focused window for private capture");
+  return snapshot.geometry;
 }
 
 export async function getActiveWindowInfo(run: RunCommand = runCommand): Promise<ActiveWindowInfo> {
-  const result = await run("hyprctl", ["activewindow", "-j"], { timeoutMs: 5000 });
-  if (result.timedOut) throw new Error("hyprctl activewindow timed out");
-  if (result.code !== 0) throw new Error("hyprctl activewindow failed: " + (result.stderr.trim() || result.error || String(result.code)));
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(result.stdout);
-  } catch {
-    throw new Error("Could not parse hyprctl activewindow JSON");
-  }
-  if (!parsed || typeof parsed !== "object") throw new Error("No active window");
-  const raw = parsed as { class?: unknown; initialClass?: unknown; title?: unknown };
-  return {
-    class: typeof raw.class === "string" ? raw.class : "",
-    initialClass: typeof raw.initialClass === "string" ? raw.initialClass : "",
-    title: typeof raw.title === "string" ? raw.title : "",
-  };
+  const snapshot = await fetchActiveWindow(run);
+  if (!snapshot) throw new Error("No active window");
+  return snapshot.info;
 }
 
 export function findBlockedApp(info: ActiveWindowInfo, blockedApps: string[]): string | null {
@@ -218,38 +228,180 @@ export function jpegDimensions(bytes: Buffer): { width: number; height: number }
 
 export function pixelToLayout(monitor: Monitor, pixelX: number, pixelY: number): { x: number; y: number } {
   if (!Number.isFinite(pixelX) || !Number.isFinite(pixelY)) throw new Error("Coordinates must be finite numbers");
-  const logicalWidth = Math.max(1, Math.round(monitor.width / monitor.scale));
-  const logicalHeight = Math.max(1, Math.round(monitor.height / monitor.scale));
+  const { width: logicalWidth, height: logicalHeight } = logicalMonitorSize(monitor);
   const localX = Math.max(0, Math.min(logicalWidth - 1, Math.round(pixelX / monitor.scale)));
   const localY = Math.max(0, Math.min(logicalHeight - 1, Math.round(pixelY / monitor.scale)));
   return { x: monitor.x + localX, y: monitor.y + localY };
 }
 
-async function assertNotBlocked(run: RunCommand, blockedApps?: string[]): Promise<void> {
+interface ActiveWindowSnapshot {
+  geometry: ActiveWindowGeometry | null;
+  info: ActiveWindowInfo;
+  monitorId?: number;
+  monitorName?: string;
+}
+
+interface ActiveWindowLoader {
+  strict(): Promise<ActiveWindowSnapshot | null>;
+  bestEffort(): Promise<ActiveWindowSnapshot | null>;
+}
+
+function parseActiveWindowSnapshot(parsed: unknown): ActiveWindowSnapshot | null {
+  if (!parsed || typeof parsed !== "object") return null;
+  const raw = parsed as {
+    at?: unknown;
+    size?: unknown;
+    class?: unknown;
+    initialClass?: unknown;
+    title?: unknown;
+    monitor?: unknown;
+  };
+  let geometry: ActiveWindowGeometry | null = null;
+  if (
+    Array.isArray(raw.at) &&
+    Array.isArray(raw.size) &&
+    raw.at.length >= 2 &&
+    raw.size.length >= 2 &&
+    Number.isFinite(Number(raw.at[0])) &&
+    Number.isFinite(Number(raw.at[1])) &&
+    Number.isFinite(Number(raw.size[0])) &&
+    Number.isFinite(Number(raw.size[1])) &&
+    Number(raw.size[0]) > 0 &&
+    Number(raw.size[1]) > 0
+  ) {
+    geometry = {
+      at: [Math.round(Number(raw.at[0])), Math.round(Number(raw.at[1]))],
+      size: [Math.round(Number(raw.size[0])), Math.round(Number(raw.size[1]))],
+    };
+  }
+  const snapshot: ActiveWindowSnapshot = {
+    geometry,
+    info: {
+      class: typeof raw.class === "string" ? raw.class : "",
+      initialClass: typeof raw.initialClass === "string" ? raw.initialClass : "",
+      title: typeof raw.title === "string" ? raw.title : "",
+    },
+  };
+  if (typeof raw.monitor === "number" && Number.isFinite(raw.monitor)) {
+    snapshot.monitorId = raw.monitor;
+  } else if (typeof raw.monitor === "string" && raw.monitor.trim()) {
+    const numeric = Number(raw.monitor);
+    if (Number.isFinite(numeric)) snapshot.monitorId = numeric;
+    else snapshot.monitorName = raw.monitor;
+  }
+  return snapshot;
+}
+
+async function fetchActiveWindow(run: RunCommand): Promise<ActiveWindowSnapshot | null> {
+  const result = await run("hyprctl", ["activewindow", "-j"], { timeoutMs: 5000 });
+  if (result.timedOut) throw new Error("hyprctl activewindow timed out");
+  if (result.code !== 0) throw new Error("hyprctl activewindow failed: " + (result.stderr.trim() || result.error || String(result.code)));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    throw new Error("Could not parse hyprctl activewindow JSON");
+  }
+  return parseActiveWindowSnapshot(parsed);
+}
+
+function createActiveWindowLoader(run: RunCommand): ActiveWindowLoader {
+  let loaded = false;
+  let value: ActiveWindowSnapshot | null = null;
+  let pending: Promise<ActiveWindowSnapshot | null> | null = null;
+  const load = (): Promise<ActiveWindowSnapshot | null> => {
+    if (loaded) return Promise.resolve(value);
+    if (!pending) {
+      pending = fetchActiveWindow(run).then(
+        (snapshot) => {
+          loaded = true;
+          value = snapshot;
+          return snapshot;
+        },
+        (error) => {
+          pending = null;
+          throw error;
+        },
+      );
+    }
+    return pending;
+  };
+  return {
+    strict: load,
+    async bestEffort() {
+      try {
+        return await load();
+      } catch {
+        loaded = true;
+        value = null;
+        return null;
+      }
+    },
+  };
+}
+
+function placementFromSnapshot(snapshot: ActiveWindowSnapshot | null): ActiveWindowPlacement | null {
+  if (!snapshot) return null;
+  const placement: ActiveWindowPlacement = {};
+  if (snapshot.geometry) placement.geometry = snapshot.geometry;
+  if (snapshot.monitorId !== undefined) placement.monitorId = snapshot.monitorId;
+  if (snapshot.monitorName) placement.monitorName = snapshot.monitorName;
+  return placement;
+}
+
+async function assertNotBlocked(activeWindows: ActiveWindowLoader, blockedApps?: string[]): Promise<void> {
   if (!blockedApps || blockedApps.length === 0) return;
-  const info = await getActiveWindowInfo(run);
-  const hit = findBlockedApp(info, blockedApps);
+  const snapshot = await activeWindows.strict();
+  if (!snapshot) throw new Error("No active window");
+  const hit = findBlockedApp(snapshot.info, blockedApps);
   if (hit) throw new Error("Capture blocked: active app is a blocked app (" + hit + ")");
 }
 
-interface CaptureTarget {
+export interface CaptureTarget {
   baseMonitor: Monitor;
   targetMonitor: Monitor;
   privateWindow: boolean;
   targetArgs: string[];
 }
 
+export async function resolveCaptureMonitor(
+  config: CaptureConfig,
+  run: RunCommand = runCommand,
+  monitorOverride?: Monitor,
+): Promise<Monitor> {
+  return resolveBaseMonitor(config, run, monitorOverride, createActiveWindowLoader(run));
+}
+
+async function resolveBaseMonitor(
+  config: CaptureConfig,
+  run: RunCommand,
+  monitorOverride: Monitor | undefined,
+  activeWindows: ActiveWindowLoader,
+): Promise<Monitor> {
+  if (monitorOverride) return monitorOverride;
+  const monitors = await getMonitors(run);
+  if (config.monitor && monitors.some((m) => m.name === config.monitor)) {
+    return pickMonitor(monitors, config.monitor);
+  }
+  // No pin or unknown pin name: follow the active window, then focused, then first.
+  const snapshot = config.mode === "window" ? await activeWindows.strict() : await activeWindows.bestEffort();
+  return pickMonitor(monitors, config.monitor, placementFromSnapshot(snapshot));
+}
+
 async function resolveCaptureTarget(
   config: CaptureConfig,
   run: RunCommand,
-  monitorOverride?: Monitor,
+  monitorOverride: Monitor | undefined,
+  activeWindows: ActiveWindowLoader,
 ): Promise<CaptureTarget> {
-  const baseMonitor = monitorOverride ?? pickMonitor(await getMonitors(run), config.monitor);
+  const baseMonitor = await resolveBaseMonitor(config, run, monitorOverride, activeWindows);
   const privateWindow = config.mode === "window";
   let targetMonitor: Monitor = baseMonitor;
   const targetArgs: string[] = [];
   if (privateWindow) {
-    const geometry = await getActiveWindow(run);
+    const snapshot = await activeWindows.strict();
+    if (!snapshot || !snapshot.geometry) throw new Error("No focused window for private capture");
+    const geometry = snapshot.geometry;
     targetArgs.push(
       "-g",
       String(geometry.at[0]) + "," + String(geometry.at[1]) + " " + String(geometry.size[0]) + "x" + String(geometry.size[1]),
@@ -298,10 +450,11 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 export async function probeScreen(options: ScreenProbeOptions): Promise<Buffer> {
   const run = options.run ?? runCommand;
   const runBinary = options.runBinary ?? runBinaryCommand;
+  const activeWindows = createActiveWindowLoader(run);
   throwIfAborted(options.signal);
-  await assertNotBlocked(run, options.blockedApps);
+  await assertNotBlocked(activeWindows, options.blockedApps);
   throwIfAborted(options.signal);
-  const target = await resolveCaptureTarget(options.config, run, options.monitor);
+  const target = options.target ?? (await resolveCaptureTarget(options.config, run, options.monitor, activeWindows));
   throwIfAborted(options.signal);
   const args = ["-t", "ppm", ...target.targetArgs, "-"];
   const result = await runBinary("grim", args, { timeoutMs: options.timeoutMs ?? 5000, signal: options.signal });
@@ -328,6 +481,14 @@ export async function captureSettledScreen(options: SettleOptions): Promise<Sett
   let quiet = false;
 
   throwIfAborted(options.signal);
+  const run = options.run ?? runCommand;
+  const activeWindows = createActiveWindowLoader(run);
+  await assertNotBlocked(activeWindows, options.blockedApps);
+  throwIfAborted(options.signal);
+  const target = options.target ?? (await resolveCaptureTarget(options.config, run, options.monitor, activeWindows));
+  throwIfAborted(options.signal);
+  const resolvedMonitor = target.baseMonitor;
+  const captureOptions: CaptureOptions = { ...options, monitor: resolvedMonitor, target };
   for (;;) {
     throwIfAborted(options.signal);
     const elapsed = Math.max(0, now() - started);
@@ -341,7 +502,8 @@ export async function captureSettledScreen(options: SettleOptions): Promise<Sett
         blockedApps: options.blockedApps,
         run: options.run,
         runBinary: options.runBinary,
-        monitor: options.monitor,
+        monitor: resolvedMonitor,
+        target,
         timeoutMs: probeTimeoutMs,
         signal: options.signal,
       });
@@ -377,19 +539,20 @@ export async function captureSettledScreen(options: SettleOptions): Promise<Sett
 
   const settleMs = Math.max(0, now() - started);
   throwIfAborted(options.signal);
-  const screenshot = await captureFn(options);
+  const screenshot = await captureFn(captureOptions);
   throwIfAborted(options.signal);
   return { screenshot, stillChanging: !quiet, settleMs };
 }
 
 export async function captureScreen(options: CaptureOptions): Promise<Screenshot> {
   const run = options.run ?? runCommand;
+  const activeWindows = createActiveWindowLoader(run);
   throwIfAborted(options.signal);
-  await assertNotBlocked(run, options.blockedApps);
+  await assertNotBlocked(activeWindows, options.blockedApps);
   throwIfAborted(options.signal);
   const readFile = options.readFile ?? ((path: string) => readFileSync(path));
   const unlink = options.unlink ?? ((path: string) => unlinkSync(path));
-  const target = await resolveCaptureTarget(options.config, run, options.monitor);
+  const target = options.target ?? (await resolveCaptureTarget(options.config, run, options.monitor, activeWindows));
   throwIfAborted(options.signal);
   const baseMonitor = target.baseMonitor;
   const privateWindow = target.privateWindow;
