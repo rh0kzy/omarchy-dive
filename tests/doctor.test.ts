@@ -120,6 +120,32 @@ describe("doctor Omarchy checks", () => {
   });
 });
 
+test("reports the full Hyprland monitor layout", async () => {
+  const checks = await runDoctor(
+    doctorEnv({
+      "hyprctl monitors -j": {
+        stdout: JSON.stringify([
+          { name: "HDMI-A-1", width: 2560, height: 1440, scale: 1, x: -2560, y: 0, focused: false },
+          { name: "eDP-1", width: 1920, height: 1080, scale: 1.25, x: 0, y: 0, focused: true },
+        ]),
+      },
+    }),
+  );
+  const hyprland = checks.find((c) => c.name === "hyprland");
+  expect(hyprland).toBeDefined();
+  expect(hyprland?.ok).toBe(true);
+  expect(hyprland?.detail).toContain("2 monitor(s)");
+  expect(hyprland?.detail).toContain("HDMI-A-1 2560x1440 scale 1 at -2560,0");
+  expect(hyprland?.detail).toContain("eDP-1 1920x1080 scale 1.25 at 0,0 (focused)");
+});
+
+test("fails the hyprland check when hyprland reports no monitors", async () => {
+  const checks = await runDoctor(doctorEnv({ "hyprctl monitors -j": { stdout: "[]" } }));
+  const hyprland = checks.find((c) => c.name === "hyprland");
+  expect(hyprland?.ok).toBe(false);
+  expect(hyprland?.detail).toBe("no monitors reported");
+});
+
 test("reports local vs cloud data flow", async () => {
   const cloud = await runDoctor(doctorEnv());
   const cloudCheck = cloud.find((c) => c.name === "data-flow");
