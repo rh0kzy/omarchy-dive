@@ -465,15 +465,17 @@ async function runProviderBenchmark(options: BenchOptions, baseConfig: Config): 
 
   const userText = "Reply with the single word: ok";
   const imagePart = { type: "image_url" as const, image_url: { url: imageUrl } };
-  const scenarios: Array<{ name: string; messages: ChatMessage[]; maxTokens: number }> = [
+  const scenarios: Array<{ name: string; messages: ChatMessage[]; tools: typeof TOOL_SCHEMAS; maxTokens: number }> = [
     {
       name: "text-only",
       messages: [{ role: "user", content: userText }],
+      tools: [],
       maxTokens: 32,
     },
     {
       name: "image-tools",
       messages: [{ role: "user", content: [{ type: "text", text: userText }, imagePart] }],
+      tools: TOOL_SCHEMAS,
       maxTokens: 64,
     },
     {
@@ -484,6 +486,7 @@ async function runProviderBenchmark(options: BenchOptions, baseConfig: Config): 
           content: [{ type: "text", text: "Call the finish tool with the message exactly: ok" }, imagePart],
         },
       ],
+      tools: TOOL_SCHEMAS,
       maxTokens: 256,
     },
   ];
@@ -501,7 +504,7 @@ async function runProviderBenchmark(options: BenchOptions, baseConfig: Config): 
           config,
           token,
           messages: scenario.messages,
-          tools: TOOL_SCHEMAS,
+          tools: scenario.tools,
           sessionId,
           maxTokens: scenario.maxTokens,
         });
@@ -549,6 +552,7 @@ async function runProviderBenchmark(options: BenchOptions, baseConfig: Config): 
     notes: [
       "Provider mode is opt-in; it makes real API calls using the configured provider and credentials.",
       "Image requests use a generated synthetic 1920x1080 PNG; no real screenshot is read or sent.",
+      "Text-only requests include no image and no tools (tools: []).",
       "Requests are non-streaming with reasoning_effort from config; latency varies with network and provider load.",
     ],
   };

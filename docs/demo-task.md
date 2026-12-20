@@ -59,7 +59,7 @@ The `ask` command returns quickly with `Thinking...`; the daemon runs the task a
    omarchy-dive timings: steps=2 total=4210ms model=3110ms capture=240ms settle=310ms tools=550ms
    ```
 
-   Numbers and `steps` vary by provider latency, desktop state, and whether the screen was still settling. A `steps=0` line can appear for a task that finished at the initial screen without a tool call; a successful demo should have at least one tool step (`open_app`).
+   Numbers and `steps` vary by provider latency, desktop state, and whether the screen was still settling. `steps` counts completed model responses: a `steps=0` line appears only when a task was cancelled or failed before the first model response completed (for example during initial capture). A successful demo has at least one model step and at least one tool step (`open_app`, then `finish`).
 
 5. Check the final state and audit trail:
 

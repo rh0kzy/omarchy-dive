@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 
 const KIND_ENTRY_POINTS: Array<[string, string]> = [
@@ -22,21 +22,46 @@ function addError(message: string): void {
   errors.push(message);
 }
 
-function checkSymlink(path: string, label: string): void {
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function inspectDirectory(path: string, label: string): boolean {
+  let stat: ReturnType<typeof lstatSync>;
   try {
-    if (lstatSync(path).isSymbolicLink()) addError("symlinks are not allowed inside plugin files: " + label);
-  } catch {
-    // Missing files are reported by their owning check.
+    stat = lstatSync(path);
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "ENOENT") addError(label + " directory not found: " + path);
+    else addError("could not inspect " + label + " (" + path + "): " + errorMessage(error));
+    return false;
   }
+  if (stat.isSymbolicLink()) {
+    addError("symlinks are not allowed inside plugin files: " + label);
+    return false;
+  }
+  if (!stat.isDirectory()) {
+    addError(label + " is not a directory: " + path);
+    return false;
+  }
+  return true;
 }
 
 function checkFile(path: string, label: string): boolean {
-  if (!existsSync(path)) {
-    addError(label + " not found: " + path);
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(path);
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "ENOENT") addError(label + " not found: " + path);
+    else addError("could not inspect " + label + " (" + path + "): " + errorMessage(error));
     return false;
   }
-  checkSymlink(path, label);
-  if (!lstatSync(path).isFile()) {
+  if (stat.isSymbolicLink()) {
+    addError("symlinks are not allowed inside plugin files: " + label);
+    return false;
+  }
+  if (!stat.isFile()) {
     addError(label + " is not a file: " + path);
     return false;
   }
@@ -76,11 +101,7 @@ function validateEntryPoint(root: string, key: string, value: unknown): string |
 
 function validatePluginFiles(root: string, entryPoint: string, seen: Set<string>): void {
   const pluginDir = join(root, "plugin");
-  if (!existsSync(pluginDir)) {
-    addError("plugin/ directory not found");
-    return;
-  }
-  checkSymlink(pluginDir, "plugin/");
+  if (!inspectDirectory(pluginDir, "plugin/")) return;
   const stack = [pluginDir];
   while (stack.length > 0) {
     const dir = stack.pop() as string;
@@ -88,13 +109,19 @@ function validatePluginFiles(root: string, entryPoint: string, seen: Set<string>
     try {
       entries = readdirSync(dir);
     } catch (error) {
-      addError("could not read " + dir + ": " + (error instanceof Error ? error.message : String(error)));
+      addError("could not read " + dir.slice(root.length + 1) + ": " + errorMessage(error));
       continue;
     }
     for (const entry of entries) {
       if (entry === ".git" || entry === "node_modules") continue;
       const fullPath = join(dir, entry);
-      const stat = lstatSync(fullPath);
+      let stat: ReturnType<typeof lstatSync>;
+      try {
+        stat = lstatSync(fullPath);
+      } catch (error) {
+        addError("could not inspect " + fullPath.slice(root.length + 1) + ": " + errorMessage(error));
+        continue;
+      }
       if (stat.isSymbolicLink()) {
         addError("symlinks are not allowed inside plugin files: " + fullPath.slice(root.length + 1));
         continue;
@@ -111,14 +138,15 @@ function validatePluginFiles(root: string, entryPoint: string, seen: Set<string>
 
 function validateI18n(root: string): number {
   const i18nDir = join(root, "plugin", "i18n");
-  if (!existsSync(i18nDir)) {
-    addError("plugin/i18n directory not found");
+  if (!inspectDirectory(i18nDir, "plugin/i18n")) return 0;
+  let entries: string[];
+  try {
+    entries = readdirSync(i18nDir);
+  } catch (error) {
+    addError("could not read plugin/i18n: " + errorMessage(error));
     return 0;
   }
-  checkSymlink(i18nDir, "plugin/i18n");
-  const files = readdirSync(i18nDir)
-    .filter((name) => name.endsWith(".json"))
-    .sort();
+  const files = entries.filter((name) => name.endsWith(".json")).sort();
   if (!files.includes("en.json")) addError("plugin/i18n/en.json is missing");
   if (files.length === 0) {
     addError("plugin/i18n contains no JSON locale files");
@@ -127,11 +155,18 @@ function validateI18n(root: string): number {
   for (const name of files) {
     const path = join(i18nDir, name);
     if (!checkFile(path, "i18n file '" + name + "'")) continue;
+    let text: string;
+    try {
+      text = readFileSync(path, "utf8");
+    } catch (error) {
+      addError("could not read plugin/i18n/" + name + ": " + errorMessage(error));
+      continue;
+    }
     let parsed: unknown;
     try {
-      parsed = JSON.parse(readFileSync(path, "utf8"));
+      parsed = JSON.parse(text);
     } catch (error) {
-      addError("plugin/i18n/" + name + " is not valid JSON: " + (error instanceof Error ? error.message : String(error)));
+      addError("plugin/i18n/" + name + " is not valid JSON: " + errorMessage(error));
       continue;
     }
     if (!isRecord(parsed)) {
@@ -149,12 +184,14 @@ function validateI18n(root: string): number {
 
 function validateAssets(root: string): number {
   const assetsDir = join(root, "plugin", "assets");
-  if (!existsSync(assetsDir)) {
-    addError("plugin/assets directory not found");
+  if (!inspectDirectory(assetsDir, "plugin/assets")) return 0;
+  let entries: string[];
+  try {
+    entries = readdirSync(assetsDir).sort();
+  } catch (error) {
+    addError("could not read plugin/assets: " + errorMessage(error));
     return 0;
   }
-  checkSymlink(assetsDir, "plugin/assets");
-  const entries = readdirSync(assetsDir).sort();
   if (entries.length === 0) {
     addError("plugin/assets is empty");
     return 0;
@@ -162,7 +199,13 @@ function validateAssets(root: string): number {
   for (const name of entries) {
     const path = join(assetsDir, name);
     if (!checkFile(path, "asset '" + name + "'")) continue;
-    const content = readFileSync(path);
+    let content: Buffer;
+    try {
+      content = readFileSync(path);
+    } catch (error) {
+      addError("could not read asset '" + name + "': " + errorMessage(error));
+      continue;
+    }
     if (content.length === 0) {
       addError("asset '" + name + "' is empty");
       continue;
@@ -182,8 +225,10 @@ function validatePlugin(folder: string): void {
   let rootStat: ReturnType<typeof lstatSync>;
   try {
     rootStat = lstatSync(root);
-  } catch {
-    addError("plugin folder not found: " + folder);
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "ENOENT") addError("plugin folder not found: " + folder);
+    else addError("could not inspect plugin folder (" + folder + "): " + errorMessage(error));
     return;
   }
   if (!rootStat.isDirectory()) {
@@ -194,11 +239,18 @@ function validatePlugin(folder: string): void {
   const manifestPath = join(root, "manifest.json");
   if (!checkFile(manifestPath, "manifest.json")) return;
 
+  let manifestText: string;
+  try {
+    manifestText = readFileSync(manifestPath, "utf8");
+  } catch (error) {
+    addError("could not read manifest.json: " + errorMessage(error));
+    return;
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
+    parsed = JSON.parse(manifestText);
   } catch (error) {
-    addError("manifest.json is not valid JSON: " + (error instanceof Error ? error.message : String(error)));
+    addError("manifest.json is not valid JSON: " + errorMessage(error));
     return;
   }
   if (!isRecord(parsed)) {
@@ -269,8 +321,12 @@ function validatePlugin(folder: string): void {
   else validatePluginFiles(root, join(root, "plugin"), seenFiles);
 
   if (primaryEntryPoint) {
-    const content = readFileSync(primaryEntryPoint, "utf8");
-    if (content.trim().length === 0) addError("entry point '" + primaryEntryPoint.slice(root.length + 1) + "' is empty");
+    try {
+      const content = readFileSync(primaryEntryPoint, "utf8");
+      if (content.trim().length === 0) addError("entry point '" + primaryEntryPoint.slice(root.length + 1) + "' is empty");
+    } catch (error) {
+      addError("could not read entry point '" + primaryEntryPoint.slice(root.length + 1) + "': " + errorMessage(error));
+    }
   }
 
   const localeCount = validateI18n(root);

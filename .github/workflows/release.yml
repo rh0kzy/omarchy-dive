@@ -34,8 +34,12 @@ jobs:
       - name: Validate plugin
         shell: bash
         run: |
+          set -euo pipefail
           if command -v omarchy >/dev/null 2>&1; then
-            omarchy plugin validate .
+            staging="$(mktemp -d)"
+            trap 'rm -rf "$staging"' EXIT
+            cp -R manifest.json plugin "$staging/"
+            omarchy plugin validate "$staging"
           else
             bun run validate:plugin
           fi

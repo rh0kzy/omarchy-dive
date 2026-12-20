@@ -22,7 +22,7 @@
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
   <img alt="Bun 1.4+" src="https://img.shields.io/badge/Bun-1.4%2B-black?style=flat-square">
   <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/rh0kzy/omarchy-dive/ci.yml?branch=main&style=flat-square">
-  <img alt="Tests 207 passing" src="https://img.shields.io/badge/tests-207%20passing-brightgreen?style=flat-square">
+  <img alt="Tests 218 passing" src="https://img.shields.io/badge/tests-218%20passing-brightgreen?style=flat-square">
   <img alt="Plugin rh0kzy.dive" src="https://img.shields.io/badge/plugin-rh0kzy.dive-7d82d9?style=flat-square">
 </p>
 
@@ -327,7 +327,7 @@ There is **no compile step**: the daemon/CLI is TypeScript executed directly by 
 
 ```bash
 # from the repo root
-bun test                         # 207 offline unit tests (23 files)
+bun test                         # 218 offline unit tests (24 files)
 bun install --frozen-lockfile    # dev tooling only (TypeScript, Biome; no runtime deps)
 bun run typecheck                # tsc --noEmit
 bun run lint                     # Biome lint
@@ -379,7 +379,7 @@ systemd/omarchy-dive.service.in
 scripts/                      install.sh, uninstall.sh, hypr-bindings.lua, validate-plugin.ts, demo-task.sh, bench-latency.ts
 docs/                         omarchy-guide.md, e2e.md, benchmark.md, demo-task.md, upstream-pitch.md, superpowers/{specs,plans}
 docs/assets/                  Omarchy logo/icon + Dive logo for docs
-tests/                        207 offline tests (config, provider, adapters, agent, daemon, tools, mcp, installer, …)
+tests/                        218 offline tests (config, provider, adapters, agent, daemon, tools, mcp, installer, …)
 ```
 
 ## Logos & credits
