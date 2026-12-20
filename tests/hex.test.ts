@@ -12,23 +12,108 @@ function seq(results: ExecResult[]): { run: RunCommand; calls: Array<{ cmd: stri
 }
 
 const base = { code: 0, stdout: "", stderr: "", timedOut: false };
+const getTop = { ...base, stdout: "top\n" };
 
 describe("HexAdapter", () => {
-  test("starts dictation via CLI", async () => {
-    const { run, calls } = seq([base]);
-    await new HexAdapter({ run }).start();
-    expect(calls[0]).toMatchObject({ cmd: "hex", args: ["dictation", "start"] });
+  test("hides Hex's indicator while Dive dictates and restores it after stop", async () => {
+    const { run, calls } = seq([
+      getTop,
+      base,
+      base,
+      { ...base, stdout: " hello world\n" },
+      base,
+    ]);
+    const adapter = new HexAdapter({ run });
+    await adapter.start();
+    const result = await adapter.stopAndTranscribe();
+    expect(calls).toEqual([
+      { cmd: "hex", args: ["settings", "get", "indicator_position"] },
+      { cmd: "hex", args: ["settings", "set", "indicator_position", "hidden"] },
+      { cmd: "hex", args: ["dictation", "start"] },
+      { cmd: "hex", args: ["dictation", "stop", "--print"] },
+      { cmd: "hex", args: ["settings", "set", "indicator_position", "top"] },
+    ]);
+    expect(result).toEqual({ status: "ok", transcript: "hello world" });
+  });
+
+  test("restores the previous indicator position when start fails", async () => {
+    const { run, calls } = seq([
+      { ...base, stdout: "bottom\n" },
+      base,
+      { ...base, code: 1, stderr: "not running" },
+      base,
+    ]);
+    await expect(new HexAdapter({ run }).start()).rejects.toThrow("not running");
+    expect(calls).toEqual([
+      { cmd: "hex", args: ["settings", "get", "indicator_position"] },
+      { cmd: "hex", args: ["settings", "set", "indicator_position", "hidden"] },
+      { cmd: "hex", args: ["dictation", "start"] },
+      { cmd: "hex", args: ["settings", "set", "indicator_position", "bottom"] },
+    ]);
+  });
+
+  test("leaves an already hidden Hex indicator untouched", async () => {
+    const { run, calls } = seq([{ ...base, stdout: "hidden\n" }, base, { ...base, stdout: "hello\n" }]);
+    const adapter = new HexAdapter({ run });
+    await adapter.start();
+    const result = await adapter.stopAndTranscribe();
+    expect(calls).toEqual([
+      { cmd: "hex", args: ["settings", "get", "indicator_position"] },
+      { cmd: "hex", args: ["dictation", "start"] },
+      { cmd: "hex", args: ["dictation", "stop", "--print"] },
+    ]);
+    expect(result).toEqual({ status: "ok", transcript: "hello" });
+  });
+
+  test("still starts dictation when the indicator setting cannot be read or changed", async () => {
+    const unreadable = seq([{ ...base, code: 1, stderr: "settings failed" }, base]);
+    await new HexAdapter({ run: unreadable.run }).start();
+    expect(unreadable.calls).toEqual([
+      { cmd: "hex", args: ["settings", "get", "indicator_position"] },
+      { cmd: "hex", args: ["dictation", "start"] },
+    ]);
+
+    const unwritable = seq([getTop, { ...base, code: 1, stderr: "read-only" }, base]);
+    await new HexAdapter({ run: unwritable.run }).start();
+    expect(unwritable.calls).toEqual([
+      { cmd: "hex", args: ["settings", "get", "indicator_position"] },
+      { cmd: "hex", args: ["settings", "set", "indicator_position", "hidden"] },
+      { cmd: "hex", args: ["dictation", "start"] },
+    ]);
+  });
+
+  test("restores the indicator after cancel", async () => {
+    const { run, calls } = seq([getTop, base, base, base, base]);
+    const adapter = new HexAdapter({ run });
+    await adapter.start();
+    await adapter.cancel();
+    expect(calls).toEqual([
+      { cmd: "hex", args: ["settings", "get", "indicator_position"] },
+      { cmd: "hex", args: ["settings", "set", "indicator_position", "hidden"] },
+      { cmd: "hex", args: ["dictation", "start"] },
+      { cmd: "hex", args: ["dictation", "cancel"] },
+      { cmd: "hex", args: ["settings", "set", "indicator_position", "top"] },
+    ]);
+  });
+
+  test("restores the indicator even when stop times out", async () => {
+    const { run, calls } = seq([getTop, base, base, { ...base, timedOut: true }, base]);
+    const adapter = new HexAdapter({ run });
+    await adapter.start();
+    const result = await adapter.stopAndTranscribe();
+    expect(result.status).toBe("error");
+    expect(calls.at(-1)).toEqual({ cmd: "hex", args: ["settings", "set", "indicator_position", "top"] });
   });
 
   test("start failure surfaces stderr", async () => {
-    const { run } = seq([{ ...base, code: 1, stderr: "not running" }]);
+    const { run } = seq([getTop, base, { ...base, code: 1, stderr: "not running" }, base]);
     await expect(new HexAdapter({ run }).start()).rejects.toThrow("not running");
   });
 
   test("stop --print returns trimmed transcript", async () => {
     const { run, calls } = seq([{ ...base, stdout: " hello world\n" }]);
     const result = await new HexAdapter({ run }).stopAndTranscribe();
-    expect(calls[0]).toMatchObject({ cmd: "hex", args: ["dictation", "stop", "--print"] });
+    expect(calls).toEqual([{ cmd: "hex", args: ["dictation", "stop", "--print"] }]);
     expect(result).toEqual({ status: "ok", transcript: "hello world" });
   });
 
