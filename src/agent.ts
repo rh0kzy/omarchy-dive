@@ -78,6 +78,8 @@ function systemPrompt(config: Config): string {
   ].join("\n");
 }
 
+const NON_VISUAL_TOOLS = new Set(["move_mouse", "annotate", "clear_annotations", "request_approval"]);
+
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -232,6 +234,7 @@ export class Agent {
         let cancelled = false;
         let cancelMessage = "";
         let batchBlocked = false;
+        let needsCapture = false;
         for (const call of response.toolCalls) {
           throwIfAborted(signal);
           if (batchBlocked) {
@@ -267,6 +270,7 @@ export class Agent {
             batchBlocked = true;
             continue;
           }
+          if (!NON_VISUAL_TOOLS.has(call.function.name)) needsCapture = true;
           if (
             execution.blocked ||
             (call.function.name === "request_approval" && !execution.output.startsWith("APPROVED:"))
@@ -285,6 +289,7 @@ export class Agent {
           break;
         }
         throwIfAborted(signal);
+        if (!needsCapture) continue;
         pruneImages(messages);
         await hooks.onBeforeCapture?.();
         const afterStarted = Date.now();

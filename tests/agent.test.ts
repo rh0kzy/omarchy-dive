@@ -349,6 +349,101 @@ describe("Agent safe batching", () => {
   });
 });
 
+describe("Agent non-visual tool recapture skip", () => {
+  test("move_mouse followed by finish reuses the current screenshot without recapturing", async () => {
+    let captures = 0;
+    let afterCalls = 0;
+    const actuatorCalls: unknown[][] = [];
+    const responses = [
+      toolResult(call("move_mouse", { x: 10, y: 10 })),
+      toolResult(call("finish", { message: "moved" }, "c2")),
+    ];
+    const chatCalls: any[] = [];
+    const agent = new Agent({
+      config: { ...defaultConfig(), maxSteps: 4 },
+      token: "t",
+      actuator: { moveTo: async (...args: unknown[]) => actuatorCalls.push(["moveTo", ...args]) } as unknown as Actuator,
+      capture: async () => {
+        captures += 1;
+        return shot("data:image/jpeg;base64,INITIAL");
+      },
+      captureAfterAction: async () => {
+        afterCalls += 1;
+        throw new Error("should not recapture after move_mouse");
+      },
+      chat: (async (opts: { messages: any[] }) => {
+        chatCalls.push({ messages: JSON.parse(JSON.stringify(opts.messages)) });
+        return responses.shift();
+      }) as any,
+      sleep: async () => {},
+    });
+    const result = await agent.run("move pointer", new AbortController().signal, {});
+    expect(result).toEqual({ finalMessage: "moved", steps: 2 });
+    expect(captures).toBe(1);
+    expect(afterCalls).toBe(0);
+    expect(actuatorCalls).toEqual([["moveTo", 8, 8]]);
+    expect(chatCalls).toHaveLength(2);
+    expect(chatCalls[1].messages.at(-1)).toMatchObject({ role: "tool", tool_call_id: "c1" });
+    const images = chatCalls[1].messages.flatMap((m: any) =>
+      Array.isArray(m.content) ? m.content.filter((p: any) => p.type === "image_url") : [],
+    );
+    expect(images).toHaveLength(1);
+  });
+
+  test("mixed move_mouse and click batch still recaptures once", async () => {
+    let afterCalls = 0;
+    const calls = [call("move_mouse", { x: 10, y: 10 }, "a1"), call("click", { x: 20, y: 20 }, "a2")];
+    const responses = [
+      {
+        content: "",
+        toolCalls: calls,
+        finishReason: "tool_calls",
+        assistantMessage: { role: "assistant", content: null, tool_calls: calls },
+      } as ChatResult,
+      toolResult(call("finish", { message: "done" }, "c3")),
+    ];
+    const agent = new Agent({
+      config: { ...defaultConfig(), maxSteps: 4 },
+      token: "t",
+      actuator: {
+        moveTo: async () => {},
+        click: async () => {},
+      } as unknown as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,INITIAL"),
+      captureAfterAction: async () => {
+        afterCalls += 1;
+        return { screenshot: shot("data:image/jpeg;base64,AFTER"), stillChanging: false, settleMs: 0 };
+      },
+      chat: (async () => responses.shift()) as any,
+      sleep: async () => {},
+    });
+    await agent.run("move and click", new AbortController().signal, {});
+    expect(afterCalls).toBe(1);
+  });
+
+  test("annotation-only batch skips recapture", async () => {
+    let afterCalls = 0;
+    const responses = [
+      toolResult(call("annotate", { type: "circle", x: 10, y: 10, radius: 20 })),
+      toolResult(call("finish", { message: "done" }, "c2")),
+    ];
+    const agent = new Agent({
+      config: { ...defaultConfig(), maxSteps: 4 },
+      token: "t",
+      actuator: {} as unknown as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,INITIAL"),
+      captureAfterAction: async () => {
+        afterCalls += 1;
+        throw new Error("should not recapture after annotations");
+      },
+      chat: (async () => responses.shift()) as any,
+      sleep: async () => {},
+    });
+    await agent.run("annotate", new AbortController().signal, {});
+    expect(afterCalls).toBe(0);
+  });
+});
+
 describe("Agent safety gate", () => {
   test("default config includes request_approval and instructs confirmation before risky actions", async () => {
     let seenTools: string[] = [];
