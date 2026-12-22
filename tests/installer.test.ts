@@ -17,7 +17,10 @@ function fakeEnv(base: string): string {
   writeExec(
     join(bin, "omarchy"),
     `#!/usr/bin/env bash
-log() { if [[ -n "\${OMARCHY_LOG:-}" ]]; then printf '%s\\n' "$*" >> "$OMARCHY_LOG"; fi; }
+log() {
+  if [[ -n "\${OMARCHY_LOG:-}" ]]; then printf '%s\\n' "$*" >> "$OMARCHY_LOG"; fi
+  if [[ -n "\${ORDER_LOG:-}" ]]; then printf 'omarchy %s\\n' "$*" >> "$ORDER_LOG"; fi
+}
 case "$1 $2" in
   "plugin validate") exit 0 ;;
   "plugin list")
@@ -54,6 +57,9 @@ esac
 if [[ -n "\${SYSTEMCTL_LOG:-}" ]]; then
   printf '%s\\n' "$*" >> "$SYSTEMCTL_LOG"
 fi
+if [[ -n "\${ORDER_LOG:-}" ]]; then
+  printf 'systemctl %s\\n' "$*" >> "$ORDER_LOG"
+fi
 exit 0
 `,
   );
@@ -76,6 +82,7 @@ function runInstaller(base: string, args: string[] = [], extraEnv: Record<string
       XDG_STATE_HOME: join(base, "state"),
       OMARCHY_LOG: join(base, "omarchy.log"),
       SYSTEMCTL_LOG: join(base, "systemctl.log"),
+      ORDER_LOG: join(base, "order.log"),
       FAKE_PLUGIN_ADDED_FILE: join(base, "plugin-added"),
       PATH: bin + ":" + (process.env.PATH ?? ""),
       ...extraEnv,
@@ -131,6 +138,15 @@ describe("installer", () => {
       expect(systemctlLog).toContain("--user disable --now omarchy-dive-voice.service");
       expect(systemctlLog).toContain("omarchy-dive.service");
       expect(systemctlLog).toContain("ydotool.service");
+      const orderLog = readFileSync(join(base, "order.log"), "utf8");
+      expect(orderLog).toContain("disable --now");
+      expect(orderLog).toContain("ydotool.service");
+      // Legacy daemon must be disabled before the plugin is added/enabled and its daemon starts.
+      const disableIndex = orderLog.indexOf("disable --now");
+      const pluginAddIndex = orderLog.indexOf("plugin add");
+      expect(disableIndex).toBeGreaterThanOrEqual(0);
+      expect(pluginAddIndex).toBeGreaterThanOrEqual(0);
+      expect(disableIndex).toBeLessThan(pluginAddIndex);
 
       expect(existsSync(join(home, ".local", "bin", "omarchy-dive"))).toBe(true);
       expect(readFileSync(join(home, ".local", "share", "applications", "omarchy-dive.desktop"), "utf8")).toContain(

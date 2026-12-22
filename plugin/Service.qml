@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
 
 // Omarchy Dive backend supervisor: keeps the Bun daemon alive while the
@@ -17,6 +18,14 @@ Item {
 
   property int failures: 0
   property double startedAt: 0
+  property string lastStderr: ""
+
+  // Best-effort graceful shutdown of the daemon + stale Hex dictation cleanup
+  // when the plugin is disabled, removed, or the shell reloads.
+  Component.onDestruction: {
+    if (backend.running) backend.signal(15)
+    Quickshell.execDetached(["/bin/bash", root.launcher, "cleanup"])
+  }
 
   Process {
     id: backend
@@ -30,21 +39,34 @@ Item {
     }
     stderr: SplitParser {
       onRead: function(line) {
-        if (line) console.warn("omarchy-dive:", line)
+        if (line) {
+          console.warn("omarchy-dive:", line)
+          root.lastStderr = line
+        }
       }
     }
-    onStarted: root.startedAt = Date.now()
+    onStarted: {
+      root.startedAt = Date.now()
+      root.lastStderr = ""
+    }
     onExited: function(code) {
       if (Date.now() - root.startedAt >= 30000) root.failures = 0
+      if (code === 0 && root.lastStderr.indexOf("already running") >= 0) {
+        // Another daemon owns the lock: retry later in case it is stopped.
+        retryTimer.interval = 30000
+        retryTimer.restart()
+        return
+      }
       if (code !== 0 && root.failures < 5) {
         root.failures += 1
-        restartTimer.restart()
+        retryTimer.interval = 2000
+        retryTimer.restart()
       }
     }
   }
 
   Timer {
-    id: restartTimer
+    id: retryTimer
     interval: 2000
     repeat: false
     onTriggered: backend.running = true

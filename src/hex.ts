@@ -1,9 +1,12 @@
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { Config } from "./config";
 import { RunCommand, runCommand } from "./exec";
 
 export interface HexDeps {
   run?: RunCommand;
   config?: Pick<Config, "hexStartTimeoutMs" | "hexStopTimeoutMs">;
+  statePath?: string;
 }
 
 export type HexStopResult =
@@ -14,12 +17,67 @@ export type HexStopResult =
 export class HexAdapter {
   private run: RunCommand;
   private config: Pick<Config, "hexStartTimeoutMs" | "hexStopTimeoutMs">;
+  private statePath: string | null;
   private originalIndicatorPosition: string | null = null;
   private indicatorHidden = false;
 
   constructor(deps: HexDeps = {}) {
     this.run = deps.run ?? runCommand;
     this.config = deps.config ?? { hexStartTimeoutMs: 10000, hexStopTimeoutMs: 65000 };
+    this.statePath = deps.statePath ?? null;
+  }
+
+  private saveActive(): void {
+    if (!this.statePath) return;
+    try {
+      mkdirSync(dirname(this.statePath), { recursive: true, mode: 0o700 });
+      writeFileSync(
+        this.statePath,
+        JSON.stringify({ indicator: this.indicatorHidden ? this.originalIndicatorPosition : null }),
+        { mode: 0o600 },
+      );
+    } catch {
+      // best effort: never block dictation on state persistence
+    }
+  }
+
+  private clearActive(): void {
+    if (!this.statePath) return;
+    try {
+      unlinkSync(this.statePath);
+    } catch {
+      // already gone
+    }
+  }
+
+  async recoverStale(): Promise<void> {
+    if (!this.statePath) return;
+    let raw: string;
+    try {
+      raw = readFileSync(this.statePath, "utf8");
+    } catch {
+      return;
+    }
+    let indicator: string | null = null;
+    try {
+      const parsed = JSON.parse(raw) as { indicator?: unknown };
+      if (typeof parsed.indicator === "string" && parsed.indicator.length > 0) indicator = parsed.indicator;
+    } catch {
+      // malformed marker: still try to cancel stale dictation
+    }
+    try {
+      await this.run("hex", ["dictation", "cancel"], { timeoutMs: 5000 });
+    } catch {
+      // best effort
+    }
+    if (indicator && indicator !== "hidden") {
+      try {
+        await this.run("hex", ["settings", "set", "indicator_position", indicator], { timeoutMs: 2000 });
+      } catch {
+        // best effort
+      }
+    }
+    this.clearActive();
   }
 
   private async hideIndicator(): Promise<void> {
@@ -33,25 +91,30 @@ export class HexAdapter {
       if (set.timedOut || set.code !== 0) return;
       this.originalIndicatorPosition = position;
       this.indicatorHidden = true;
+      this.saveActive();
     } catch {
       // best effort: never block dictation on the indicator setting
     }
   }
 
   private async restoreIndicator(): Promise<void> {
-    if (!this.indicatorHidden) return;
-    const previous = this.originalIndicatorPosition;
-    this.indicatorHidden = false;
-    this.originalIndicatorPosition = null;
-    if (!previous) return;
-    try {
-      await this.run("hex", ["settings", "set", "indicator_position", previous], { timeoutMs: 2000 });
-    } catch {
-      // best effort
+    if (this.indicatorHidden) {
+      const previous = this.originalIndicatorPosition;
+      this.indicatorHidden = false;
+      this.originalIndicatorPosition = null;
+      if (previous) {
+        try {
+          await this.run("hex", ["settings", "set", "indicator_position", previous], { timeoutMs: 2000 });
+        } catch {
+          // best effort
+        }
+      }
     }
+    this.clearActive();
   }
 
   async start(): Promise<void> {
+    await this.recoverStale();
     await this.hideIndicator();
     try {
       const result = await this.run("hex", ["dictation", "start"], { timeoutMs: this.config.hexStartTimeoutMs });
@@ -59,6 +122,7 @@ export class HexAdapter {
       if (result.code !== 0) {
         throw new Error("Hex dictation start failed: " + (result.stderr.trim() || result.stdout.trim() || result.error || "exit " + String(result.code)));
       }
+      this.saveActive();
     } catch (error) {
       await this.restoreIndicator();
       throw error;

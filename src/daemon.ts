@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { Actuator } from "./actuator";
 import { Agent, AgentHooks, AgentResult, AgentTiming } from "./agent";
 import { type AuditEntry, appendAudit, summarizeToolCall } from "./audit";
@@ -20,6 +21,7 @@ export interface HexLike {
   start: () => Promise<void>;
   stopAndTranscribe: () => Promise<HexStopResult>;
   cancel: () => Promise<void>;
+  recoverStale?: () => Promise<void>;
 }
 
 export type DaemonTaskRunner = (
@@ -149,7 +151,7 @@ export class DiveDaemon {
     this.config = options.config;
     this.env = options.env ?? process.env;
     this.paths = options.paths ?? getPaths(this.env);
-    this.hex = options.hex ?? new HexAdapter({ config: this.config });
+    this.hex = options.hex ?? new HexAdapter({ config: this.config, statePath: join(this.paths.runtimeDir, "hex.json") });
     this.createRunner = options.createRunner ?? defaultCreateRunner;
     this.createMicWatcher = options.createMicWatcher ?? ((cfg) => new ParecMicWatcher(cfg.voice));
     this.sleep = options.sleep ?? defaultSleep;
@@ -195,6 +197,11 @@ export class DiveDaemon {
       chmodSync(this.paths.runtimeDir, 0o700);
     } catch {
       // ignore chmod failures
+    }
+    try {
+      await this.hex.recoverStale?.();
+    } catch {
+      // best effort: never block daemon startup on stale dictation cleanup
     }
     this.writeState();
     this.server = await startControlServer(this.paths.controlSocket, (request) => this.handleControl(request));

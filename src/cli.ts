@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { join } from "node:path";
 import { readAudit } from "./audit";
 import { ConfigError, getPaths, loadConfig, ProviderName } from "./config";
 import { formatDoctor, runDoctor } from "./doctor";
@@ -30,6 +31,7 @@ const HELP = [
   "  quick [--rewrite] [--raw]  Dictate cleaned text at the cursor (--rewrite rewrites selected/copied text)",
   "  history [--limit N]  Show the local tool-call audit log",
   "  stop              Stop the current task / cancel listening",
+  "  cleanup           Cancel stale Hex dictation and restore its indicator (plugin unload helper)",
   "  status [--json]   Show daemon state",
   "  doctor [--json]   Check required tools and configuration",
   "  setup [--yes] [--no-install]  Guided setup: checks, privacy notice, provider test, optional install",
@@ -122,6 +124,14 @@ export async function main(argv: string[]): Promise<number> {
       if (flags.has("--json")) console.log(JSON.stringify(checks, null, 2));
       else console.log(formatDoctor(checks));
       return checks.some((c) => c.required && !c.ok) ? 1 : 0;
+    }
+    if (command === "cleanup") {
+      const { HexAdapter } = await import("./hex");
+      const config = loadConfig();
+      const paths = getPaths();
+      const hex = new HexAdapter({ config, statePath: join(paths.runtimeDir, "hex.json") });
+      await hex.recoverStale();
+      return 0;
     }
     if (command === "status") {
       const paths = getPaths();

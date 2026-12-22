@@ -31,7 +31,7 @@ Suggestions (https://github.com/omacom/omarchy/discussions/categories/suggestion
 > - Feedback on whether this belongs upstream as `omarchy.dive` (plugin id) and an `omarchy dive` command route via an `omarchy-pkgs` package.
 > - If yes, I am happy to prepare the PR: move/keep the plugin under Omarchy's plugin layout, add `i18n` catalogs beyond English, package the daemon, and adjust naming/paths per Omarchy conventions.
 >
-> Repo (public): https://github.com/rh0kzy/omarchy-dive (MIT). Marketplace plugin id: `io.github.rh0kzy.omarchy-dive`. Demo recording/screenshots: `preview.gif` at the repository root.
+> Repo (public): https://github.com/rh0kzy/omarchy-dive (MIT). Marketplace plugin id: `io.github.rh0kzy.omarchy-dive`. Demo preview: `preview.png` at the repository root.
 >
 > Thanks!
 >
@@ -40,7 +40,7 @@ Suggestions (https://github.com/omacom/omarchy/discussions/categories/suggestion
 ## Pre-post checklist (all require Aymen's approval)
 
 - [x] Rename GitHub repo to `rh0kzy/omarchy-dive` (2026-12-18), local remote updated; public visibility approved 2026-12-22.
-- [ ] Tag/release v1.0.0; attach `preview.gif` of HUD + a safe provider switch test.
+- [ ] Tag/release v1.0.0; attach `preview.png` of HUD + a safe provider switch test.
 - [ ] Package for Arch/Omarchy (AUR `omarchy-dive` or omarchy-pkgs recipe; depends `bun`, `ydotool`, `wl-clipboard`, `grim`; optional `pulseaudio-utils`/`pipewire-pulse` tools for `parec`).
 - [ ] Verify `bash scripts/install.sh` live on Omarchy 4.6 (plugin enabled, HUD renders with state fixtures/live listen, Stop and optional Allow/Deny click through, doctor green).
 - [ ] Confirm provider endpoint URLs for minimax/synthetic/zai against docs (currently overridable via config).

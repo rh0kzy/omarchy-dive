@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { HexAdapter } from "../src/hex";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExecResult, RunCommand } from "../src/exec";
+import { HexAdapter } from "../src/hex";
 
 function seq(results: ExecResult[]): { run: RunCommand; calls: Array<{ cmd: string; args: string[] }> } {
   const calls: Array<{ cmd: string; args: string[] }> = [];
@@ -131,6 +134,43 @@ describe("HexAdapter", () => {
     const result = await new HexAdapter({ run: failed.run }).stopAndTranscribe();
     expect(result.status).toBe("error");
     if (result.status === "error") expect(result.message).toContain("transcription failed");
+  });
+
+  test("recovers stale Hex dictation and indicator from a state marker", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "omarchy-dive-hex-"));
+    const statePath = join(dir, "hex.json");
+    try {
+      writeFileSync(statePath, JSON.stringify({ indicator: "bottom" }));
+      const { run, calls } = seq([base, base]);
+      const adapter = new HexAdapter({ run, statePath });
+      await adapter.recoverStale();
+      expect(calls).toEqual([
+        { cmd: "hex", args: ["dictation", "cancel"] },
+        { cmd: "hex", args: ["settings", "set", "indicator_position", "bottom"] },
+      ]);
+      expect(existsSync(statePath)).toBe(false);
+
+      const clean = seq([]);
+      await new HexAdapter({ run: clean.run, statePath }).recoverStale();
+      expect(clean.calls).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("persists the active indicator while dictating and clears it after cancel", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "omarchy-dive-hex-"));
+    const statePath = join(dir, "hex.json");
+    try {
+      const { run } = seq([getTop, base, base, base, base]);
+      const adapter = new HexAdapter({ run, statePath });
+      await adapter.start();
+      expect(JSON.parse(readFileSync(statePath, "utf8"))).toEqual({ indicator: "top" });
+      await adapter.cancel();
+      expect(existsSync(statePath)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("cancel is best effort", async () => {

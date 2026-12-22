@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeState, readState, sendControlCommand, startControlServer, writeState } from "../src/state";
@@ -39,6 +39,23 @@ describe("state", () => {
       writeState(path, makeState("idle"));
       expect(readState(path)?.captureMonitor).toBeUndefined();
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("closing an older control server does not unlink a newer socket", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "opendive-sock-race-"));
+    const socketPath = join(dir, "control.sock");
+    const first = await startControlServer(socketPath, () => ({ ok: true, owner: "first" }));
+    const second = await startControlServer(socketPath, () => ({ ok: true, owner: "second" }));
+    try {
+      await first.close();
+      expect(existsSync(socketPath)).toBe(true);
+      const response = await sendControlCommand(socketPath, "status");
+      expect(response.owner).toBe("second");
+    } finally {
+      await second.close();
+      expect(existsSync(socketPath)).toBe(false);
       rmSync(dir, { recursive: true, force: true });
     }
   });

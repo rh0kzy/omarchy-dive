@@ -1,6 +1,8 @@
-import { mkdirSync, renameSync, writeFileSync, readFileSync, unlinkSync } from "node:fs";
-import { dirname } from "node:path";
+import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, Socket } from "node:net";
+// Bun's net server.close() unlinks the bound socket path itself, so close()
+// temporarily moves a newer owner's socket aside while closing (see below).
+import { dirname } from "node:path";
 
 export type Phase = "idle" | "listening" | "working" | "confirming" | "error";
 
@@ -163,16 +165,46 @@ export async function startControlServer(
       resolve();
     });
   });
+  let socketIdentity: { dev: number; ino: number } | null = null;
+  try {
+    const stats = lstatSync(socketPath);
+    socketIdentity = { dev: stats.dev, ino: stats.ino };
+  } catch {
+    socketIdentity = null;
+  }
 
   return {
     path: socketPath,
     close: () =>
       new Promise<void>((resolve) => {
+        let movedTo: string | null = null;
+        try {
+          const current = lstatSync(socketPath);
+          if (socketIdentity && (current.dev !== socketIdentity.dev || current.ino !== socketIdentity.ino)) {
+            // A newer control server owns this path. Move its socket out of the
+            // way so Bun's close-time unlink of `socketPath` cannot remove it.
+            movedTo = socketPath + ".keep." + String(process.pid) + "." + String(Date.now());
+            renameSync(socketPath, movedTo);
+          }
+        } catch {
+          // already gone
+        }
         server.close(() => {
-          try {
-            unlinkSync(socketPath);
-          } catch {
-            // ignore
+          if (movedTo) {
+            try {
+              renameSync(movedTo, socketPath);
+            } catch {
+              // newer owner changed again
+            }
+          } else {
+            try {
+              const current = lstatSync(socketPath);
+              if (!socketIdentity || (current.dev === socketIdentity.dev && current.ino === socketIdentity.ino)) {
+                unlinkSync(socketPath);
+              }
+            } catch {
+              // already gone
+            }
           }
           resolve();
         });

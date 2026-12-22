@@ -9,7 +9,7 @@ This only opens a terminal window; it does not edit files, send messages, or cha
 ## Prerequisites
 
 - Omarchy 4.6+ session running with Hyprland and `omarchy-shell`.
-- `omarchy-dive` installed and the daemon running (`systemctl --user status omarchy-dive.service`, `omarchy-dive status --json`).
+- Omarchy Dive plugin enabled and its daemon running (`omarchy plugin list --json`, `omarchy-dive status --json`; the plugin's `Service.qml` starts the daemon automatically).
 - A configured provider and model with vision and tool calling (`omarchy-dive doctor`, `omarchy-dive provider test`).
 - A terminal launcher available (for example `omarchy-launch-terminal` or `alacritty`; both are present on a standard Omarchy install).
 
@@ -20,13 +20,13 @@ Open two terminals.
 **Terminal A — watch timing logs:**
 
 ```bash
-journalctl --user -u omarchy-dive -f
+journalctl --user -f | grep --line-buffered 'omarchy-dive'
 ```
 
 To show only the compact timing lines:
 
 ```bash
-journalctl --user -u omarchy-dive -f | grep --line-buffered 'omarchy-dive timings'
+journalctl --user -f | grep --line-buffered 'omarchy-dive timings'
 ```
 
 **Terminal B — run the safe task:**

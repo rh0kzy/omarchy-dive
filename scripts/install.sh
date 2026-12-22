@@ -39,6 +39,18 @@ fi
 mkdir -p "$CONFIG_ROOT" "$BIN_DIR" "$UNIT_DIR" "$DESKTOP_DIR" "$ICON_DIR"
 chmod +x "$REPO_DIR/bin/omarchy-dive" "$REPO_DIR/scripts/install.sh" "$REPO_DIR/scripts/uninstall.sh" 2>/dev/null || true
 
+# Optional: remove the legacy systemd daemon, old voice engine service and old plugin checkout
+# BEFORE enabling the new plugin so a legacy daemon cannot overlap with the supervised one.
+if [[ -d $LEGACY_PLUGIN_DIR ]]; then
+  omarchy plugin disable "$LEGACY_PLUGIN_ID" >/dev/null 2>&1 || true
+  rm -rf "$LEGACY_PLUGIN_DIR"
+fi
+systemctl --user disable --now omarchy-dive-voice.service omarchy-dive.service opendive.service opendive-hud.service >/dev/null 2>&1 || true
+rm -f "$UNIT_DIR/opendive.service" "$UNIT_DIR/opendive-hud.service" "$UNIT_DIR/omarchy-dive-voice.service" "$UNIT_DIR/omarchy-dive.service"
+rm -rf "$UNIT_DIR/omarchy-dive-voice.service.d"
+rm -f "$BIN_DIR/omarchy-dive-voice" "$BIN_DIR/opendive"
+systemctl --user daemon-reload >/dev/null 2>&1 || true
+
 # Install the shell plugin through Omarchy (no plugin files are copied by this script).
 plugin_list="$(omarchy plugin list --json 2>/dev/null || printf '[]')"
 if printf '%s' "$plugin_list" | jq -e --arg id "$PLUGIN_ID" 'any(.[]; .id == $id and .enabled == true)' >/dev/null 2>&1; then
@@ -56,17 +68,6 @@ else
 fi
 omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
 echo "If the HUD does not appear, run: omarchy restart shell"
-
-# Optional: remove the legacy systemd daemon, old voice engine service and old plugin checkout.
-if [[ -d $LEGACY_PLUGIN_DIR ]]; then
-  omarchy plugin disable "$LEGACY_PLUGIN_ID" >/dev/null 2>&1 || true
-  rm -rf "$LEGACY_PLUGIN_DIR"
-fi
-systemctl --user disable --now omarchy-dive-voice.service omarchy-dive.service opendive.service opendive-hud.service >/dev/null 2>&1 || true
-rm -f "$UNIT_DIR/opendive.service" "$UNIT_DIR/opendive-hud.service" "$UNIT_DIR/omarchy-dive-voice.service" "$UNIT_DIR/omarchy-dive.service"
-rm -rf "$UNIT_DIR/omarchy-dive-voice.service.d"
-rm -f "$BIN_DIR/omarchy-dive-voice" "$BIN_DIR/opendive"
-systemctl --user daemon-reload >/dev/null 2>&1 || true
 
 if (( MIGRATE )); then
   if [[ -f $OLD_CONFIG && ! -f $NEW_CONFIG ]]; then

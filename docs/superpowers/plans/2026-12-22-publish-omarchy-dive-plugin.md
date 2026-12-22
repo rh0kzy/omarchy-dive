@@ -377,7 +377,7 @@ git commit -m "feat(release): add marketplace preview and package checks"
     Verify HUD/settings, `omarchy-shell -q dive hold` / `release`, Stop, `quick`, one daemon process (`pgrep -fc "src/cli.ts daemon"` == 1), second `bin/omarchy-dive daemon` exits 0 "already running", plugin remove stops daemon and removes plugin dir or leaves config; reinstall works.
   - clean-account / fresh VM test on Omarchy 4.6 with Bun absent→installed via `omarchy pkg add bun`.
 - Submission preparation (requires Aymen's explicit approval before creating issue):
-  - Public repo: after Task 7 clean audit and approval, `gh repo edit rh0kzy/omarchy-dive --visibility public --accept-visibility-change-consequences`; verify `gh repo view rh0kzy/omarchy-dive --json visibility,isPrivate` → PUBLIC; push `main` and tag `v1.0.0` (`git tag v1.0.0 && git push origin main v1.0.0`); verify CI green on public main and `preview.gif` served.
+  - Public repo: after Task 7 clean audit and approval, `gh repo edit rh0kzy/omarchy-dive --visibility public --accept-visibility-change-consequences`; verify `gh repo view rh0kzy/omarchy-dive --json visibility,isPrivate` → PUBLIC; push `main` and tag `v1.0.0` (`git tag v1.0.0 && git push origin main v1.0.0`); verify CI green on public main and `preview.png` served.
   - Create issue from exact template:
     ```
     Title: [Plugin]: Omarchy Dive
@@ -390,7 +390,7 @@ git commit -m "feat(release): add marketplace preview and package checks"
     ### Suggest a missing tag
     _No response_
     ### Maintainer notes
-    Self-contained Omarchy shell plugin (panel + service) that supervises a bundled Bun daemon; optional scripts/install.sh only adds desktop integration and never runs during `omarchy plugin add`. Requires Bun (`omarchy pkg add bun`), grim, ydotool, wl-clipboard, Hex, parec; uses user-provided AI provider credentials. Expected baseline capabilities: installer, package-manager, service-management, privilege (ydotool/input-group guidance). Safety: confirmation gate on by default, local redacted audit log, password-manager capture guard, no shell tool. Preview: preview.gif.
+    Self-contained Omarchy shell plugin (panel + service) that supervises a bundled Bun daemon; optional scripts/install.sh only adds desktop integration and never runs during `omarchy plugin add`. Requires Bun (`omarchy pkg add bun`), grim, ydotool, wl-clipboard, Hex, parec; uses user-provided AI provider credentials. Expected baseline capabilities: installer, package-manager, service-management, privilege (ydotool/input-group guidance). Safety: confirmation gate on by default, local redacted audit log, password-manager capture guard, no shell tool. Preview: preview.png.
     ### Submission checklist
     - [x] The repository is public and contains installation and removal instructions.
     - [x] I have documented the plugin license and any external dependencies.

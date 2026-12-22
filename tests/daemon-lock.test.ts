@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireDaemonLock, DaemonAlreadyRunningError } from "../src/daemon-lock";
@@ -46,6 +46,62 @@ describe("daemon singleton lock", () => {
       const lock = acquireDaemonLock(runtimeDir);
       expect(readFileSync(lock.lockPath, "utf8").trim()).toBe(String(process.pid));
       lock.release();
+    } finally {
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("empty fresh lock is treated as in-progress instead of being unlinked", () => {
+    const runtimeDir = tempRuntime();
+    try {
+      const lockPath = join(runtimeDir, "daemon.lock");
+      writeFileSync(lockPath, "");
+      expect(() => acquireDaemonLock(runtimeDir)).toThrow(DaemonAlreadyRunningError);
+      expect(readFileSync(lockPath, "utf8")).toBe("");
+    } finally {
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("stale empty lock older than the grace period is replaced", () => {
+    const runtimeDir = tempRuntime();
+    try {
+      const lockPath = join(runtimeDir, "daemon.lock");
+      writeFileSync(lockPath, "");
+      const old = new Date(Date.now() - 60_000);
+      utimesSync(lockPath, old, old);
+      const lock = acquireDaemonLock(runtimeDir);
+      expect(readFileSync(lockPath, "utf8").trim()).toBe(String(process.pid));
+      lock.release();
+    } finally {
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("concurrent acquisition lets exactly one process own the lock", async () => {
+    const runtimeDir = tempRuntime();
+    try {
+      const modulePath = join(import.meta.dir, "..", "src", "daemon-lock.ts");
+      const script = `import { acquireDaemonLock } from ${JSON.stringify(modulePath)};
+try {
+  const lock = acquireDaemonLock(process.argv[1]);
+  console.log("ok");
+  setTimeout(() => { lock.release(); process.exit(0); }, 400);
+} catch (error) {
+  console.log("busy");
+  process.exit(1);
+}`;
+      const spawn = () =>
+        Bun.spawn([process.execPath, "-e", script, runtimeDir], { stdout: "pipe", stderr: "pipe" });
+      const [a, b] = [spawn(), spawn()];
+      const outputs = await Promise.all([
+        Promise.all([a.exited, new Response(a.stdout).text()]),
+        Promise.all([b.exited, new Response(b.stdout).text()]),
+      ]);
+      const results = outputs.map(([, out]) => out.trim()).sort();
+      expect(results).toEqual(["busy", "ok"]);
+      const codes = outputs.map(([code]) => code).sort();
+      expect(codes).toEqual([0, 1]);
     } finally {
       rmSync(runtimeDir, { recursive: true, force: true });
     }

@@ -30,6 +30,15 @@ describe("plugin runtime packaging", () => {
     expect(qml).toContain("ShellIpc");
   });
 
+  test("service retries an already-running daemon and cleans up Hex on unload", () => {
+    const service = readFileSync(join(REPO, "plugin", "Service.qml"), "utf8");
+    expect(service).toContain("already running");
+    expect(service).toContain("cleanup");
+    expect(service).toMatch(/Component\.onDestruction/);
+    const cli = readFileSync(join(REPO, "src", "cli.ts"), "utf8");
+    expect(cli).toContain('command === "cleanup"');
+  });
+
   test("hypr bindings use shell IPC", () => {
     const bindings = readFileSync(join(REPO, "scripts", "hypr-bindings.lua"), "utf8");
     expect(bindings).toContain("omarchy-shell -q dive hold");
