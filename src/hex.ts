@@ -31,11 +31,9 @@ export class HexAdapter {
     if (!this.statePath) return;
     try {
       mkdirSync(dirname(this.statePath), { recursive: true, mode: 0o700 });
-      writeFileSync(
-        this.statePath,
-        JSON.stringify({ indicator: this.indicatorHidden ? this.originalIndicatorPosition : null }),
-        { mode: 0o600 },
-      );
+      writeFileSync(this.statePath, (this.indicatorHidden ? (this.originalIndicatorPosition ?? "") : "") + "\n", {
+        mode: 0o600,
+      });
     } catch {
       // best effort: never block dictation on state persistence
     }
@@ -58,13 +56,8 @@ export class HexAdapter {
     } catch {
       return;
     }
-    let indicator: string | null = null;
-    try {
-      const parsed = JSON.parse(raw) as { indicator?: unknown };
-      if (typeof parsed.indicator === "string" && parsed.indicator.length > 0) indicator = parsed.indicator;
-    } catch {
-      // malformed marker: still try to cancel stale dictation
-    }
+    const saved = raw.trim();
+    const indicator = saved.length > 0 ? saved : null;
     try {
       await this.run("hex", ["dictation", "cancel"], { timeoutMs: 5000 });
     } catch {

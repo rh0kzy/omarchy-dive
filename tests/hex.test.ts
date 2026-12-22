@@ -140,7 +140,7 @@ describe("HexAdapter", () => {
     const dir = mkdtempSync(join(tmpdir(), "omarchy-dive-hex-"));
     const statePath = join(dir, "hex.json");
     try {
-      writeFileSync(statePath, JSON.stringify({ indicator: "bottom" }));
+      writeFileSync(statePath, "bottom\n");
       const { run, calls } = seq([base, base]);
       const adapter = new HexAdapter({ run, statePath });
       await adapter.recoverStale();
@@ -165,7 +165,7 @@ describe("HexAdapter", () => {
       const { run } = seq([getTop, base, base, base, base]);
       const adapter = new HexAdapter({ run, statePath });
       await adapter.start();
-      expect(JSON.parse(readFileSync(statePath, "utf8"))).toEqual({ indicator: "top" });
+      expect(readFileSync(statePath, "utf8").trim()).toBe("top");
       await adapter.cancel();
       expect(existsSync(statePath)).toBe(false);
     } finally {
