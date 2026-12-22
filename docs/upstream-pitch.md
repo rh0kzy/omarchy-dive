@@ -17,21 +17,21 @@ Suggestions (https://github.com/omacom/omarchy/discussions/categories/suggestion
 > I built **Omarchy Dive**, an Omarchy-only voice computer-use assistant, and would like to offer it for first-party inclusion in a future Omarchy update.
 >
 > **What it does**
-> - Press Super+Alt+Space, speak (Hex dictation), and an AI model sees screenshots of your desktop and drives the mouse/keyboard (click, type, keys, scroll, drag, launch apps), annotates the screen, and carries out the whole task end-to-end with full access (no per-task Allow/Deny prompt by default; an optional opt-in safety gate remains available).
-> - HUD is a genuine Omarchy shell `panel` plugin inside `omarchy-shell` (`OverlayWindow`, theme tokens, i18n catalogs, ShellIpc), with Stop and lock-screen auto-close (optional Allow/Deny if the opt-in gate is enabled). No separate Quickshell process.
-> - Runs as a small Bun/TypeScript daemon + CLI; zero npm runtime dependencies; uses Hyprland/grim/ydotool/wl-clipboard/Hex/parec.
+> - Hold Super+D push-to-talk (Super+Alt+W/Shift+W for quick write/rewrite), speak (Hex dictation), and an AI model sees screenshots of your desktop and drives the mouse/keyboard (click, type, keys, scroll, drag, launch apps), annotates the screen, and carries out the whole task end-to-end. A confirmation gate is on by default for risky keywords/actions; full access is opt-out.
+> - HUD is a genuine Omarchy shell `panel` + `service` plugin inside `omarchy-shell` (`OverlayWindow`, qualified theme tokens, i18n catalogs, ShellIpc), with Stop and lock-screen auto-close. `plugin/Service.qml` supervises the bundled daemon; no separate Quickshell process.
+> - Runs as a small Bun/TypeScript daemon + CLI bundled in the plugin repo; zero npm runtime dependencies; uses Hyprland/grim/ydotool/wl-clipboard/Hex/parec.
 >
 > **Why it fits Omarchy**
 > - It is Omarchy-only by design: its installer and doctor require Omarchy 4.6+, the shell plugin system, Hyprland, and Hex.
 > - It reuses existing Omarchy model/credential surfaces instead of asking users to re-enter keys: Omarchy Voice keyring (`secret-tool service omarchy-voice`), `~/.config/omarchy/agents/<provider>.json`, OpenCode auth, and standard env vars; presets cover OpenCode Go (default), OpenAI, Anthropic (native Messages API), Google, OpenRouter, DeepSeek, Fireworks, MiniMax, Synthetic, Z.ai, Mistral, xAI, Groq, Ollama and any OpenAI-compatible endpoint.
 > - It complements rather than replaces `omarchy voice` (speech-first, desktop actions restricted to local brains) and `omarchy agent computer` (accessibility/pointer CLI): Dive adds the cloud/local vision-model loop with annotations, full-access autonomous execution, and an MCP server.
-> - Safety: full access by default with Stop as emergency cancel; optional opt-in keyword/request_approval gate; no shell tool; credentials never logged; private window capture option.
+> - Safety: confirmation gate on by default (risky keywords + request_approval), opt-out full access, Stop as emergency cancel; password-manager capture guard; local redacted audit log; no shell tool; credentials never logged; private window capture option.
 >
 > **What I am asking**
 > - Feedback on whether this belongs upstream as `omarchy.dive` (plugin id) and an `omarchy dive` command route via an `omarchy-pkgs` package.
 > - If yes, I am happy to prepare the PR: move/keep the plugin under Omarchy's plugin layout, add `i18n` catalogs beyond English, package the daemon, and adjust naming/paths per Omarchy conventions.
 >
-> Repo (currently private; renamed to rh0kzy/omarchy-dive, to be made public before posting): https://github.com/rh0kzy/omarchy-dive (MIT). Demo recording/screenshots to attach: [placeholder].
+> Repo (public): https://github.com/rh0kzy/omarchy-dive (MIT). Marketplace plugin id: `io.github.rh0kzy.omarchy-dive`. Demo recording/screenshots: `preview.gif` at the repository root.
 >
 > Thanks!
 >
@@ -39,8 +39,8 @@ Suggestions (https://github.com/omacom/omarchy/discussions/categories/suggestion
 
 ## Pre-post checklist (all require Aymen's approval)
 
-- [x] Rename GitHub repo to `rh0kzy/omarchy-dive` (2026-12-18), local remote updated; **still private** — make public only when approved.
-- [ ] Tag/release v0.2.0; attach demo GIF/screenshot of HUD + a safe provider switch test.
+- [x] Rename GitHub repo to `rh0kzy/omarchy-dive` (2026-12-18), local remote updated; public visibility approved 2026-12-22.
+- [ ] Tag/release v1.0.0; attach `preview.gif` of HUD + a safe provider switch test.
 - [ ] Package for Arch/Omarchy (AUR `omarchy-dive` or omarchy-pkgs recipe; depends `bun`, `ydotool`, `wl-clipboard`, `grim`; optional `pulseaudio-utils`/`pipewire-pulse` tools for `parec`).
 - [ ] Verify `bash scripts/install.sh` live on Omarchy 4.6 (plugin enabled, HUD renders with state fixtures/live listen, Stop and optional Allow/Deny click through, doctor green).
 - [ ] Confirm provider endpoint URLs for minimax/synthetic/zai against docs (currently overridable via config).
@@ -48,4 +48,4 @@ Suggestions (https://github.com/omacom/omarchy/discussions/categories/suggestion
 - [ ] Search omacom/omarchy Discussions/issues for prior art/duplicates before posting.
 - [ ] Post Discussion with demo media after Aymen reviews the exact text; end with accurate model/harness attribution line.
 - [ ] If accepted: switch plugin id to `omarchy.dive`, move plugin QML to Omarchy chosen location, add first-party command metadata (`# omarchy:summary=...` etc. on an `/usr/bin/omarchy-dive` wrapper or `/usr/share/omarchy/bin/omarchy-dive`) so `omarchy dive` routes, add `omarchy-pkgs` recipe, submit PR to `omacom/omarchy` following its `AGENTS.md` and `./test/all`.
-- [ ] If declined or deferred: keep third-party id `rh0kzy.dive` and `omarchy plugin add` install path.
+- [ ] If declined or deferred: keep third-party id `io.github.rh0kzy.omarchy-dive` and `omarchy plugin add` install path.

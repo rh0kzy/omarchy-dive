@@ -22,11 +22,11 @@
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
   <img alt="Bun 1.4+" src="https://img.shields.io/badge/Bun-1.4%2B-black?style=flat-square">
   <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/rh0kzy/omarchy-dive/ci.yml?branch=main&style=flat-square">
-  <img alt="Tests 218 passing" src="https://img.shields.io/badge/tests-218%20passing-brightgreen?style=flat-square">
-  <img alt="Plugin rh0kzy.dive" src="https://img.shields.io/badge/plugin-rh0kzy.dive-7d82d9?style=flat-square">
+  <img alt="Tests 317 passing" src="https://img.shields.io/badge/tests-317%20passing-brightgreen?style=flat-square">
+  <img alt="Plugin io.github.rh0kzy.omarchy-dive" src="https://img.shields.io/badge/plugin-io.github.rh0kzy.omarchy--dive-7d82d9?style=flat-square">
 </p>
 
-> **Status:** independent third-party Omarchy shell plugin (`rh0kzy.dive`) + Bun daemon/CLI. This repository is **omarchy-dive**; it is **not** an official Omarchy component. If accepted upstream it would become `omarchy.dive` / `omarchy dive` — see [`docs/upstream-pitch.md`](docs/upstream-pitch.md).
+> **Status:** independent third-party Omarchy shell plugin (`io.github.rh0kzy.omarchy-dive`, `panel` + `service`) with a bundled Bun daemon/CLI. This repository is **omarchy-dive**; it is **not** an official Omarchy component. If accepted upstream it would become `omarchy.dive` / `omarchy dive` — see [`docs/upstream-pitch.md`](docs/upstream-pitch.md).
 
 ---
 
@@ -39,6 +39,7 @@
 - [Requirements](#requirements)
 - [Install](#install)
 - [Usage](#usage)
+- [Removal](#removal)
 - [Providers](#providers)
 - [Configuration](#configuration)
 - [MCP server](#mcp-server)
@@ -74,7 +75,7 @@
 | **Providers** | 15 presets; OpenAI-compatible + native Anthropic Messages adapters; credential discovery from config env, standard env vars, Omarchy Voice keyring, `~/.config/omarchy/agents/*.json`, and `opencode auth export`; `provider list/use/test` CLI; live config reload in the daemon. |
 | **MCP** | `omarchy-dive mcp` stdio JSON-RPC server: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `scroll`, `drag`, `open_app`, `wait`. |
 | **Safety/control** | Confirmation gate on by default (opt-out full access); emergency Stop via Super+Alt+X, `omarchy-dive stop`, HUD Stop button; no shell tool; credentials never logged. |
-| **Installation** | Omarchy-aware installer: plugin + icon theme overlay + systemd user service + desktop launcher + dock pin; migrates legacy `opendive` config/MCP/config paths. |
+| **Installation** | Self-contained Omarchy shell plugin (`panel` + `service`): `omarchy plugin add … --enable` installs the HUD and supervises the bundled daemon. Optional `scripts/install.sh` adds a global CLI symlink, icon theme overlay, desktop launcher and dock pin; `--migrate` migrates legacy `opendive` config/MCP paths. |
 
 ## Built exclusively for Omarchy
 
@@ -84,10 +85,10 @@
 
 Omarchy Dive does not try to be a generic Linux tool. It requires Omarchy 4.6+ and integrates with its actual systems:
 
-- **Omarchy shell plugin system:** ships a root `manifest.json` (`schemaVersion: 1`, id `rh0kzy.dive`, kind `panel`, `keepLoaded: true`) and `plugin/Dive.qml` using Quickshell `OverlayWindow`, `Commons.Color`/`Style`, `Commons.Translations` (`plugin/i18n/en.json`) and `ShellIpc` target `dive`.
-- **Omarchy icon theming:** installs `omarchy-dive.svg.tpl` (transparent background, `{{ icon_main }}` → `{{ icon_main_end }}` accent gradient) into `~/.config/omarchy/icons/{papercraft,arcade,original}/`; `omarchy-theme-set-icons` draws the dock/app icon with the same purple/accent gradient as the Papercraft icons and keeps it in sync on theme changes.
-- **Omarchy voice/model ecosystem:** reads the Omarchy Voice keyring (`secret-tool lookup service omarchy-voice provider <name>`), Omarchy agent files, and OpenCode accounts; validates `omarchy default dictation` (Hex), `omarchy-shell` IPC, Omarchy ≥ 4.6, and plugin state in `doctor`.
-- **Omarchy desktop conventions:** `omarchy plugin validate/enable`, `omarchy restart shell`, `omarchy-dock pin`, Hyprland `o.bind(...)` Lua bindings, `grim`, `ydotool`, `wl-clipboard`, systemd user service with `graphical-session.target`.
+- **Omarchy shell plugin system:** ships a root `manifest.json` (`schemaVersion: 1`, id `io.github.rh0kzy.omarchy-dive`, kinds `panel` + `service`, `keepLoaded: true`) with `plugin/Dive.qml` using Quickshell `OverlayWindow`, qualified `Commons.Color`/`Commons.Style`/`Commons.Translations` (`plugin/i18n/en.json`) and `ShellIpc` target `dive`, plus `plugin/Service.qml` which supervises the bundled daemon with a Quickshell `Process`.
+- **Omarchy icon theming:** the optional installer copies `omarchy-dive.svg.tpl` (transparent background, `{{ icon_main }}` → `{{ icon_main_end }}` accent gradient) into `~/.config/omarchy/icons/{papercraft,arcade,original}/`; `omarchy-theme-set-icons` draws the dock/app icon with the same purple/accent gradient as the Papercraft icons and keeps it in sync on theme changes.
+- **Omarchy voice/model ecosystem:** reads the Omarchy Voice keyring (`secret-tool lookup service omarchy-voice provider <name>`), Omarchy agent files, and OpenCode accounts; validates `omarchy default dictation` (Hex), `omarchy-shell` IPC, Omarchy ≥ 4.6, plugin state and daemon reachability in `doctor`.
+- **Omarchy desktop conventions:** `omarchy plugin add/validate/enable/update/remove`, `omarchy restart shell`, `omarchy-dock pin`, Hyprland `o.bind(...)` Lua bindings, `grim`, `ydotool`, `wl-clipboard`.
 - **Omarchy theme-aware HUD:** the tall pixel D derives its five accent shade bands from `Commons.Color.accent` live (purple `#7d82d9` in Ethereal), adds a travelling diagonal sheen while active (disabled with reduced motion), and recolors on theme change — matching the splash logo and shell icons.
 
 **Logos:** the Omarchy wordmark and icon in [`docs/assets/`](docs/assets/) come from `/usr/share/omarchy/` and identify the target OS; the Omarchy Dive tall pixel D lives in [`plugin/assets/omarchy-dive.svg`](plugin/assets/omarchy-dive.svg). Omarchy name and marks belong to the Omarchy project; this is an independent third-party plugin, not yet endorsed upstream.
@@ -102,9 +103,10 @@ flowchart LR
     D -->|chat completions + tool schemas| P["AI provider<br/>OpenCode Go · OpenAI-compatible · Anthropic"]
     P -->|tool calls| D
     D -->|hyprctl · ydotool · wl-clipboard| W
-    D -->|atomic state.json + omarchy-shell IPC| HUD["rh0kzy.dive HUD panel<br/>inside omarchy-shell"]
+    D -->|atomic state.json + omarchy-shell IPC| HUD["io.github.rh0kzy.omarchy-dive HUD panel<br/>inside omarchy-shell"]
+    S["plugin/Service.qml<br/>supervises daemon Process"] --> D
     D <-->|stdio| MCP["omarchy-dive mcp<br/>MCP server"]
-    HUD -->|Stop / optional Allow-Deny| D
+    HUD -->|ShellIpc hold/release/stop/quick| D
 ```
 
 State machine: `idle → listening → working → idle/error` (+ `confirming` only if the opt-in safety gate is enabled). The daemon accepts controls over `$XDG_RUNTIME_DIR/omarchy-dive/control.sock` (`listen`, `hold`, `release`, `stop`, `ask`, `status`, `confirm`, `deny`). `hold`/`release` implement push-to-talk: hold disables silence auto-stop until release, which stops Hex and submits the instruction.
@@ -112,8 +114,8 @@ State machine: `idle → listening → working → idle/error` (+ `confirming` o
 | Component | Path | Role |
 |---|---|---|
 | Daemon + CLI | `bin/omarchy-dive`, `src/*.ts` | State machine, Hex voice, VAD, capture, agent loop, provider adapters, tools, doctor, provider CLI, MCP server |
-| Omarchy shell plugin | `manifest.json`, `plugin/Dive.qml`, `plugin/i18n/en.json`, `plugin/assets/` | Theme-aware overlay HUD, status pill, Stop, annotations, `ShellIpc` refresh/update/close |
-| Service & installer | `systemd/omarchy-dive.service.in`, `scripts/install.sh`, `scripts/uninstall.sh`, `scripts/hypr-bindings.lua` | User daemon, plugin/icon installation, migration, Hyprland binding snippet |
+| Omarchy shell plugin | `manifest.json`, `plugin/Dive.qml`, `plugin/Service.qml`, `plugin/i18n/en.json`, `plugin/assets/` | Theme-aware overlay HUD, status pill, Stop, annotations, `ShellIpc` controls, backend supervisor for the bundled daemon |
+| Optional integration & installer | `scripts/install.sh`, `scripts/uninstall.sh`, `scripts/hypr-bindings.lua` | Plugin install via `omarchy plugin add`, desktop entry/icon/dock pin, legacy cleanup (migrations only with `--migrate`), Hyprland binding snippet |
 | Docs | `README.md`, `docs/omarchy-guide.md`, `docs/e2e.md`, `docs/superpowers/`, `docs/upstream-pitch.md` | Omarchy field guide, design/plan, verification log, upstream pitch draft |
 
 ## Requirements
@@ -122,7 +124,7 @@ State machine: `idle → listening → working → idle/error` (+ `confirming` o
 |---|---|
 | **Omarchy 4.6+** | `/usr/share/omarchy`, `omarchy` CLI, running `omarchy-shell` with plugin support. Verified on Omarchy 4.6.0. |
 | **Hyprland / Wayland** | `hyprctl`, `grim`, `ydotool` (user in `input` group, `ydotool.service` enabled), `wl-clipboard` (`wl-copy`/`wl-paste`). |
-| **Bun 1.4.4+** | Arch package `bun` (in `extra`) or mise. Used by the CLI/daemon; no npm dependencies. |
+| **Bun 1.4.4+** | `omarchy pkg add bun` (Arch package `bun` in `extra`); mise or another Bun in `PATH` also works. Required by the bundled daemon; no npm runtime dependencies. |
 | **Hex** | Running with permissions ready; set as Omarchy dictation backend (`omarchy default dictation` → `hex`). |
 | **parec** | PulseAudio/PipeWire tool for voice silence auto-stop (`pulseaudio-utils` or PipeWire pulse tools). |
 | **AI provider** | `opencode` CLI + OpenCode account (`opencode auth login`) for the default OpenCode Go provider, **or** any supported provider key/source. |
@@ -131,33 +133,31 @@ Check everything with `omarchy-dive doctor` after installing.
 
 ## Install
 
+### Plugin install (recommended)
+
 ```bash
-git clone https://github.com/rh0kzy/omarchy-dive.git ~/Projects/omarchy-dive
-cd ~/Projects/omarchy-dive
-bash scripts/install.sh
-omarchy-dive doctor
+omarchy pkg add bun
+omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable
+omarchy restart shell
 ```
 
-What `scripts/install.sh` does (refuses non-Omarchy systems):
+`omarchy plugin add` clones the repository into `~/.config/omarchy/plugins/io.github.rh0kzy.omarchy-dive/`, validates `manifest.json`, and enables it. It never runs an install hook or asks for sudo. The enabled plugin loads the HUD and `plugin/Service.qml` supervises the bundled daemon (`bin/omarchy-dive daemon`, single-instance via `$XDG_RUNTIME_DIR/omarchy-dive/daemon.lock`). Update it with:
 
-1. Links `~/.local/bin/omarchy-dive` and removes legacy `opendive` links/units.
-2. Migrates `~/.config/opendive/config.json` → `~/.config/omarchy/dive.json` when the new file does not exist (honoring `XDG_CONFIG_HOME`).
-3. Rewrites OpenCode MCP command `["opendive", "mcp"]` → `["omarchy-dive", "mcp"]` with a timestamped backup when found.
-4. Installs `omarchy-dive.desktop`, theme-following icon template overlays, and pins `omarchy-dive` to the dock (`omarchy-dock pin omarchy-dive`).
-5. Copies `manifest.json` + `plugin/` to `~/.config/omarchy/plugins/rh0kzy.dive/`, rescans `omarchy-shell`, and enables `rh0kzy.dive`.
-6. Enables `ydotool.service` and installs/starts the user unit `omarchy-dive.service`.
-7. Prints the Hyprland bindings snippet (it does **not** edit your Hyprland config silently).
+```bash
+omarchy plugin update io.github.rh0kzy.omarchy-dive
+omarchy restart shell
+```
 
-Add the bindings to `~/.config/hypr/bindings.lua` manually if the installer did not find migrated ones, then reload:
+Add the bindings to `~/.config/hypr/bindings.lua`, then reload:
 
 ```lua
 -- SUPER + D replaces Omarchy's default "Agent dialogue" (omarchy-voice toggle)
 -- with push-to-talk: hold it while speaking, release to submit.
 hl.unbind("SUPER + D")
-o.bind_hold("SUPER + D", "Omarchy Dive listen", "omarchy-dive hold", "Omarchy Dive submit", "omarchy-dive release")
-o.bind("SUPER + ALT + X", "Omarchy Dive stop", "omarchy-dive stop")
-o.bind("SUPER + ALT + W", "Omarchy Dive dictate", "omarchy-dive quick")
-o.bind("SUPER + ALT + SHIFT + W", "Omarchy Dive rewrite", "omarchy-dive quick --rewrite")
+o.bind_hold("SUPER + D", "Omarchy Dive listen", "omarchy-shell -q dive hold", "Omarchy Dive submit", "omarchy-shell -q dive release")
+o.bind("SUPER + ALT + X", "Omarchy Dive stop", "omarchy-shell -q dive stop")
+o.bind("SUPER + ALT + W", "Omarchy Dive dictate", "omarchy-shell -q dive quick")
+o.bind("SUPER + ALT + SHIFT + W", "Omarchy Dive rewrite", "omarchy-shell -q dive rewrite")
 -- Keep the Dive HUD/annotations visible to you but out of screenshots.
 hl.layer_rule({ match = { namespace = "^(omarchy-dive-hud|omarchy-dive-annotations)$" }, no_screen_share = true })
 ```
@@ -166,36 +166,70 @@ hl.layer_rule({ match = { namespace = "^(omarchy-dive-hud|omarchy-dive-annotatio
 hyprctl reload && hyprctl configerrors
 ```
 
-To install only the HUD plugin from git into Omarchy's plugin folder:
+Without the optional installer below, run the bundled CLI directly: `~/.config/omarchy/plugins/io.github.rh0kzy.omarchy-dive/bin/omarchy-dive doctor`.
+
+### Optional desktop integration (global CLI, icon, launcher, dock)
 
 ```bash
-omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable
+git clone https://github.com/rh0kzy/omarchy-dive.git ~/Projects/omarchy-dive
+cd ~/Projects/omarchy-dive
+bash scripts/install.sh
+omarchy-dive doctor
 ```
 
-> If the HUD does not appear after installing, run `omarchy restart shell` (briefly reloads bar/panels). The daemon service is independent and can be restarted with `systemctl --user restart omarchy-dive.service`.
+`scripts/install.sh` (accepts `--yes` and `--migrate`; refuses non-Omarchy systems) does **not** copy plugin files or run a systemd daemon:
+
+1. Installs/enables the plugin via `omarchy plugin add <origin-url> --enable --yes` when missing.
+2. Removes legacy `opendive`/`omarchy-dive-voice` units, old `omarchy-dive.service`, legacy CLI links and the old plugin folder.
+3. Links `~/.local/bin/omarchy-dive` (to the installed plugin checkout when present) and removes legacy `opendive` links.
+4. Installs `omarchy-dive.desktop`, theme-following icon template overlays, and pins `omarchy-dive` to the dock (`omarchy-dock pin omarchy-dive`); enables `ydotool.service`.
+5. Prints the Hyprland bindings snippet; it never edits your Hyprland config.
+6. Only with `--migrate`: copies `~/.config/opendive/config.json` → `~/.config/omarchy/dive.json` when absent and rewrites OpenCode MCP command `["opendive", "mcp"]` → `["omarchy-dive", "mcp"]` with a timestamped backup. Without `--migrate` your config files are left untouched.
+
+> If the HUD does not appear after installing, run `omarchy restart shell` (briefly reloads bar/panels). The daemon is started by the plugin service; check it with `omarchy-dive status --json` (or the plugin-local CLI).
 
 ## Usage
 
 | Action | How |
 |---|---|
-| **Start listening (push-to-talk)** | Hold **Super+D** while you speak (`omarchy-dive hold`). Click the dock/launcher icon or run `omarchy-dive listen` to toggle listening with silence auto-stop. |
-| **Stop speaking → run task** | Release **Super+D** (`omarchy-dive release`): Hex stops and Omarchy Dive runs your instruction immediately, even if you paused mid-sentence while holding. In toggle mode, pause ~1.4 s after speech or toggle again to submit. |
-| **Cancel / discard** | Press **Super+Alt+X**, click the HUD Stop button, or run `omarchy-dive stop`. |
+| **Start listening (push-to-talk)** | Hold **Super+D** while you speak (`omarchy-shell -q dive hold`, or `omarchy-dive hold` with the CLI). Click the dock/launcher icon or run `omarchy-dive listen` to toggle listening with silence auto-stop. |
+| **Stop speaking → run task** | Release **Super+D** (`omarchy-shell -q dive release`): Hex stops and Omarchy Dive runs your instruction immediately, even if you paused mid-sentence while holding. In toggle mode, pause ~1.4 s after speech or toggle again to submit. |
+| **Cancel / discard** | Press **Super+Alt+X** (`omarchy-shell -q dive stop`), click the HUD Stop button, or run `omarchy-dive stop`. |
 | **Interrupt by voice (barge-in)** | Start speaking while the HUD shows a task running: the task aborts on the spot and the HUD switches to Listening; pause to submit the new instruction, or say **stop** / **cancel** / **never mind** to cancel. Requires `voice.bargeIn: true` (default) and `voice.autoStopOnSilence: true`. |
 | **Dictate anywhere** | `omarchy-dive quick` (or **Super+Alt+W**): speak, pause, and cleaned text is pasted at the cursor. `--raw` pastes the raw transcript without calling a model. |
 | **Rewrite selection** | Select or copy text, then `omarchy-dive quick --rewrite` (**Super+Alt+Shift+W**), speak how to change it (e.g. "make it shorter"), and the rewritten plain text is pasted in its place. |
 | **Audit history** | `omarchy-dive history [--limit N] [--json]` prints recent tool calls from the local redacted audit log (`$XDG_STATE_HOME/omarchy-dive/audit.jsonl`: tool name + coordinates/counts, never typed text or messages). |
 | **Typed request** | `omarchy-dive ask "open the calculator"` — runs the same agent loop without voice. |
 | **Status / health** | `omarchy-dive status --json` · `omarchy-dive doctor` (each failing check prints an exact executable `fix:` command sequence, no prose; `--json` includes `fix`) · `omarchy-dive setup [--yes] [--no-install]` |
-| **Setup wizard** | `omarchy-dive setup` runs the doctor checks, prints the data-flow/privacy notice (provider endpoint, local vs cloud, what is sent), runs `provider test` and the doctor summary. When the plugin is disabled or the daemon `service` check is failing it offers to run `scripts/install.sh` (plugin, daemon service, bindings snippet) after confirmation; use `--yes` to accept non-interactively or `--no-install` to only diagnose. The installer only prints the Hyprland bindings snippet (it never edits your Hyprland config); if the plugin and service are already healthy but bindings are missing, rerun `bash scripts/install.sh`. |
+| **Setup wizard** | `omarchy-dive setup` runs the doctor checks, prints the data-flow/privacy notice (provider endpoint, local vs cloud, what is sent), runs `provider test` and the doctor summary. When the plugin is missing/disabled it offers to run `scripts/install.sh --yes` (installs the plugin via `omarchy plugin add` and prints the bindings snippet) after confirmation; use `--yes` to accept non-interactively or `--no-install` to only diagnose. The installer never edits your Hyprland config; if the plugin is healthy but bindings are missing, rerun `bash scripts/install.sh`. |
 | **Settings** | `omarchy-dive settings` (interactive on a TTY) · `settings list [--json]` · `settings get <key>` · `settings set <key> <value>`. Keys: `provider`, `model`, `capture.mode`, `capture.monitor`, `safety.requireConfirmation`, `voice.autoStopOnSilence`, `voice.bargeIn`, `voice.silenceMs`, `voice.speakReplies`, `voice.language`. Writes atomically with mode 0600, preserving unknown config fields; the daemon reloads on the next task. The HUD gear button (or `omarchy-shell -q dive settings`) opens a compact settings popup. |
 | **Local TTS** | `voice.speakReplies`: `"off"` (default), `"final"` (speaks final replies and errors), or `"all"` (also short state cues); `voice.language` sets the local `espeak-ng` voice language (optional dependency; missing `espeak-ng` is silently ignored). Stop/barge-in kills speech immediately. HUD labels follow Omarchy's i18n catalogs (`plugin/i18n/`), not `voice.language`. |
 | **Usage** | `omarchy-dive usage [--json] [--reset]` shows local totals (requests/tasks, prompt/completion/total tokens, estimated cost when the provider reports it, last task timing/model/provider) from `$XDG_STATE_HOME/omarchy-dive/usage.json` (mode 0600). No telemetry or network calls. |
 | **Provider management** | `omarchy-dive provider list [--json]` · `provider use <provider> [model]` · `provider test` |
-| **HUD IPC** | `omarchy-shell -q dive refresh` / `close` / `update '<json>'` |
+| **HUD IPC** | `omarchy-shell -q dive hold` / `release` / `listen` / `stop` / `quick` / `rewrite` / `refresh` / `close` / `settings` / `update '<json>'` |
 | **Confirmation gate** | On by default: risky task keywords pause for Allow/Deny and mid-task sensitive actions call `request_approval`. Set `"safety": { "requireConfirmation": false }` for full access (no prompts). Stop remains the emergency cancel. |
 
 **Flow:** hold **Super+D** → speak → release **Super+D** → HUD shows the current action while the agent reads the screen and acts step by step → final message appears in the HUD for a few seconds (or call `finish` for results). Omarchy Dive never pastes the transcript into the focused app.
+
+## Removal
+
+If you ran `scripts/install.sh`, remove the desktop integration first while the helper is available:
+
+```bash
+bash scripts/uninstall.sh
+```
+
+Then remove the plugin and its data:
+
+1. Remove the Omarchy Dive lines you added to `~/.config/hypr/bindings.lua` (the `o.bind_hold(... dive hold ...)` line, the stop/quick/rewrite binds and the `omarchy-dive-hud|annotations` layer rule), then reload: `hyprctl reload`.
+2. Remove the plugin (disables it, stops the plugin-supervised daemon and deletes the checkout):
+   ```bash
+   omarchy plugin remove io.github.rh0kzy.omarchy-dive
+   ```
+   If you installed from the optional integration script, also remove the CLI symlink and launcher if still present: `rm -f ~/.local/bin/omarchy-dive ~/.local/share/applications/omarchy-dive.desktop`.
+3. Optionally delete settings and local data: `rm -rf ~/.config/omarchy/dive.json ~/.local/state/omarchy-dive "$XDG_RUNTIME_DIR/omarchy-dive"`. Config, audit log and usage counters are kept unless you remove them.
+
+There is no systemd service to stop; legacy services from old installs are cleaned by `scripts/install.sh`/`scripts/uninstall.sh`.
 
 ## Providers
 
@@ -273,7 +307,7 @@ Config path: `~/.config/omarchy/dive.json` (override with `OMARCHY_DIVE_CONFIG`)
 - `voice.autoStopOnSilence`: default `true`; `silenceMs` how long silence must last after speech before auto-submitting; raise `speechRmsThreshold` / `silenceRmsThreshold` for noisy rooms. Set `autoStopOnSilence: false` to require an explicit toggle every time.
 - `voice.bargeIn`: default `true`; while a task runs Hex and the VAD watcher stay armed so starting to speak aborts the running task immediately and dictates a new instruction ("stop"/"cancel"/"never mind" cancel it without calling the model). Requires `voice.autoStopOnSilence: true`. Set `false` in noisy rooms where background speech false-triggers.
 - `voice.speakReplies`: default `"off"`; `"final"` speaks the final task message and errors with local `espeak-ng` (optional dependency; silence if missing), `"all"` also adds short state cues. Speech never blocks and is killed by Stop, barge-in or a new listen. `voice.language` (default `"en"`, e.g. `fr`, `ar`, `es`) selects the local TTS language only; the HUD locale follows Omarchy's i18n catalogs (`plugin/i18n/*.json`).
-- Use `omarchy-dive settings` to change these safely (atomic write, 0600, unknown fields preserved), or `omarchy-dive settings set voice.speakReplies final`. `omarchy-dive setup` runs doctor checks with exact executable `fix:` command sequences (uinput/input group, ydotool package/service, Hex install/onboarding, grim/wl-clipboard/libpulse, plugin install/enable, daemon service) plus the privacy/data-flow notice. Provider remediation is tailored: env-only providers suggest exporting the configured key variable, keyring providers suggest `omarchy voice brain key <provider>`, only `opencode` suggests `opencode auth login`, and `openai-compatible`/`ollama` never get keyring or OpenCode-auth suggestions; every provider fix ends with `omarchy-dive provider test` and never tells you to rerun `provider use` on an already-configured provider (which would reset `apiBaseUrl`/`apiKeyEnv` overrides). Explanations stay in the check `detail` and docs.
+- Use `omarchy-dive settings` to change these safely (atomic write, 0600, unknown fields preserved), or `omarchy-dive settings set voice.speakReplies final`. `omarchy-dive setup` runs doctor checks with exact executable `fix:` command sequences (uinput/input group, ydotool package/service, Hex install/onboarding, grim/wl-clipboard/libpulse, plugin install/enable, daemon status) plus the privacy/data-flow notice. Provider remediation is tailored: env-only providers suggest exporting the configured key variable, keyring providers suggest `omarchy voice brain key <provider>`, only `opencode` suggests `opencode auth login`, and `openai-compatible`/`ollama` never get keyring or OpenCode-auth suggestions; every provider fix ends with `omarchy-dive provider test` and never tells you to rerun `provider use` on an already-configured provider (which would reset `apiBaseUrl`/`apiKeyEnv` overrides). Explanations stay in the check `detail` and docs.
 - `quick.cleanup`: default `true`; quick-write dictation sends the transcript to the configured provider for punctuation/filler cleanup before typing. Set `false` or pass `--raw` to paste the raw Hex transcript without calling a model. `--rewrite` reads the primary selection (`wl-paste --primary`) with clipboard fallback, records a spoken instruction, then pastes plain text at the cursor via the clipboard-safe actuator.
 
 Local OpenAI-compatible / LM Studio / vLLM example:
@@ -324,12 +358,12 @@ Tools exposed: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `s
 - **Omarchy only:** Arch Linux + Hyprland/Wayland + Quickshell `omarchy-shell` 4.6+; no X11, other distros, macOS, or Windows.
 - **Hex only for transcripts:** Omarchy’s `superwhisper`/`voxtype` dictation backends paste text themselves and cannot supply the `--print` transcript; `doctor` warns if `omarchy default dictation` is not `hex`.
 - **Multi-monitor layouts:** monitor capture follows the active window's monitor by default (falling back to the focused monitor, then the first monitor), can be pinned with `capture.monitor` (valid name wins; unknown name falls through), and `capture.mode: "window"` captures a single focused window across monitors. Mixed-DPI layouts with negative/offset monitor origins are covered by mocked `hyprctl` tests, but a manual dual-monitor hardware pass is still required (procedure in `docs/e2e.md`). The daemon records the last capture monitor (`captureMonitor` name/origin/scale in state), and the HUD/annotations follow it so pinned `capture.monitor` and annotation origins stay aligned; when no capture monitor matches a screen the HUD falls back to the active-window monitor, then focused monitor. Screenshots and annotations target one monitor at a time. With the default non-empty `safety.blockedApps`, `hyprctl activewindow -j` failure fails closed (`hyprctl activewindow failed`, before `grim`) because the guard needs it; the focused/first monitor fallback on `activewindow` command failure only applies when `blockedApps` is disabled or `activewindow` succeeds without usable geometry/placement.
-- **Stepwise screenshots, not video:** non-streaming chat completions with one fresh screenshot per step; after actions in-memory PPM probes wait briefly for the screen to settle and note when it was still changing, but there is no Skydive-style continuous video/audio streaming. Per-task phase timings are logged to stderr (`omarchy-dive timings: …`, journald for the service).
+- **Stepwise screenshots, not video:** non-streaming chat completions with one fresh screenshot per step; after actions in-memory PPM probes wait briefly for the screen to settle and note when it was still changing, but there is no Skydive-style continuous video/audio streaming. Per-task phase timings are logged to stderr (`omarchy-dive timings: …`, visible in the shell journal when the plugin supervises the daemon).
 - **Mic tuning:** voice auto-stop uses `parec` RMS thresholds tuned on a local USB mic; adjust thresholds if your mic is unusually quiet/hot.
 - **Barge-in latency:** partial speech is not streamed — speaking aborts the running task immediately, but the new instruction starts only after you pause (`voice.silenceMs`). Raise `voice.speechRmsThreshold` or set `voice.bargeIn: false` if background audio false-triggers.
 - **Quick-write plain text:** rewrite replaces the selection/copied text as plain text (formatting is lost); terminals and password fields remain the app's responsibility; selection reading requires `wl-paste` (already a runtime requirement).
 - **HUD languages:** `plugin/i18n/` ships English, French (`fr.json`), Arabic (`ar.json`) and Spanish (`es.json`) HUD catalogs; Omarchy’s other locales fall back to English (and Arabic strings render inside the LTR HUD layout).
-- **Third-party identity:** plugin id `rh0kzy.dive`; upstream first-party `omarchy.dive` / `omarchy dive` packaging is pending maintainer acceptance. This repository is currently private.
+- **Third-party identity:** plugin id `io.github.rh0kzy.omarchy-dive`; upstream first-party `omarchy.dive` / `omarchy dive` packaging is pending maintainer acceptance. The public repository lives at https://github.com/rh0kzy/omarchy-dive.
 - **Safety gate is policy-level:** see [Full access, privacy & safety](#full-access-privacy--safety); it is on by default for risky keywords/approvals (opt-out full access available), not a kernel sandbox, and Stop is the emergency cancel.
 
 ## Build & development
@@ -338,7 +372,7 @@ There is **no compile step**: the daemon/CLI is TypeScript executed directly by 
 
 ```bash
 # from the repo root
-bun test                         # 218 offline unit tests (24 files)
+bun test                         # offline unit + packaging tests
 bun install --frozen-lockfile    # dev tooling only (TypeScript, Biome; no runtime deps)
 bun run typecheck                # tsc --noEmit
 bun run lint                     # Biome lint
@@ -348,7 +382,7 @@ bun run scripts/bench-latency.ts # capture benchmark (--provider for opt-in mode
 bun run src/cli.ts doctor        # environment + provider + plugin checks
 bun run src/cli.ts daemon        # foreground daemon for debugging
 omarchy plugin validate .        # manifest + plugin layout check (clean folder; move node_modules aside locally)
-omarchy plugin list --json       # verify rh0kzy.dive is enabled
+omarchy plugin list --json       # verify io.github.rh0kzy.omarchy-dive is enabled
 omarchy-shell -q dive refresh    # reload HUD state from disk
 ```
 
@@ -356,17 +390,18 @@ omarchy-shell -q dive refresh    # reload HUD state from disk
 - **Formatting scope:** `biome.json` lints `src/`, `tests/` and `scripts/`; its formatter check covers new scripts only so existing `src/`/`tests/` are not bulk-reformatted.
 - **Plugin validation with dev dependencies installed:** `omarchy plugin validate .` rejects symlinks anywhere in the folder, including `node_modules/.bin`; use `bun run validate:plugin` locally, or run the official validator against a clean copy / temporarily moved `node_modules`.
 
-- **Try changes without installing:** edit files in `plugin/` and copy to `~/.config/omarchy/plugins/rh0kzy.dive/plugin/` (shell hot-reloads plugin files; if a cached component does not update, `omarchy restart shell`). The running daemon executes `src/` directly, so `systemctl --user restart omarchy-dive.service` picks up code changes.
+- **Try changes without installing:** edit files in the cloned plugin directory `~/.config/omarchy/plugins/io.github.rh0kzy.omarchy-dive/` (shell hot-reloads plugin files; if a cached component does not update, `omarchy restart shell`). Edits may be overwritten by `omarchy plugin update`; commit/PR upstream instead for permanent changes.
 - **Custom paths for development:** `OMARCHY_DIVE_CONFIG=/tmp/dive.json`, `OMARCHY_DIVE_RUNTIME_DIR=/tmp/omarchy-dive`, `OMARCHY_DIVE_STATE_PATH=/tmp/omarchy-dive/state.json`.
-- **Install/uninstall:** `bash scripts/install.sh` / `bash scripts/uninstall.sh` (uninstall keeps config and docs; removes services, plugin, templates, desktop entry and dock pin).
+- **Install/uninstall:** primary install is `omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable`; optional desktop integration is `bash scripts/install.sh` / `bash scripts/uninstall.sh` (uninstall keeps config and docs; removes plugin, legacy services, templates, desktop entry and dock pin).
 - **Installer tests:** `tests/installer.test.ts` exercises install/uninstall in a temporary HOME with stub `omarchy`/`systemctl`/`omarchy-shell` binaries — no live session changes.
 
 ## Project layout
 
 ```text
-manifest.json                 Omarchy shell plugin manifest (id rh0kzy.dive, panel, keepLoaded)
+manifest.json                 Omarchy shell plugin manifest (id io.github.rh0kzy.omarchy-dive, panel + service, keepLoaded)
 plugin/
-  Dive.qml                    HUD panel: OverlayWindow, shaded tall D Shape + animated sheen, pill, Stop, annotations
+  Dive.qml                    HUD panel: OverlayWindow, shaded tall D Shape + animated sheen, pill, Stop, annotations, ShellIpc
+  Service.qml                 backend supervisor: starts/restarts the bundled daemon Process while enabled
   i18n/en.json                HUD strings (Commons.Translations)
   assets/omarchy-dive.svg     transparent fallback mark (#7d82d9 → #a499cc gradient)
   assets/omarchy-dive.svg.tpl Omarchy icon template ({{ icon_main }} → {{ icon_main_end }})
@@ -381,16 +416,16 @@ src/
   tools.ts                    tool schemas + execution
   actuator.ts                 hyprctl cursor, ydotool click/key/scroll/drag, app launch
   screen.ts / motion.ts / hex.ts / mic.ts / voice.ts   capture, settle probes/diff, dictation, VAD
-  daemon.ts / state.ts        state machine, control socket, atomic state
+  daemon.ts / daemon-lock.ts / state.ts   state machine, single-instance lock, control socket, atomic state
   doctor.ts                   Omarchy/plugin/provider/tool checks
+  plugin-meta.ts              plugin id/version/repository constants
   mcp.ts / mcp-tools.ts       stdio MCP server + tool layer
-bin/omarchy-dive              Bun CLI wrapper
-systemd/omarchy-dive.service.in
+bin/omarchy-dive              Bun CLI wrapper (resolves Bun, actionable error if missing)
 .github/workflows/            ci.yml (typecheck/lint/format/tests/plugin), release.yml (v* tag release artifacts)
 scripts/                      install.sh, uninstall.sh, hypr-bindings.lua, validate-plugin.ts, demo-task.sh, bench-latency.ts
 docs/                         omarchy-guide.md, e2e.md, benchmark.md, demo-task.md, upstream-pitch.md, superpowers/{specs,plans}
 docs/assets/                  Omarchy logo/icon + Dive logo for docs
-tests/                        218 offline tests (config, provider, adapters, agent, daemon, tools, mcp, installer, …)
+tests/                        offline tests (config, provider, adapters, agent, daemon, tools, mcp, installer, packaging, security, QML compatibility, …)
 ```
 
 ## Logos & credits

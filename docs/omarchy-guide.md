@@ -112,18 +112,18 @@ All bar widgets, notifications, menus, overlays, panels and services run inside 
 
 ## 6. Where Omarchy Dive fits today (gap audit)
 
-Omarchy Dive already is Omarchy/Hyprland-only in practice: `hyprctl`, `grim`, `ydotool`, Quickshell, Hex, `wl-clipboard`, systemd user units, Hyprland bindings. The gaps for a truly Omarchy-native plugin are:
+Omarchy Dive already is Omarchy/Hyprland-only in practice: `hyprctl`, `grim`, `ydotool`, Quickshell, Hex, `wl-clipboard`, Hyprland bindings and the Omarchy shell plugin system. Current state after the marketplace packaging work:
 
-| Area | Today | Omarchy-native target |
-|---|---|---|
-| Identity | `opendive` package/bin/desktop/service/config `~/.config/opendive/` | Omarchy-branded name, `~/.config/omarchy/dive.json`, `$XDG_RUNTIME_DIR/omarchy-dive/`, plugin id `rh0kzy.dive` (upstream `omarchy.dive`) |
-| HUD | standalone Quickshell config (`qs -p hud`) + `opendive-hud.service`, fixed Skydive palette | Omarchy shell `panel` plugin (`keepLoaded: true`) rendering inside `omarchy-shell`, `Commons` theme tokens, `Translations` i18n, `ShellIpc`, validated by `omarchy plugin validate` and visually checked |
-| AI providers | `opencode` (OpenCode Go), `openai-compatible`, `ollama`; key from env or OpenCode account | OpenAI-compatible presets + native Anthropic Messages adapter; credentials discovered from env, Omarchy voice keyring (`secret-tool service omarchy-voice`), `~/.config/omarchy/agents/*.json`, OpenCode auth export, config `apiKeyEnv`; `provider list/use/test` CLI |
-| Voice/dictation | raw `hex` commands + `parec` VAD auto-stop | keep Hex (Omarchy's default backend), check `omarchy default dictation` == `hex` in doctor; document that Superwhisper/Voxtype adapters don't return text |
-| Installer | links bin, systemd services, desktop entry, dock pin, asks user to edit bindings | installs shell plugin into `~/.config/omarchy/plugins/rh0kzy.dive/`, enables via `omarchy plugin enable`, migrates old config, removes old HUD service, keeps user editing bindings snippet |
-| Safety/privacy | keyword gate + model `request_approval` + Stop | keep, document alongside Omarchy Voice's destructive-action confirmations; one consent UX in HUD |
-| MCP | `opendive mcp` stdio server | rename to `omarchy-dive mcp`, update docs/wiring |
-| Upstream | private repo, no pitch | public repo rename, release, AUR/packaging, omacom/omarchy Discussion proposal + PR after user approval |
+| Area | Current implementation |
+|---|---|
+| Identity | Omarchy-branded name, `~/.config/omarchy/dive.json`, `$XDG_RUNTIME_DIR/omarchy-dive/`, plugin id `io.github.rh0kzy.omarchy-dive` (upstream `omarchy.dive` pending) |
+| HUD | Omarchy shell `panel` + `service` plugin (`keepLoaded: true`) rendering inside `omarchy-shell`, qualified `Commons` theme tokens, `Translations` i18n, `ShellIpc`, validated by `omarchy plugin validate` |
+| AI providers | OpenAI-compatible presets + native Anthropic Messages adapter; credentials discovered from env, Omarchy voice keyring (`secret-tool service omarchy-voice`), `~/.config/omarchy/agents/*.json`, OpenCode auth export, config `apiKeyEnv`; `provider list/use/test` CLI |
+| Voice/dictation | Hex (Omarchy's default backend) + `parec` VAD auto-stop; `doctor` checks `omarchy default dictation` == `hex`; Superwhisper/Voxtype adapters don't return text |
+| Installer | primary `omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable` (self-contained plugin, daemon supervised by `plugin/Service.qml`); optional `scripts/install.sh` adds CLI/icon/desktop/dock integration and keeps the bindings snippet manual; legacy migrations only with `--migrate` |
+| Safety/privacy | confirmation gate on by default (risky keywords + `request_approval`), password-manager capture guard, local redacted audit log, Stop |
+| MCP | `omarchy-dive mcp` stdio server |
+| Upstream | public repo `rh0kzy/omarchy-dive`, marketplace submission in preparation, first-party `omarchy.dive` proposal draft not yet posted |
 
 ## 7. Practical commands reference
 
