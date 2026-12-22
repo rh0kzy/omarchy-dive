@@ -64,7 +64,7 @@
 
 | Area | What you get |
 |---|---|
-| **Voice** | Hex dictation (`hex dictation start` / `stop --print`), local transcription, `parec` RMS silence detector with adaptive noise floor, auto-stop after `voice.silenceMs` (default 1400 ms) only after speech was detected. Voice barge-in: speaking while a task runs aborts it on the spot and starts listening for a new instruction (spoken stop phrases cancel). |
+| **Voice** | Push-to-talk on **Super+D** (hold to record, release to submit). Hex dictation (`hex dictation start` / `stop --print`), local transcription, `parec` RMS silence detector with adaptive noise floor, auto-stop after `voice.silenceMs` (default 1400 ms) only after speech was detected for toggle/dock listening. Voice barge-in: speaking while a task runs aborts it on the spot and starts listening for a new instruction (spoken stop phrases cancel). |
 | **Quick write** | `omarchy-dive quick` dictates cleaned text at the cursor (Hex + VAD, no screenshots); `--rewrite` edits selected/copied text from a spoken instruction; `--raw` skips the cleanup model; works on Wayland/Hyprland. |
 | **Branding** | Tall pixel D on Omarchy's 15-unit wordmark grid (11×16 cells, 3-unit strokes, stepped right corners), five-band accent shading from Omarchy's `Logo.qml`, animated diagonal sheen while active, and a `{{ icon_main }}` → `{{ icon_main_end }}` icon template for dock/app theming. |
 | **Screen** | `grim` capture of the monitor containing the active window (falling back to the focused monitor, then the first monitor; a valid pinned `capture.monitor` wins, unknown names are ignored and fall through), optional `capture.mode: "window"` focused-window capture, settle-aware capture after actions (in-memory PPM `grim` motion probes share one locked capture target with the final JPEG, including locked window geometry, bounded wait, motion note to the model), screenshot pixel → Hyprland logical coordinate mapping for fractional scaling and negative/offset monitor origins. |
@@ -96,7 +96,7 @@ Omarchy Dive does not try to be a generic Linux tool. It requires Omarchy 4.6+ a
 
 ```mermaid
 flowchart LR
-    U["You<br/>Super+D / dock logo / typed ask"] --> D["omarchy-dive daemon<br/>Bun + TypeScript · state machine · control socket"]
+    U["You<br/>Super+D hold / dock logo / typed ask"] --> D["omarchy-dive daemon<br/>Bun + TypeScript · state machine · control socket"]
     H["Hex dictation<br/>+ parec VAD silence watcher"] --> D
     D -->|grim screenshot| W["Hyprland / Wayland desktop"]
     D -->|chat completions + tool schemas| P["AI provider<br/>OpenCode Go · OpenAI-compatible · Anthropic"]
@@ -107,7 +107,7 @@ flowchart LR
     HUD -->|Stop / optional Allow-Deny| D
 ```
 
-State machine: `idle → listening → working → idle/error` (+ `confirming` only if the opt-in safety gate is enabled). The daemon accepts controls over `$XDG_RUNTIME_DIR/omarchy-dive/control.sock` (`listen`, `stop`, `ask`, `status`, `confirm`, `deny`).
+State machine: `idle → listening → working → idle/error` (+ `confirming` only if the opt-in safety gate is enabled). The daemon accepts controls over `$XDG_RUNTIME_DIR/omarchy-dive/control.sock` (`listen`, `hold`, `release`, `stop`, `ask`, `status`, `confirm`, `deny`). `hold`/`release` implement push-to-talk: hold disables silence auto-stop until release, which stops Hex and submits the instruction.
 
 | Component | Path | Role |
 |---|---|---|
@@ -151,8 +151,10 @@ What `scripts/install.sh` does (refuses non-Omarchy systems):
 Add the bindings to `~/.config/hypr/bindings.lua` manually if the installer did not find migrated ones, then reload:
 
 ```lua
--- SUPER + D replaces Omarchy's default "Agent dialogue" (omarchy-voice toggle).
-o.rebind("SUPER + D", "Omarchy Dive listen", "omarchy-dive listen")
+-- SUPER + D replaces Omarchy's default "Agent dialogue" (omarchy-voice toggle)
+-- with push-to-talk: hold it while speaking, release to submit.
+hl.unbind("SUPER + D")
+o.bind_hold("SUPER + D", "Omarchy Dive listen", "omarchy-dive hold", "Omarchy Dive submit", "omarchy-dive release")
 o.bind("SUPER + ALT + X", "Omarchy Dive stop", "omarchy-dive stop")
 o.bind("SUPER + ALT + W", "Omarchy Dive dictate", "omarchy-dive quick")
 o.bind("SUPER + ALT + SHIFT + W", "Omarchy Dive rewrite", "omarchy-dive quick --rewrite")
@@ -176,8 +178,8 @@ omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable
 
 | Action | How |
 |---|---|
-| **Start listening** | Press **Super+D**, click the dock/launcher icon, or run `omarchy-dive listen`. |
-| **Stop speaking → run task** | Just pause ~1.4 s after speech: auto-stop transcribes and starts the task. Or press **Super+D** / click the dock logo again / run `omarchy-dive listen` to stop and submit immediately. |
+| **Start listening (push-to-talk)** | Hold **Super+D** while you speak (`omarchy-dive hold`). Click the dock/launcher icon or run `omarchy-dive listen` to toggle listening with silence auto-stop. |
+| **Stop speaking → run task** | Release **Super+D** (`omarchy-dive release`): Hex stops and Omarchy Dive runs your instruction immediately, even if you paused mid-sentence while holding. In toggle mode, pause ~1.4 s after speech or toggle again to submit. |
 | **Cancel / discard** | Press **Super+Alt+X**, click the HUD Stop button, or run `omarchy-dive stop`. |
 | **Interrupt by voice (barge-in)** | Start speaking while the HUD shows a task running: the task aborts on the spot and the HUD switches to Listening; pause to submit the new instruction, or say **stop** / **cancel** / **never mind** to cancel. Requires `voice.bargeIn: true` (default) and `voice.autoStopOnSilence: true`. |
 | **Dictate anywhere** | `omarchy-dive quick` (or **Super+Alt+W**): speak, pause, and cleaned text is pasted at the cursor. `--raw` pastes the raw transcript without calling a model. |
@@ -193,7 +195,7 @@ omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable
 | **HUD IPC** | `omarchy-shell -q dive refresh` / `close` / `update '<json>'` |
 | **Confirmation gate** | On by default: risky task keywords pause for Allow/Deny and mid-task sensitive actions call `request_approval`. Set `"safety": { "requireConfirmation": false }` for full access (no prompts). Stop remains the emergency cancel. |
 
-**Flow:** press **Super+D** → speak → pause ~1.4 s → HUD shows the current action while the agent reads the screen and acts step by step → final message appears in the HUD for a few seconds (or call `finish` for results). Omarchy Dive never pastes the transcript into the focused app.
+**Flow:** hold **Super+D** → speak → release **Super+D** → HUD shows the current action while the agent reads the screen and acts step by step → final message appears in the HUD for a few seconds (or call `finish` for results). Omarchy Dive never pastes the transcript into the focused app.
 
 ## Providers
 

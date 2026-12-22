@@ -199,6 +199,230 @@ describe("DiveDaemon", () => {
     }
   });
 
+  test("hold starts push-to-talk without silence watcher; release transcribes and runs task", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    hexState.next = { status: "ok", transcript: "open the browser" };
+    let watchers = 0;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => {
+        watchers += 1;
+        return { start: () => {}, stop: () => {} };
+      },
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () => async (transcript: string) => ({ finalMessage: "did " + transcript, steps: 1 }),
+    });
+    await daemon.start();
+    try {
+      const hold = await sendControlCommand(paths.controlSocket, "hold");
+      expect(hold.ok).toBe(true);
+      expect(hexState.starts).toBe(1);
+      expect(watchers).toBe(0);
+      expect(daemon.getState().phase).toBe("listening");
+
+      const release = await sendControlCommand(paths.controlSocket, "release");
+      expect(release.ok).toBe(true);
+      expect(release.message).toBe("Transcribing...");
+      await waitFor(
+        () => hexState.stops === 1 && daemon.getState().phase === "idle" && daemon.getState().message === "did open the browser",
+      );
+      expect(daemon.getState().transcript).toBe("open the browser");
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("release without hold does nothing; stop cancels hold so release does not run a task", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    let runs = 0;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () => async () => {
+        runs += 1;
+        return { finalMessage: "unexpected", steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      const idleRelease = await sendControlCommand(paths.controlSocket, "release");
+      expect(idleRelease.ok).toBe(true);
+      expect(idleRelease.message).toBe("Not listening.");
+      expect(hexState.starts).toBe(0);
+      expect(hexState.stops).toBe(0);
+
+      await sendControlCommand(paths.controlSocket, "hold");
+      expect(daemon.getState().phase).toBe("listening");
+      const stop = await sendControlCommand(paths.controlSocket, "stop");
+      expect(stop.ok).toBe(true);
+      await waitFor(() => hexState.cancels === 1);
+      const lateRelease = await sendControlCommand(paths.controlSocket, "release");
+      expect(lateRelease.message).toBe("Not listening.");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(hexState.stops).toBe(0);
+      expect(runs).toBe(0);
+      expect(daemon.getState().phase).toBe("idle");
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("release while Hex is still starting transcribes as soon as start completes", async () => {
+    const { dir, paths } = makePaths();
+    const deferred = makeDeferredHex();
+    let watchers = 0;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => {
+        watchers += 1;
+        return { start: () => {}, stop: () => {} };
+      },
+      config: noBarge(),
+      paths,
+      hex: deferred.hex,
+      sleep: async () => {},
+      createRunner: () => async (transcript: string) => ({ finalMessage: "did " + transcript, steps: 1 }),
+    });
+    await daemon.start();
+    try {
+      const holdPromise = sendControlCommand(paths.controlSocket, "hold");
+      await waitFor(() => deferred.pending() === 1 && deferred.state.starts === 1);
+      const release = await sendControlCommand(paths.controlSocket, "release");
+      expect(release.ok).toBe(true);
+      expect(release.message).toBe("Transcribing...");
+      deferred.resolveNext();
+      const hold = await holdPromise;
+      expect(hold.ok).toBe(true);
+      expect(hold.message).toBe("Transcribing...");
+      await waitFor(
+        () => deferred.state.stops === 1 && daemon.getState().phase === "idle" && daemon.getState().message === "did hello",
+      );
+      expect(deferred.state.ops).toEqual(["start", "stop"]);
+      expect(watchers).toBe(0);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("hold while working interrupts the task and release runs the new instruction", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    hexState.next = { status: "ok", transcript: "second task" };
+    const transcripts: string[] = [];
+    let signal1: AbortSignal | null = null;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () => async (transcript: string, signal: AbortSignal) => {
+        transcripts.push(transcript);
+        if (transcript === "first task") {
+          signal1 = signal;
+          return new Promise<AgentResult>((_resolve, reject) => {
+            signal.addEventListener("abort", () => {
+              const error = new Error("Aborted");
+              error.name = "AbortError";
+              reject(error);
+            });
+          });
+        }
+        return { finalMessage: "did " + transcript, steps: 1 };
+      },
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "first task" });
+      await waitFor(() => signal1 !== null && daemon.getState().phase === "working");
+      const hold = await sendControlCommand(paths.controlSocket, "hold");
+      expect(hold.ok).toBe(true);
+      expect(signal1!.aborted).toBe(true);
+      expect(hexState.starts).toBe(1);
+      expect(daemon.getState().phase).toBe("listening");
+
+      const release = await sendControlCommand(paths.controlSocket, "release");
+      expect(release.ok).toBe(true);
+      await waitFor(
+        () => daemon.getState().phase === "idle" && daemon.getState().message === "did second task",
+      );
+      expect(transcripts).toEqual(["first task", "second task"]);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("hold takes over toggle listening without restarting Hex and disables auto-stop", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    hexState.next = { status: "ok", transcript: "take over" };
+    const mic = makeControlledWatcher();
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => mic.create(),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () => async (transcript: string) => ({ finalMessage: "did " + transcript, steps: 1 }),
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, "listen");
+      expect(mic.created()).toBe(1);
+      expect(mic.hasSpeech()).toBe(false);
+      const hold = await sendControlCommand(paths.controlSocket, "hold");
+      expect(hold.ok).toBe(true);
+      expect(hexState.starts).toBe(1);
+      expect(mic.stops()).toBeGreaterThanOrEqual(1);
+
+      const release = await sendControlCommand(paths.controlSocket, "release");
+      expect(release.ok).toBe(true);
+      await waitFor(
+        () => hexState.stops === 1 && daemon.getState().phase === "idle" && daemon.getState().message === "did take over",
+      );
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("hold failure clears hold state so a later release is a no-op", async () => {
+    const { dir, paths } = makePaths();
+    const { hex, state: hexState } = makeHex();
+    hexState.failStart = true;
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      config: noBarge(),
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () => async () => ({ finalMessage: "unexpected", steps: 1 }),
+    });
+    await daemon.start();
+    try {
+      const hold = await sendControlCommand(paths.controlSocket, "hold");
+      expect(hold.ok).toBe(false);
+      expect(daemon.getState().phase).toBe("error");
+      const release = await sendControlCommand(paths.controlSocket, "release");
+      expect(release.ok).toBe(true);
+      expect(release.message).toBe("Not listening.");
+      expect(hexState.stops).toBe(0);
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("stop aborts a running task and resets state", async () => {
     const { dir, paths } = makePaths();
     const { hex } = makeHex();

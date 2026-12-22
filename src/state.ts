@@ -47,7 +47,7 @@ export interface DiveState {
 export type StatePatch = Partial<Omit<DiveState, "version" | "updatedAt">>;
 
 export interface ControlRequest {
-  cmd: "listen" | "stop" | "status" | "ask" | "confirm" | "deny" | "quick";
+  cmd: "listen" | "hold" | "release" | "stop" | "status" | "ask" | "confirm" | "deny" | "quick";
   text?: string;
   id?: string;
   mode?: "dictate" | "rewrite";
@@ -126,6 +126,8 @@ export async function startControlServer(
           if (
             !request ||
             (request.cmd !== "listen" &&
+              request.cmd !== "hold" &&
+              request.cmd !== "release" &&
               request.cmd !== "stop" &&
               request.cmd !== "status" &&
               request.cmd !== "ask" &&

@@ -76,6 +76,21 @@ describe("state", () => {
     }
   });
 
+  test("control server accepts hold and release commands", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "opendive-sock-"));
+    const socketPath = join(dir, "control.sock");
+    const server = await startControlServer(socketPath, (request) => ({ ok: true, seen: request.cmd }));
+    try {
+      const hold = await sendControlCommand(socketPath, "hold");
+      expect(hold).toMatchObject({ ok: true, seen: "hold" });
+      const release = await sendControlCommand(socketPath, "release");
+      expect(release).toMatchObject({ ok: true, seen: "release" });
+    } finally {
+      await server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("control server surfaces handler errors", async () => {
     const dir = mkdtempSync(join(tmpdir(), "opendive-sock-"));
     const socketPath = join(dir, "control.sock");

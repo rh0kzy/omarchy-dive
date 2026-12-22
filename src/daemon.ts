@@ -128,6 +128,8 @@ export class DiveDaemon {
   private server: ControlServer | null = null;
   private state: DiveState;
   private listening = false;
+  private holdActive = false;
+  private holdReleasePending = false;
   private seq = 0;
   private hexQueue: Promise<unknown> = Promise.resolve();
   private hexStarting = 0;
@@ -202,6 +204,7 @@ export class DiveDaemon {
     this.stopSpeaking();
     this.seq += 1;
     this.listening = false;
+    this.clearHold();
     this.bargeArmed = false;
     this.quickPending = null;
     this.stopVoiceWatcher();
@@ -305,6 +308,11 @@ export class DiveDaemon {
     }
   }
 
+  private clearHold(): void {
+    this.holdActive = false;
+    this.holdReleasePending = false;
+  }
+
   private queueHex<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.hexQueue.then(operation, operation);
     this.hexQueue = next.then(
@@ -374,6 +382,7 @@ export class DiveDaemon {
   private interruptForVoice(): void {
     this.seq += 1;
     this.stopSpeaking();
+    this.clearHold();
     const controller = this.taskAbort;
     this.taskAbort = null;
     this.bargeArmed = false;
@@ -421,6 +430,7 @@ export class DiveDaemon {
 
   private transcribeListening(): ControlResponse {
     this.listening = false;
+    this.clearHold();
     this.stopVoiceWatcher();
     const mySeq = ++this.seq;
     this.setState({
@@ -440,6 +450,8 @@ export class DiveDaemon {
       return { ok: true, phase: this.state.phase, state: this.state };
     }
     if (request.cmd === "listen") return this.beginListen();
+    if (request.cmd === "hold") return this.beginHold();
+    if (request.cmd === "release") return this.endHold();
     if (request.cmd === "stop") return this.stopAll();
     if (request.cmd === "ask") return this.ask(request.text);
     if (request.cmd === "confirm") return this.confirm(request.id);
@@ -458,6 +470,7 @@ export class DiveDaemon {
     const wasListening = this.listening;
     const hadPendingStart = this.hexStarting > 0;
     this.listening = false;
+    this.clearHold();
     this.stopVoiceWatcher();
     this.quickPending = null;
     this.disarmBargeIn();
@@ -521,9 +534,42 @@ export class DiveDaemon {
 
   private async beginListen(): Promise<ControlResponse> {
     if (this.listening) return this.transcribeListening();
+    this.clearHold();
+    return this.startListeningSession(false);
+  }
 
+  private async beginHold(): Promise<ControlResponse> {
+    if (this.holdActive) return { ok: true, message: "Listening..." };
+    this.holdReleasePending = false;
+    if (this.listening && !this.quickPending) {
+      // Already listening from toggle/dock/barge-in: take over as push-to-talk
+      // without restarting Hex, and stop silence auto-stop until key release.
+      this.stopSpeaking();
+      this.holdActive = true;
+      this.stopVoiceWatcher();
+      return { ok: true, message: "Listening..." };
+    }
+    const cancelActiveHex = this.listening;
+    this.holdActive = true;
+    return this.startListeningSession(true, cancelActiveHex);
+  }
+
+  private endHold(): ControlResponse {
+    if (!this.holdActive) return { ok: true, message: "Not listening." };
+    if (!this.listening) {
+      if (this.hexStarting > 0) {
+        this.holdReleasePending = true;
+        return { ok: true, message: "Transcribing..." };
+      }
+      this.clearHold();
+      return { ok: true, message: "Not listening." };
+    }
+    return this.transcribeListening();
+  }
+
+  private async startListeningSession(hold: boolean, cancelActiveHex = false): Promise<ControlResponse> {
     this.stopSpeaking();
-    const hadPendingStart = this.hexStarting > 0;
+    const hadPendingStart = this.hexStarting > 0 || cancelActiveHex;
     this.seq += 1;
     const mySeq = this.seq;
     this.pendingTask = null;
@@ -538,6 +584,7 @@ export class DiveDaemon {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (mySeq === this.seq) {
+        this.clearHold();
         this.setState({ phase: "error", error: message, message: undefined, action: undefined, annotations: [] });
         this.speak(message, "error");
       }
@@ -554,6 +601,13 @@ export class DiveDaemon {
       annotations: [],
       hideHud: false,
     });
+    if (hold) {
+      if (this.holdReleasePending) {
+        this.holdReleasePending = false;
+        return this.transcribeListening();
+      }
+      return { ok: true, message: "Listening..." };
+    }
     this.startVoiceWatcher();
     return { ok: true, message: "Listening..." };
   }
@@ -904,6 +958,7 @@ export class DiveDaemon {
     const wasActive = wasListening || wasBargeArmed || hadPendingStart || this.taskAbort !== null;
     this.stopSpeaking();
     this.listening = false;
+    this.clearHold();
     this.bargeArmed = false;
     this.quickPending = null;
     this.stopVoiceWatcher();
@@ -936,6 +991,7 @@ export class DiveDaemon {
       this.listening = false;
       void this.queueHex(() => this.hex.cancel()).catch(() => {});
     }
+    this.clearHold();
     this.stopVoiceWatcher();
     this.seq += 1;
     this.pendingTask = null;

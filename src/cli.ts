@@ -22,6 +22,8 @@ const HELP = [
   "Commands:",
   "  daemon            Run the Omarchy Dive daemon in the foreground",
   "  listen            Toggle Hex dictation to give Omarchy Dive an instruction",
+  "  hold              Start push-to-talk listening (used on Super+D key press)",
+  "  release           Finish push-to-talk listening and run the instruction (Super+D release)",
   "  ask <text>        Give Omarchy Dive a typed instruction (same as voice transcript)",
   "  confirm [id]      Approve a pending risky task/action",
   "  deny [id]         Deny a pending risky task/action",
@@ -133,7 +135,7 @@ export async function main(argv: string[]): Promise<number> {
         return 1;
       }
     }
-    if (command === "listen" || command === "stop") {
+    if (command === "listen" || command === "hold" || command === "release" || command === "stop") {
       const paths = getPaths();
       try {
         const result = await sendControlCommand(paths.controlSocket, command);
