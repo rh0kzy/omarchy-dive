@@ -153,6 +153,13 @@ describe("tools", () => {
     const invalid = await executeToolCall(call("request_approval", {}), ctx);
     expect(invalid.output).toContain("Error:");
     expect(invalid.approvalDenied).toBeUndefined();
+    expect(invalid.blocked).toBe(true);
+    const malformed = await executeToolCall(
+      { id: "c", type: "function", function: { name: "request_approval", arguments: "{oops" } },
+      ctx,
+    );
+    expect(malformed.output).toContain("Error:");
+    expect(malformed.blocked).toBe(true);
   });
 
   test("type, key, scroll, drag, open_app, wait dispatch safely", async () => {

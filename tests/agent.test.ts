@@ -323,6 +323,81 @@ describe("Agent safe batching", () => {
     expect(String(chatCalls[0].messages[0].content)).toMatch(/deterministic/i);
   });
 
+  test("malformed request_approval arguments fail closed and skip later calls", async () => {
+    const actuatorCalls: unknown[][] = [];
+    const fakeActuator = {
+      click: async (...args: unknown[]) => actuatorCalls.push(["click", ...args]),
+    } as unknown as Actuator;
+    const malformed: ToolCall = {
+      id: "a1",
+      type: "function",
+      function: { name: "request_approval", arguments: "{oops" },
+    };
+    const risky = call("click", { x: 10, y: 10 }, "a2");
+    const responses = [multiToolResult([malformed, risky]), toolResult(call("finish", { message: "blocked" }, "c3"))];
+    const chatCalls: any[] = [];
+    const agent = new Agent({
+      config: defaultConfig(),
+      token: "t",
+      actuator: fakeActuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      chat: (async (opts: { messages: any[] }) => {
+        chatCalls.push({ messages: JSON.parse(JSON.stringify(opts.messages)) });
+        return responses.shift();
+      }) as any,
+      sleep: async () => {},
+    });
+    const result = await agent.run("do risky thing", new AbortController().signal, {
+      onRequestApproval: async () => true,
+    });
+    expect(result.finalMessage).toBe("blocked");
+    expect(actuatorCalls).toEqual([]);
+    const toolMessages = chatCalls[1].messages.filter((m: any) => m.role === "tool");
+    expect(toolMessages).toHaveLength(2);
+    expect(toolMessages[0].content).toContain("Error:");
+    expect(toolMessages[1]).toMatchObject({
+      tool_call_id: "a2",
+      content: "Skipped: an earlier approval request in this batch was denied.",
+    });
+  });
+
+  test("rejecting request_approval hook fails closed and skips later calls", async () => {
+    const actuatorCalls: unknown[][] = [];
+    const fakeActuator = {
+      click: async (...args: unknown[]) => actuatorCalls.push(["click", ...args]),
+    } as unknown as Actuator;
+    const responses = [
+      multiToolResult([
+        call("request_approval", { action: "Delete draft" }, "a1"),
+        call("click", { x: 10, y: 10 }, "a2"),
+      ]),
+      toolResult(call("finish", { message: "blocked" }, "c3")),
+    ];
+    const chatCalls: any[] = [];
+    const agent = new Agent({
+      config: defaultConfig(),
+      token: "t",
+      actuator: fakeActuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      chat: (async (opts: { messages: any[] }) => {
+        chatCalls.push({ messages: JSON.parse(JSON.stringify(opts.messages)) });
+        return responses.shift();
+      }) as any,
+      sleep: async () => {},
+    });
+    const result = await agent.run("delete draft", new AbortController().signal, {
+      onRequestApproval: async () => {
+        throw new Error("approval UI failed");
+      },
+    });
+    expect(result.finalMessage).toBe("blocked");
+    expect(actuatorCalls).toEqual([]);
+    const toolMessages = chatCalls[1].messages.filter((m: any) => m.role === "tool");
+    expect(toolMessages).toHaveLength(2);
+    expect(toolMessages[0].content).toContain("approval UI failed");
+    expect(toolMessages[1].content).toContain("Skipped:");
+  });
+
   test("approved request_approval lets later calls in the same batch run", async () => {
     const actuatorCalls: unknown[][] = [];
     const fakeActuator = {
