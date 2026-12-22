@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { PLUGIN_ID, PLUGIN_REPO_URL, PLUGIN_VERSION } from "../src/plugin-meta";
 
@@ -56,5 +56,14 @@ describe("marketplace packaging metadata", () => {
       expect(existsSync(full)).toBe(true);
       expect(statSync(full).isFile()).toBe(true);
     }
+  });
+
+  test("root preview exists and matches marketplace limits", () => {
+    const preview = readdirSync(REPO).find((name) => /^preview\.(png|jpe?g|webp|avif|gif)$/i.test(name));
+    expect(preview).toBeDefined();
+    const full = join(REPO, String(preview));
+    expect(lstatSync(full).isSymbolicLink()).toBe(false);
+    expect(statSync(full).isFile()).toBe(true);
+    expect(statSync(full).size).toBeLessThanOrEqual(50 * 1024 * 1024);
   });
 });

@@ -35,13 +35,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          staging="$(mktemp -d)"
+          trap 'rm -rf "$staging"' EXIT
+          git archive HEAD | tar -x -C "$staging"
           if command -v omarchy >/dev/null 2>&1; then
-            staging="$(mktemp -d)"
-            trap 'rm -rf "$staging"' EXIT
-            cp -R manifest.json plugin "$staging/"
             omarchy plugin validate "$staging"
           else
-            bun run validate:plugin
+            bun run scripts/validate-plugin.ts "$staging"
           fi
       - name: Build source tarball and checksums
         shell: bash

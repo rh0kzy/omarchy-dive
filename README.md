@@ -13,6 +13,10 @@
 <h1 align="center">Omarchy Dive</h1>
 
 <p align="center">
+  <img src="preview.png" alt="Omarchy Dive preview — HUD listening, working, and final reply" width="720">
+</p>
+
+<p align="center">
   <strong>Voice-first, real-time computer-use assistant — built exclusively for Omarchy.</strong><br>
   Speak through Hex dictation. Watch the screen. Let your own AI provider move the mouse, click, type, annotate and finish the whole task.
 </p>
@@ -22,7 +26,7 @@
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
   <img alt="Bun 1.4+" src="https://img.shields.io/badge/Bun-1.4%2B-black?style=flat-square">
   <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/rh0kzy/omarchy-dive/ci.yml?branch=main&style=flat-square">
-  <img alt="Tests 317 passing" src="https://img.shields.io/badge/tests-317%20passing-brightgreen?style=flat-square">
+  <img alt="Tests 318 passing" src="https://img.shields.io/badge/tests-318%20passing-brightgreen?style=flat-square">
   <img alt="Plugin io.github.rh0kzy.omarchy-dive" src="https://img.shields.io/badge/plugin-io.github.rh0kzy.omarchy--dive-7d82d9?style=flat-square">
 </p>
 
