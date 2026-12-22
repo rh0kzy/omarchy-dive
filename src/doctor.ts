@@ -122,7 +122,7 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
     typeof Bun !== "undefined",
     typeof Bun !== "undefined" ? "Bun " + Bun.version : "Bun runtime not detected",
     true,
-    "curl -fsSL https://bun.sh/install | bash",
+    "omarchy pkg add bun",
   );
 
   const omarchy = await run("omarchy", ["version"], { timeoutMs: 5000 });

@@ -64,6 +64,10 @@ and pass automated compatibility validation + Automated Security Baseline, then 
 - QML imports: `import qs.Commons as Commons` and qualified `Commons.Color`, `Commons.Style`, `Commons.Translations`.
 - Forked process rules: daemon must remain single-instance; no credentials in argv/logs/state; no `sudo` in plugin runtime; no `curl|bash`.
 
+## Marketplace capabilities
+
+The marketplace Automated Security Baseline statically scans runtime files and the root README. This repository is expected to produce **no deterministic findings** (`curl-pipe-shell` was removed from `src/doctor.ts`; the launcher uses `omarchy pkg add bun`) but may report review-only capabilities: `installer` (`scripts/install.sh`, `scripts/uninstall.sh`, `src/setup.ts`), `package-manager` (`omarchy pkg add …` remediation strings), `service-management` (`ydotool.service` enable/check and legacy unit cleanup), and `privilege` (`usermod`/`sudo` guidance in `doctor` for ydotool input access). These are documented in the submission maintainer notes for exact-capability acceptance.
+
 ## Risks and mitigations
 
 - **Bun not installed on stock Omarchy** → README `omarchy pkg add bun`, `doctor` fix (replace curl-pipe fix), `bin/omarchy-dive` exits 127 with exact fix message; plugin HUD/service log it. Confirm whether to add a visible HUD error notice if backend fails to start (test fixture).
