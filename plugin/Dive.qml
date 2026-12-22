@@ -437,7 +437,7 @@ Item {
     onTriggered: if (!lockProbe.running) lockProbe.running = true
   }
 
-  ShellIpc {
+  Commons.ShellIpc {
     target: "dive"
     function refresh(): string {
       stateFile.reload()

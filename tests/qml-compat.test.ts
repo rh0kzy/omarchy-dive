@@ -33,6 +33,14 @@ describe("Qt 6.12 QML compatibility", () => {
     expect(violations).toEqual([]);
   });
 
+  test("QML entries qualify qs.Commons types such as ShellIpc", () => {
+    for (const file of QML_FILES) {
+      const qml = readQml(file);
+      expect(qml).not.toMatch(/(?<!Commons\.)\bShellIpc\s*\{/);
+    }
+    expect(readQml("plugin/Dive.qml")).toContain("Commons.ShellIpc {");
+  });
+
   test("QML entries use theme tokens and do not access authentication services", () => {
     for (const file of QML_FILES) {
       const qml = readQml(file);
