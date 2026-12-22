@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { executeToolCall, TOOL_SCHEMAS } from "../src/tools";
-import type { ToolContext } from "../src/tools";
 import type { Actuator } from "../src/actuator";
 import type { ToolCall } from "../src/chat";
+import type { ToolContext } from "../src/tools";
+import { executeToolCall, TOOL_SCHEMAS } from "../src/tools";
 
 function call(name: string, args: unknown): ToolCall {
   return { id: "call_1", type: "function", function: { name, arguments: JSON.stringify(args) } };
@@ -135,6 +135,17 @@ describe("tools", () => {
       ["drag", 80, 80, 160, 160, "left"],
       ["openApp", "google-chrome-stable", ["--new-window"]],
     ]);
+  });
+
+  test("wait schema and execution cap waits at 2000 ms", async () => {
+    const waitSchema = TOOL_SCHEMAS.find((t) => t.function.name === "wait");
+    const msSchema = (waitSchema?.function.parameters as any).properties.ms;
+    expect(msSchema.maximum).toBe(2000);
+    const { ctx } = makeCtx();
+    const tooLong = await executeToolCall(call("wait", { ms: 2001 }), ctx);
+    expect(tooLong.output).toContain("Error:");
+    const maxOk = await executeToolCall(call("wait", { ms: 2000 }), ctx);
+    expect(maxOk.output).toBe("Waited 2000 ms");
   });
 
   test("open_app forces Google Chrome for browser and web launches only", async () => {

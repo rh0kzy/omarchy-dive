@@ -1,8 +1,8 @@
 import { Actuator } from "./actuator";
+import { ChatMessage, chatCompletion, createAbortError, ToolCall } from "./chat";
 import { Config, ProviderName } from "./config";
-import { Annotation } from "./state";
 import { captureScreen, captureSettledScreen, Screenshot } from "./screen";
-import { chatCompletion, ChatMessage, createAbortError, ToolCall } from "./chat";
+import { Annotation } from "./state";
 import { executeToolCall, TOOL_SCHEMAS, ToolContext } from "./tools";
 
 export interface AgentTiming {
@@ -66,7 +66,8 @@ function systemPrompt(config: Config): string {
     "Coordinates passed to click, move_mouse, drag and annotate are pixels in the screenshot attached to the latest user message: (0,0) is the top-left, x grows right, y grows down.",
     "The screenshot may show annotations or a small HUD; never click your own HUD or annotations.",
     "Work step by step: call one or a few tools, inspect the new screenshot after they run, then continue.",
-    "If a screenshot note says the screen is still changing or looks like it is loading, call wait before acting.",
+    "The pointer moves instantly. Move_mouse is usually unnecessary because click already moves and clicks; prefer click directly, and never call wait after move_mouse.",
+    "Only call wait when the latest screenshot note says the screen is still changing or the UI visibly needs time; keep waits short (200-800 ms).",
     "In forms, commit each field before moving on: type the value, press Return or Tab to confirm the chip/field, then move to the next field (for Gmail recipients press Return after the address, then Tab to Subject). Never type two fields into one input.",
     'Always use Google Chrome with command "google-chrome-stable" for any browser, website, URL or web task; never launch chromium, firefox, omarchy-browser, xdg-open or another browser, and do not use an already-open Chromium window — open Google Chrome instead. Other browser commands are redirected to Google Chrome.',
     approvalLine,

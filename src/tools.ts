@@ -89,7 +89,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
     type: "function",
     function: {
       name: "click",
-      description: "Move the mouse to a point on the current screenshot and click a mouse button.",
+      description: "Move the mouse to a point on the current screenshot and click a mouse button in one step.",
       parameters: {
         type: "object",
         properties: { ...pointProps(), button: { type: "string", enum: [...MOUSE_BUTTONS], description: "Mouse button (default left)" } },
@@ -101,7 +101,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
     type: "function",
     function: {
       name: "move_mouse",
-      description: "Move the mouse pointer to a point on the current screenshot without clicking.",
+      description: "Move the mouse pointer instantly to a point on the current screenshot without clicking. Usually unnecessary before click; never follow it with wait.",
       parameters: { type: "object", properties: pointProps(), required: ["x", "y"] },
     },
   },
@@ -195,8 +195,8 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
     type: "function",
     function: {
       name: "wait",
-      description: "Wait a short time for the UI to settle (100 to 5000 ms).",
-      parameters: { type: "object", properties: { ms: { type: "integer", minimum: 100, maximum: 5000 } }, required: ["ms"] },
+      description: "Wait a short time only when the latest screenshot note says the screen is still changing or the UI needs time; never after move_mouse; prefer 200-800 ms.",
+      parameters: { type: "object", properties: { ms: { type: "integer", minimum: 100, maximum: 2000 } }, required: ["ms"] },
     },
   },
   {
@@ -457,7 +457,7 @@ export async function executeToolCall(call: ToolCall, ctx: ToolContext): Promise
         return { name, output: "Cleared annotations", finished: false };
       }
       case "wait": {
-        const ms = intArg(args, "ms", 100, 5000);
+        const ms = intArg(args, "ms", 100, 2000);
         await ctx.sleep(ms);
         return { name, output: "Waited " + String(ms) + " ms", finished: false };
       }

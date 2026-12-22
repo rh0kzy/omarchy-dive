@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { Agent, type AgentTiming } from "../src/agent";
 import type { Actuator } from "../src/actuator";
-import { defaultConfig } from "../src/config";
+import { Agent, type AgentTiming } from "../src/agent";
 import type { ChatResult, ToolCall } from "../src/chat";
+import { defaultConfig } from "../src/config";
 import type { Screenshot } from "../src/screen";
 
 const monitor = { name: "eDP-1", width: 1920, height: 1080, scale: 1.25, x: 0, y: 0, focused: true };
@@ -249,6 +249,28 @@ test("onUsage fires once per response with provider/model/usage, swallows hook e
   expect(throwing).toEqual({ finalMessage: "ok", steps: 1 });
 });
 
+});
+
+describe("Agent fast action guidance", () => {
+  test("prompt tells the model pointer moves are instant, avoid waits, and prefer click", async () => {
+    let system = "";
+    const agent = new Agent({
+      config: defaultConfig(),
+      token: "t",
+      actuator: {} as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      chat: (async (opts: { messages: Array<{ content: unknown }> }) => {
+        system = String(opts.messages[0].content ?? "");
+        return { content: "done", toolCalls: [], finishReason: "stop", assistantMessage: { role: "assistant", content: "done" } };
+      }) as any,
+      sleep: async () => {},
+    });
+    await agent.run("move and click", new AbortController().signal, {});
+    expect(system).toMatch(/pointer moves instantly/i);
+    expect(system).toMatch(/never call wait after move_mouse|never wait after move_mouse/i);
+    expect(system).toMatch(/prefer click/i);
+    expect(system).toMatch(/200.800 ms|200–800 ms/i);
+  });
 });
 
 describe("Agent safety gate", () => {
