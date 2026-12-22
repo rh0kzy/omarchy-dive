@@ -3,4 +3,12 @@ set -euo pipefail
 SCRIPT="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO_DIR="$(cd "$(dirname "$SCRIPT")/.." && pwd)"
 export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
-exec bun run "$REPO_DIR/src/cli.ts" "$@"
+BUN="${OMARCHY_DIVE_BUN:-}"
+if [[ -z "$BUN" ]]; then
+  BUN="$(command -v bun || true)"
+fi
+if [[ -z "$BUN" || ! -x "$BUN" ]]; then
+  echo "omarchy-dive: Bun is not installed. Install it with: omarchy pkg add bun" >&2
+  exit 127
+fi
+exec "$BUN" run "$REPO_DIR/src/cli.ts" "$@"

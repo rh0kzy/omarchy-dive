@@ -1,19 +1,20 @@
 import { spawn } from "node:child_process";
-import { appendAudit, type AuditEntry, summarizeToolCall } from "./audit";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { Agent, AgentHooks, AgentResult, AgentTiming } from "./agent";
 import { Actuator } from "./actuator";
-import { Config, getPaths, loadConfig, DivePaths } from "./config";
+import { Agent, AgentHooks, AgentResult, AgentTiming } from "./agent";
+import { type AuditEntry, appendAudit, summarizeToolCall } from "./audit";
+import { Config, DivePaths, getPaths, loadConfig } from "./config";
+import { acquireDaemonLock, DaemonAlreadyRunningError } from "./daemon-lock";
 import { HexAdapter, HexStopResult } from "./hex";
 import { MicWatcher, ParecMicWatcher } from "./mic";
 import { resolveProviderToken } from "./provider";
 import { cleanDictation, readSelectionText, rewriteDictation } from "./quick";
 import { detectRiskKeywords } from "./safety";
-import { isStopPhrase } from "./voice";
-import { LastTaskStatus, TaskUsageSummary, normalizeUsage, recordModelRequest, recordTask } from "./usage";
-import { EspeakTts, TtsSpeaker } from "./tts";
-import { ConfirmationRequest, ControlRequest, ControlResponse, makeState, DiveState, StatePatch, startControlServer, writeState } from "./state";
 import type { ControlServer } from "./state";
+import { ConfirmationRequest, ControlRequest, ControlResponse, DiveState, makeState, StatePatch, startControlServer, writeState } from "./state";
+import { EspeakTts, TtsSpeaker } from "./tts";
+import { LastTaskStatus, normalizeUsage, recordModelRequest, recordTask, TaskUsageSummary } from "./usage";
+import { isStopPhrase } from "./voice";
 
 export interface HexLike {
   start: () => Promise<void>;
@@ -1068,19 +1069,39 @@ function notifyShellState(_state: DiveState): void {
   }
 }
 
-export async function runDaemon(options: Partial<DaemonOptions> = {}): Promise<DiveDaemon> {
+export async function runDaemon(options: Partial<DaemonOptions> = {}): Promise<DiveDaemon | null> {
   const config = options.config ?? loadConfig(options.env ?? process.env);
+  const paths = options.paths ?? getPaths(options.env ?? process.env);
+  let lock: ReturnType<typeof acquireDaemonLock>;
+  try {
+    lock = acquireDaemonLock(paths.runtimeDir);
+  } catch (error) {
+    if (error instanceof DaemonAlreadyRunningError) {
+      console.error("omarchy-dive daemon: already running (pid " + String(error.pid) + ")");
+      return null;
+    }
+    throw error;
+  }
   const daemon = new DiveDaemon({ notifyPlugin: notifyShellState, ...options, config });
-  await daemon.start();
+  try {
+    await daemon.start();
+  } catch (error) {
+    lock.release();
+    throw error;
+  }
   console.log("omarchy-dive daemon listening on " + daemon.paths.controlSocket);
-  await new Promise<void>((resolve) => {
-    const stop = () => {
-      process.off("SIGINT", stop);
-      process.off("SIGTERM", stop);
-      daemon.close().then(resolve, resolve);
-    };
-    process.once("SIGINT", stop);
-    process.once("SIGTERM", stop);
-  });
+  try {
+    await new Promise<void>((resolve) => {
+      const stop = () => {
+        process.off("SIGINT", stop);
+        process.off("SIGTERM", stop);
+        daemon.close().then(resolve, resolve);
+      };
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
+  } finally {
+    lock.release();
+  }
   return daemon;
 }

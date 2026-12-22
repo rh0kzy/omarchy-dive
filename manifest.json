@@ -7,9 +7,10 @@
   "license": "MIT",
   "description": "Voice-first computer-use assistant for Omarchy using your own AI provider",
   "repository": "https://github.com/rh0kzy/omarchy-dive",
-  "kinds": ["panel"],
+  "kinds": ["panel", "service"],
   "keepLoaded": true,
   "entryPoints": {
-    "panel": "plugin/Dive.qml"
+    "panel": "plugin/Dive.qml",
+    "service": "plugin/Service.qml"
   }
 }

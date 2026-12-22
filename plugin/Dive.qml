@@ -17,6 +17,16 @@ Item {
   property var shell: null
 
   readonly property string statePath: Quickshell.env("OMARCHY_DIVE_STATE_PATH") || ((Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/omarchy-dive/state.json")
+  readonly property string pluginDir: decodeURIComponent(String(Qt.resolvedUrl(".")).replace(/^file:\/\//, "")).replace(/\/+$/, "")
+  readonly property string repoRoot: {
+    var slash = root.pluginDir.lastIndexOf("/")
+    return slash > 0 ? root.pluginDir.slice(0, slash) : root.pluginDir
+  }
+  readonly property string launcher: root.repoRoot + "/bin/omarchy-dive"
+
+  function backend(args) {
+    Quickshell.execDetached(["/bin/bash", root.launcher].concat(args))
+  }
   readonly property int orbSize: 96
   readonly property int pillTop: 80
   readonly property int pillHeight: 38
@@ -160,7 +170,7 @@ Item {
   }
 
   function setSetting(key, value) {
-    Quickshell.execDetached(["omarchy-dive", "settings", "set", String(key), String(value)])
+    root.backend(["settings", "set", String(key), String(value)])
   }
 
   function cycleCaptureMode() {
@@ -398,7 +408,7 @@ Item {
     function onSessionLockedChanged() {
       if (root.shell && root.shell.sessionLocked && root.lockWatchActive) {
         root.close()
-        Quickshell.execDetached(["omarchy-dive", "stop"])
+        root.backend(["stop"])
       }
     }
   }
@@ -414,7 +424,7 @@ Item {
       onStreamFinished: {
         if (text.trim() === "true" && root.lockWatchActive) {
           root.close()
-          Quickshell.execDetached(["omarchy-dive", "stop"])
+          root.backend(["stop"])
         }
       }
     }
@@ -440,6 +450,30 @@ Item {
     }
     function close(): string {
       root.close()
+      return "ok"
+    }
+    function hold(): string {
+      root.backend(["hold"])
+      return "ok"
+    }
+    function release(): string {
+      root.backend(["release"])
+      return "ok"
+    }
+    function listen(): string {
+      root.backend(["listen"])
+      return "ok"
+    }
+    function stop(): string {
+      root.backend(["stop"])
+      return "ok"
+    }
+    function quick(): string {
+      root.backend(["quick"])
+      return "ok"
+    }
+    function rewrite(): string {
+      root.backend(["quick", "--rewrite"])
       return "ok"
     }
     function settings(): string {
@@ -622,7 +656,7 @@ Item {
             MouseArea {
               anchors.fill: parent
               cursorShape: Qt.PointingHandCursor
-              onClicked: Quickshell.execDetached(["omarchy-dive", "confirm", root.confirmationId])
+              onClicked: root.backend(["confirm", root.confirmationId])
             }
           }
 
@@ -648,7 +682,7 @@ Item {
             MouseArea {
               anchors.fill: parent
               cursorShape: Qt.PointingHandCursor
-              onClicked: Quickshell.execDetached(["omarchy-dive", "deny", root.confirmationId])
+              onClicked: root.backend(["deny", root.confirmationId])
             }
           }
         }
@@ -712,7 +746,7 @@ Item {
             id: stopArea
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
-            onClicked: Quickshell.execDetached(["omarchy-dive", "stop"])
+            onClicked: root.backend(["stop"])
           }
         }
       }

@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
 import { readAudit } from "./audit";
-import { loadConfig, ConfigError, getPaths, ProviderName } from "./config";
+import { ConfigError, getPaths, loadConfig, ProviderName } from "./config";
+import { formatDoctor, runDoctor } from "./doctor";
 import { checkProvider } from "./provider";
 import { formatProviderList, listProviders, useProvider } from "./provider-cli";
-import { formatDoctor, runDoctor } from "./doctor";
 import {
-  formatSettingValue,
   formatSettingsList,
+  formatSettingValue,
   getSetting,
   listSettings,
   runSettingsInteractive,
