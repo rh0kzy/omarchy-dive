@@ -98,6 +98,8 @@ describe("installer", () => {
       const configHome = join(base, "xdg-config");
       mkdirSync(join(configHome, "opendive"), { recursive: true });
       writeFileSync(join(configHome, "opendive", "config.json"), JSON.stringify({ provider: "opencode", maxSteps: 12 }));
+      mkdirSync(join(home, ".config", "omarchy", "icons", "papercraft"), { recursive: true });
+      mkdirSync(join(home, ".config", "omarchy", "icons", "arcade"), { recursive: true });
       mkdirSync(join(home, ".config", "systemd", "user", "omarchy-dive-voice.service.d"), { recursive: true });
       writeFileSync(join(home, ".config", "systemd", "user", "omarchy-dive-voice.service"), "face");
       writeFileSync(join(home, ".config", "systemd", "user", "omarchy-dive-voice.service.d", "test.conf"), "[Service]");
