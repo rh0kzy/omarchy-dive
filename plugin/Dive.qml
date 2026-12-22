@@ -4,7 +4,6 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
-import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
@@ -390,16 +389,16 @@ Item {
     running: root.active && !Commons.Style.reduceMotion
     loops: Animation.Infinite
     onRunningChanged: if (!running) root.orbScale = 1.0
-    NumberAnimation { from: 0.975; to: 1.025; duration: Style.duration(root.phase === "listening" ? 780 : 1500); easing.type: Easing.InOutSine }
-    NumberAnimation { from: 1.025; to: 0.975; duration: Style.duration(root.phase === "listening" ? 780 : 1500); easing.type: Easing.InOutSine }
+    NumberAnimation { from: 0.975; to: 1.025; duration: Commons.Style.duration(root.phase === "listening" ? 780 : 1500); easing.type: Easing.InOutSine }
+    NumberAnimation { from: 1.025; to: 0.975; duration: Commons.Style.duration(root.phase === "listening" ? 780 : 1500); easing.type: Easing.InOutSine }
   }
 
   // Screensaver/About-inspired sheen: a soft diagonal glint crosses the D while active.
   SequentialAnimation on sheenT {
     running: root.active && !Commons.Style.reduceMotion
     loops: Animation.Infinite
-    NumberAnimation { from: -170; to: 110; duration: Style.duration(1400); easing.type: Easing.InOutQuad }
-    PauseAnimation { duration: Style.duration(2200) }
+    NumberAnimation { from: -170; to: 110; duration: Commons.Style.duration(1400); easing.type: Easing.InOutQuad }
+    PauseAnimation { duration: Commons.Style.duration(2200) }
   }
 
   Connections {
@@ -518,14 +517,14 @@ Item {
             target: hudRoot
             property: "opacity"
             to: 1
-            duration: Style.duration(160)
+            duration: Commons.Style.duration(160)
             easing.type: Easing.OutCubic
           }
           NumberAnimation {
             target: hudSlide
             property: "y"
             to: 0
-            duration: Style.duration(220)
+            duration: Commons.Style.duration(220)
             easing.type: Easing.OutQuint
           }
         }
@@ -604,8 +603,8 @@ Item {
 
         TextMetrics {
           id: labelMetrics
-          font.family: Style.font.family
-          font.pixelSize: Style.font.heading
+          font.family: Commons.Style.font.family
+          font.pixelSize: Commons.Style.font.heading
           font.weight: Font.DemiBold
           text: root.statusLabel
         }
@@ -619,8 +618,8 @@ Item {
           text: root.statusLabel
           textFormat: Text.PlainText
           color: Commons.Color.popups.text
-          font.family: Style.font.family
-          font.pixelSize: Style.font.heading
+          font.family: Commons.Style.font.family
+          font.pixelSize: Commons.Style.font.heading
           font.weight: Font.DemiBold
           renderType: Text.NativeRendering
         }
@@ -647,8 +646,8 @@ Item {
               text: strings.t("allow")
               textFormat: Text.PlainText
               color: Commons.Color.background
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
+              font.family: Commons.Style.font.family
+              font.pixelSize: Commons.Style.font.bodySmall
               font.weight: Font.DemiBold
               renderType: Text.NativeRendering
             }
@@ -673,8 +672,8 @@ Item {
               text: strings.t("deny")
               textFormat: Text.PlainText
               color: Commons.Color.popups.text
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
+              font.family: Commons.Style.font.family
+              font.pixelSize: Commons.Style.font.bodySmall
               font.weight: Font.DemiBold
               renderType: Text.NativeRendering
             }
@@ -703,8 +702,8 @@ Item {
             text: root.gearGlyph
             textFormat: Text.PlainText
             color: Commons.Color.popups.text
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
+            font.family: Commons.Style.font.family
+            font.pixelSize: Commons.Style.font.bodySmall
             renderType: Text.NativeRendering
           }
 
@@ -729,7 +728,7 @@ Item {
           scale: stopArea.pressed ? 0.92 : 1.0
           Behavior on scale {
             NumberAnimation {
-              duration: Style.duration(100)
+              duration: Commons.Style.duration(100)
               easing.type: Easing.OutCubic
             }
           }
@@ -774,8 +773,8 @@ Item {
             text: strings.t("settings.title")
             textFormat: Text.PlainText
             color: Commons.Color.popups.text
-            font.family: Style.font.family
-            font.pixelSize: Style.font.heading
+            font.family: Commons.Style.font.family
+            font.pixelSize: Commons.Style.font.heading
             font.weight: Font.DemiBold
             bottomPadding: 4
           }
@@ -920,7 +919,7 @@ Item {
             drawArrow(ctx, a, color, offsetX, offsetY)
           } else if (a.type === "text") {
             ctx.fillStyle = color
-            ctx.font = "600 " + Style.font.heading + "px " + Style.font.family
+            ctx.font = "600 " + Commons.Style.font.heading + "px " + Commons.Style.font.family
             ctx.fillText(String(a.text || ""), ax, ay - 8)
           }
           ctx.restore()
@@ -938,7 +937,7 @@ Item {
     width: parent ? parent.width : 0
     height: 30
     radius: 8
-    color: row.interactiveRow && rowMouse.containsMouse ? Style.hoverFill : "transparent"
+    color: row.interactiveRow && rowMouse.containsMouse ? Commons.Style.hoverFill : "transparent"
 
     Text {
       anchors.left: parent.left
@@ -949,8 +948,8 @@ Item {
       text: row.label
       textFormat: Text.PlainText
       color: Commons.Color.popups.text
-      font.family: Style.font.family
-      font.pixelSize: Style.font.caption
+      font.family: Commons.Style.font.family
+      font.pixelSize: Commons.Style.font.caption
       elide: Text.ElideRight
     }
 
@@ -964,8 +963,8 @@ Item {
       text: row.valueText
       textFormat: Text.PlainText
       color: row.interactiveRow ? Commons.Color.accent : Commons.Color.popups.text
-      font.family: Style.font.family
-      font.pixelSize: Style.font.caption
+      font.family: Commons.Style.font.family
+      font.pixelSize: Commons.Style.font.caption
       elide: Text.ElideMiddle
     }
 
@@ -987,7 +986,7 @@ Item {
     width: parent ? parent.width : 0
     height: 32
     radius: 8
-    color: toggleMouse.containsMouse ? Style.hoverFill : "transparent"
+    color: toggleMouse.containsMouse ? Commons.Style.hoverFill : "transparent"
 
     Text {
       anchors.left: parent.left
@@ -998,8 +997,8 @@ Item {
       text: toggleRow.label
       textFormat: Text.PlainText
       color: Commons.Color.popups.text
-      font.family: Style.font.family
-      font.pixelSize: Style.font.caption
+      font.family: Commons.Style.font.family
+      font.pixelSize: Commons.Style.font.caption
       elide: Text.ElideRight
     }
 
