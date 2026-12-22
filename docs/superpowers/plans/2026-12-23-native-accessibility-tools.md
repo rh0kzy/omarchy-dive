@@ -1,6 +1,6 @@
 # Native accessibility & browser tools — Implementation Plan
 
-> **For agentic workers:** Steps use checkbox (`- [ ]`) syntax. TDD, commit per task.
+> **For agentic workers:** Steps use checkbox (`- [x]`) syntax. TDD, commit per task.
 
 **Goal:** Add optional `computer_*` (omarchy agent computer, AT-SPI) and `browser_*` (omarchy agent browser) tools with config toggle, blocked-app guard, prompt guidance, and explicit screenshot/coordinate fallback errors.
 
@@ -47,11 +47,11 @@
   - `browser_press`: target required, role?, text?, enter?, confirm?.
 - `executeToolCall` default branch calls `executeNativeTool` with `{ run: ctx.run, blockedApps: ctx.blockedApps }`; `ToolContext` gains `run?: RunCommand; blockedApps?: string[]`.
 
-- [ ] **Step 1: Write failing tests** (`tests/native-tools.test.ts`, config/settings tests): schemas contain 7 tools; fake run args for controls/press/read/browser commands; enter without text error; blocked active window refuses; blocked query refuses; missing gi error includes `omarchy pkg add python-gobject at-spi2-core` + fallback; browser failure includes `google-chrome-stable` fallback; exit 3 hint; config default true/false parse/reject non-bool; settings set nativeTools false.
-- [ ] **Step 2: Run tests RED.**
-- [ ] **Step 3: Implement** config/settings/native-tools/tools wiring.
-- [ ] **Step 4: Run tests GREEN + full suite.**
-- [ ] **Step 5: Commit** `feat(tools): add native accessibility and browser tools`.
+- [x] **Step 1: Write failing tests** (`tests/native-tools.test.ts`, config/settings tests): schemas contain 7 tools; fake run args for controls/press/read/browser commands; enter without text error; blocked active window refuses; blocked query refuses; missing gi error includes `omarchy pkg add python-gobject at-spi2-core` + fallback; browser failure includes `google-chrome-stable` fallback; exit 3 hint; config default true/false parse/reject non-bool; settings set nativeTools false.
+- [x] **Step 2: Run tests RED.**
+- [x] **Step 3: Implement** config/settings/native-tools/tools wiring.
+- [x] **Step 4: Run tests GREEN + full suite.**
+- [x] **Step 5: Commit** `feat(tools): add native accessibility and browser tools`.
 
 ---
 
@@ -70,11 +70,11 @@
   - untrusted content warning for `computer_*`/`browser_*` text.
 - Tests: default prompt mentions computer/browser/fallback/untrusted; tools include native names by default; absent when `nativeTools: false`; full access prompt still lacks `request_approval`; existing Chrome prompt assertions still pass.
 
-- [ ] **Step 1: Write failing agent tests.**
-- [ ] **Step 2: Run RED.**
-- [ ] **Step 3: Implement prompt/filter/context wiring.**
-- [ ] **Step 4: Run GREEN + full suite.**
-- [ ] **Step 5: Commit** `feat(agent): prefer native accessibility and browser tools with fallback`.
+- [x] **Step 1: Write failing agent tests.**
+- [x] **Step 2: Run RED.**
+- [x] **Step 3: Implement prompt/filter/context wiring.**
+- [x] **Step 4: Run GREEN + full suite.**
+- [x] **Step 5: Commit** `feat(agent): prefer native accessibility and browser tools with fallback`.
 
 ---
 

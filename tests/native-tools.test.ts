@@ -164,7 +164,14 @@ describe("computer native tools", () => {
     const blockedRun = recorder([
       (cmd) => {
         if (cmd === "hyprctl") {
-          return { stdout: JSON.stringify({ class: "keepassxc", initialClass: "keepassxc", title: "KeePassXC" }) };
+          return {
+            stdout: JSON.stringify({
+              address: "0x999",
+              class: "keepassxc",
+              initialClass: "keepassxc",
+              title: "KeePassXC",
+            }),
+          };
         }
         return { stdout: "should not happen" };
       },
@@ -186,6 +193,128 @@ describe("computer native tools", () => {
     expect(unknown.output).toMatch(/blocked-app guard/i);
     expect(unknown.output).toMatch(/refused/i);
     expect(failedHyprctl.calls.some((c) => c.cmd === "omarchy")).toBe(false);
+  });
+
+  test("blocked-app guard resolves partial, title and address queries and refuses password managers", async () => {
+    for (const query of ["keepass", "Vault", "address:0x111", "0x111"]) {
+      let omarchyCalls = 0;
+      const run: RunCommand = async (cmd) => {
+        if (cmd === "hyprctl") {
+          return {
+            code: 0,
+            stdout: JSON.stringify([
+              { address: "0x111", class: "keepassxc", initialClass: "keepassxc", title: "Vault" },
+            ]),
+            stderr: "",
+            timedOut: false,
+          };
+        }
+        omarchyCalls += 1;
+        return { code: 0, stdout: "secret", stderr: "", timedOut: false };
+      };
+      const result = await executeToolCall(call("computer_read", { window: query }), makeCtx(run, ["keepassxc"]));
+      expect(result.output).toContain("Blocked app (keepassxc)");
+      expect(omarchyCalls).toBe(0);
+    }
+  });
+
+  test("blocked-app guard passes verified window address to prevent focus TOCTOU", async () => {
+    const calls: string[][] = [];
+    const run: RunCommand = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (cmd === "hyprctl" && args[0] === "activewindow") {
+        return {
+          code: 0,
+          stdout: JSON.stringify({ address: "0x222", class: "firefox", initialClass: "firefox", title: "Docs" }),
+          stderr: "",
+          timedOut: false,
+        };
+      }
+      if (cmd === "hyprctl" && args[0] === "clients") {
+        return {
+          code: 0,
+          stdout: JSON.stringify([
+            { address: "0x333", class: "firefox", initialClass: "firefox", title: "Docs" },
+            { address: "0x444", class: "keepassxc", initialClass: "keepassxc", title: "Vault" },
+          ]),
+          stderr: "",
+          timedOut: false,
+        };
+      }
+      if (cmd === "omarchy") return { code: 0, stdout: "ok", stderr: "", timedOut: false };
+      return { code: 1, stdout: "", stderr: "unexpected", timedOut: false };
+    };
+    const ctx = makeCtx(run, ["keepassxc"]);
+    const active = await executeToolCall(call("computer_read", {}), ctx);
+    expect(active.output).toBe("ok");
+    expect(calls.find((c) => c[0] === "omarchy")).toEqual([
+      "omarchy",
+      "agent",
+      "computer",
+      "read",
+      "--foreground",
+      "--window",
+      "0x222",
+    ]);
+    calls.length = 0;
+    const query = await executeToolCall(call("computer_controls", { window: "Doc" }), ctx);
+    expect(query.output).toBe("ok");
+    expect(calls.find((c) => c[0] === "omarchy")).toEqual([
+      "omarchy",
+      "agent",
+      "computer",
+      "controls",
+      "--foreground",
+      "--window",
+      "0x333",
+    ]);
+  });
+
+  test("nativeTools false rejects native calls even if emitted and leaves coordinate tools available", async () => {
+    const { run, calls } = recorder();
+    const ctx = { ...makeCtx(run), nativeTools: false };
+    const blocked = await executeToolCall(call("computer_read", {}), ctx);
+    expect(blocked.output).toContain("Error:");
+    expect(blocked.output).toMatch(/disabled|unknown/i);
+    expect(calls).toEqual([]);
+    const browserBlocked = await executeToolCall(call("browser_open", { url: "https://example.com" }), ctx);
+    expect(browserBlocked.output).toContain("Error:");
+    expect(calls).toEqual([]);
+    const click = await executeToolCall(
+      call("click", { x: 10, y: 10 }),
+      { ...ctx, actuator: { click: async () => {} } as unknown as Actuator },
+    );
+    expect(click.output).toContain("Clicked");
+  });
+
+  test("rejects leading-dash option values, '-' stdin text, and oversized error details are truncated", async () => {
+    const { run, calls } = recorder();
+    const ctx = makeCtx(run);
+    for (const [name, args] of [
+      ["computer_controls", { find: "-x" }],
+      ["computer_controls", { role: "-x" }],
+      ["computer_read", { window: "-x" }],
+      ["computer_press", { target: "Name", text: "-" }],
+      ["computer_press", { target: "Name", text: "-secret" }],
+      ["computer_press", { target: "Name", text: "  ", enter: true }],
+      ["browser_controls", { limit: 5001 }],
+      ["browser_controls", { find: "-x" }],
+      ["browser_press", { target: "Search", text: "-" }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      const result = await executeToolCall(call(name, args), ctx);
+      expect(result.output).toContain("Error:");
+    }
+    expect(calls).toEqual([]);
+
+    const huge = recorder([
+      { code: 3, stderr: "2 controls match:\n" + "x".repeat(30000) },
+      { code: 1, stderr: "failure: " + "y".repeat(30000) },
+    ]);
+    const ambiguous = await executeToolCall(call("computer_press", { target: "Save" }), makeCtx(huge.run));
+    expect(ambiguous.output).toContain("no unique match");
+    expect(ambiguous.output.length).toBeLessThan(5000);
+    const failure = await executeToolCall(call("computer_press", { target: "Save" }), makeCtx(huge.run));
+    expect(failure.output.length).toBeLessThan(5000);
   });
 
   test("long output is truncated safely", async () => {
@@ -260,10 +389,24 @@ describe("browser native tools", () => {
   test("invalid URL or empty target is rejected before spawning", async () => {
     const { run, calls } = recorder();
     const ctx = makeCtx(run);
-    const badUrl = await executeToolCall(call("browser_open", { url: "-x" }), ctx);
-    expect(badUrl.output).toContain("Error:");
+    for (const url of [
+      "-x",
+      "file:///etc/passwd",
+      "file:///home/aymen/.ssh/id_rsa",
+      "data:text/plain,hello",
+      "about:blank",
+      "chrome://settings",
+      "https://example.com/a b",
+    ]) {
+      const badUrl = await executeToolCall(call("browser_open", { url }), ctx);
+      expect(badUrl.output).toContain("Error:");
+    }
     const noTarget = await executeToolCall(call("browser_press", { target: "   " }), ctx);
     expect(noTarget.output).toContain("Error:");
     expect(calls).toEqual([]);
+    const bare = await executeToolCall(call("browser_open", { url: "example.com" }), makeCtx(recorder().run));
+    expect(bare.output).toBeDefined();
+    const local = await executeToolCall(call("browser_open", { url: "localhost:3000/app" }), makeCtx(recorder().run));
+    expect(local.output).toBeDefined();
   });
 });

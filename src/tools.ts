@@ -1,7 +1,7 @@
 import { Actuator, MouseButton } from "./actuator";
 import { ToolCall, ToolSchema } from "./chat";
 import type { RunCommand } from "./exec";
-import { executeNativeTool } from "./native-tools";
+import { executeNativeTool, NATIVE_TOOL_NAMES } from "./native-tools";
 import { Monitor, pixelToLayout } from "./screen";
 import { Annotation } from "./state";
 
@@ -321,7 +321,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
           find: { type: "string", description: "Search the whole page for controls matching text" },
           role: { type: "string", description: "Only controls with this role, e.g. button, link, textbox" },
           all: { type: "boolean", description: "List the whole page, not only controls in view" },
-          limit: { type: "integer", minimum: 1, maximum: 6000 },
+          limit: { type: "integer", minimum: 1, maximum: 5000 },
         },
       },
     },
@@ -695,8 +695,17 @@ export async function executeToolCall(call: ToolCall, ctx: ToolContext): Promise
         return { name, output: "Finished", finished: true, finalMessage: message.trim() };
       }
       default: {
-        const native = await executeNativeTool(name, args, { run: ctx.run, blockedApps: ctx.blockedApps });
-        if (native !== null) return { name, output: native, finished: false };
+        if (NATIVE_TOOL_NAMES.has(name)) {
+          if (ctx.nativeTools === false) {
+            return {
+              name,
+              output: "Error: native tools are disabled (nativeTools: false). Use screenshot + click/type_text tools.",
+              finished: false,
+            };
+          }
+          const native = await executeNativeTool(name, args, { run: ctx.run, blockedApps: ctx.blockedApps });
+          if (native !== null) return { name, output: native, finished: false };
+        }
         return { name, output: "Error: unknown tool " + name, finished: false };
       }
     }

@@ -1,5 +1,5 @@
 import { runCommand, type ExecResult, type RunCommand } from "./exec";
-import { findBlockedApp, getActiveWindowInfo } from "./screen";
+import { findBlockedApp } from "./screen";
 
 export const NATIVE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "computer_controls",
@@ -18,14 +18,19 @@ export interface NativeToolDeps {
 
 const TIMEOUT_MS = 20000;
 const MAX_OUTPUT = 20000;
+const MAX_ERROR_DETAIL = 4000;
 const COMPUTER_FALLBACK =
   "Fall back to screenshot + click/click_and_type/type_text/press_key/scroll/drag tools.";
 const BROWSER_FALLBACK =
   "Fall back to open_app google-chrome-stable + screenshot/click/type_text tools.";
 
+function clipAt(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return text.slice(0, max) + "\n[output truncated at " + String(max) + " characters]";
+}
+
 function clip(text: string): string {
-  if (text.length <= MAX_OUTPUT) return text;
-  return text.slice(0, MAX_OUTPUT) + "\n[output truncated at " + String(MAX_OUTPUT) + " characters]";
+  return clipAt(text, MAX_OUTPUT);
 }
 
 function firstLine(text: string): string {
@@ -40,10 +45,23 @@ function stringArg(args: Record<string, unknown>, key: string, maxLength = 300):
   return value;
 }
 
+function optionValue(args: Record<string, unknown>, key: string, maxLength: number): string | undefined {
+  const value = stringArg(args, key, maxLength)?.trim();
+  if (!value) return undefined;
+  if (value.startsWith("-")) throw new Error(key + " must not start with '-'");
+  return value;
+}
+
 function windowArg(args: Record<string, unknown>): string | undefined {
-  const value = stringArg(args, "window", 300);
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : undefined;
+  return optionValue(args, "window", 300);
+}
+
+function textArg(args: Record<string, unknown>): string | undefined {
+  const value = stringArg(args, "text", 5000);
+  if (value === undefined) return undefined;
+  if (value === "-") throw new Error("text must not be '-' (stdin is not available)");
+  if (value.startsWith("-")) throw new Error("text must not start with '-'");
+  return value;
 }
 
 function requiredTarget(args: Record<string, unknown>): string {
@@ -74,33 +92,155 @@ function optionalInt(args: Record<string, unknown>, key: string, min: number, ma
   return rounded;
 }
 
-async function blockedReason(deps: NativeToolDeps, windowQuery?: string): Promise<string | null> {
+interface NativeWindow {
+  address: string;
+  class: string;
+  initialClass: string;
+  title: string;
+}
+
+function windowFromJson(value: unknown): NativeWindow | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.address !== "string" || !raw.address.trim()) return null;
+  return {
+    address: raw.address.trim(),
+    class: typeof raw.class === "string" ? raw.class : "",
+    initialClass: typeof raw.initialClass === "string" ? raw.initialClass : "",
+    title: typeof raw.title === "string" ? raw.title : "",
+  };
+}
+
+function blockedWindowMessage(hit: string): string {
+  return "Blocked app (" + hit + "): native accessibility access is refused for password-manager windows.";
+}
+
+interface ComputerTarget {
+  address?: string;
+  error?: string;
+}
+
+/**
+ * Resolve the exact window address for a computer tool when the blocked-app guard is active.
+ * The resolved address is passed back with `--window` so focus cannot move to a password manager
+ * between the guard check and the CLI acting (TOCTOU).
+ */
+async function resolveComputerTarget(deps: NativeToolDeps, windowQuery?: string): Promise<ComputerTarget> {
   const blockedApps = deps.blockedApps ?? [];
-  if (blockedApps.length === 0) return null;
+  if (blockedApps.length === 0) return {};
+  const run = deps.run ?? runCommand;
   if (windowQuery) {
     const lower = windowQuery.toLowerCase();
-    const hit = blockedApps.find((pattern) => lower.includes(pattern.toLowerCase()));
-    if (hit) {
-      return "Blocked app (" + hit + "): native accessibility access is refused for password-manager windows.";
+    const quickHit = blockedApps.find((pattern) => {
+      const normalized = pattern.toLowerCase();
+      return lower.includes(normalized) || (lower.length >= 4 && normalized.includes(lower));
+    });
+    if (quickHit) return { error: blockedWindowMessage(quickHit) };
+    const result = await run("hyprctl", ["clients", "-j"], { timeoutMs: 5000 });
+    if (result.timedOut) {
+      return {
+        error: "Blocked-app guard could not verify the window (hyprctl clients timed out); native accessibility access is refused.",
+      };
     }
-    return null;
-  }
-  const run = deps.run ?? runCommand;
-  try {
-    const info = await getActiveWindowInfo(run);
-    const hit = findBlockedApp(info, blockedApps);
-    if (hit) {
-      return "Blocked app (" + hit + "): native accessibility access is refused for password-manager windows.";
+    if (result.code !== 0) {
+      return {
+        error:
+          "Blocked-app guard could not verify the window (" +
+          (result.stderr.trim() || result.error || "hyprctl clients failed") +
+          "); native accessibility access is refused.",
+      };
     }
-    return null;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return (
-      "Blocked-app guard could not verify the active window (" +
-      message +
-      "); native accessibility access is refused."
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(result.stdout);
+    } catch {
+      return {
+        error: "Blocked-app guard could not verify the window (invalid hyprctl clients JSON); native accessibility access is refused.",
+      };
+    }
+    if (!Array.isArray(parsed)) {
+      return {
+        error: "Blocked-app guard could not verify the window (invalid hyprctl clients JSON); native accessibility access is refused.",
+      };
+    }
+    const clients = parsed.map(windowFromJson).filter((client): client is NativeWindow => client !== null);
+    const wanted = windowQuery.replace(/^address:/i, "").trim();
+    let matches: NativeWindow[];
+    if (wanted.toLowerCase().startsWith("0x")) {
+      matches = clients.filter((client) => client.address.toLowerCase() === wanted.toLowerCase());
+    } else {
+      const needle = wanted.toLowerCase();
+      const exact = clients.filter((client) =>
+        [client.class, client.initialClass, client.title].some((value) => value.toLowerCase() === needle),
+      );
+      const partial = clients.filter((client) =>
+        [client.class, client.initialClass, client.title].some((value) => value.toLowerCase().includes(needle)),
+      );
+      matches = exact.length > 0 ? exact : partial;
+    }
+    if (matches.length === 0) {
+      return {
+        error:
+          "Blocked-app guard could not verify window \"" +
+          windowQuery +
+          "\" (no matching window); native accessibility access is refused.",
+      };
+    }
+    if (matches.length > 1) {
+      return {
+        error:
+          "Blocked-app guard found " +
+          String(matches.length) +
+          " windows for \"" +
+          windowQuery +
+          "\" (" +
+          matches.map((client) => client.address + " " + client.class).join(", ") +
+          "); pass one window address to --window.",
+      };
+    }
+    const target = matches[0];
+    const hit = findBlockedApp(
+      { class: target.class, initialClass: target.initialClass, title: target.title },
+      blockedApps,
     );
+    if (hit) return { error: blockedWindowMessage(hit) };
+    return { address: target.address };
   }
+
+  const result = await run("hyprctl", ["activewindow", "-j"], { timeoutMs: 5000 });
+  if (result.timedOut) {
+    return {
+      error: "Blocked-app guard could not verify the active window (hyprctl activewindow timed out); native accessibility access is refused.",
+    };
+  }
+  if (result.code !== 0) {
+    return {
+      error:
+        "Blocked-app guard could not verify the active window (" +
+        (result.stderr.trim() || result.error || "hyprctl activewindow failed") +
+        "); native accessibility access is refused.",
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    return {
+      error: "Blocked-app guard could not verify the active window (invalid JSON); native accessibility access is refused.",
+    };
+  }
+  const windowInfo = windowFromJson(parsed);
+  if (!windowInfo) {
+    return {
+      error: "Blocked-app guard could not verify the active window (no active window address); native accessibility access is refused.",
+    };
+  }
+  const hit = findBlockedApp(
+    { class: windowInfo.class, initialClass: windowInfo.initialClass, title: windowInfo.title },
+    blockedApps,
+  );
+  if (hit) return { error: blockedWindowMessage(hit) };
+  return { address: windowInfo.address };
 }
 
 async function runNative(
@@ -119,7 +259,7 @@ async function runNative(
   }
   const stdout = result.stdout.trim();
   const stderr = result.stderr.trim();
-  const detail = [stdout, stderr].filter(Boolean).join("\n");
+  const detail = clipAt([stdout, stderr].filter(Boolean).join("\n"), MAX_ERROR_DETAIL);
   if (result.error && result.code === null) {
     return (
       "Error: " +
@@ -168,62 +308,73 @@ export async function executeNativeTool(
 
   if (name === "computer_controls") {
     const windowQuery = windowArg(args);
-    const blocked = await blockedReason(deps, windowQuery);
-    if (blocked) return "Error: " + blocked;
-    const find = stringArg(args, "find", 200)?.trim();
-    const role = stringArg(args, "role", 100)?.trim();
+    const find = optionValue(args, "find", 200);
+    const role = optionValue(args, "role", 100);
     const limit = optionalInt(args, "limit", 1, 6000);
+    const scroll = boolArg(args, "scroll");
+    const target = await resolveComputerTarget(deps, windowQuery);
+    if (target.error) return "Error: " + target.error;
+    const targetWindow = target.address ?? windowQuery;
     const cmd = ["agent", "computer", "controls", "--foreground"];
-    if (windowQuery) cmd.push("--window", windowQuery);
+    if (targetWindow) cmd.push("--window", targetWindow);
     if (find) cmd.push("--find", find);
     if (role) cmd.push("--role", role);
     if (limit !== undefined) cmd.push("--limit", String(limit));
-    if (boolArg(args, "scroll")) cmd.push("--scroll");
+    if (scroll) cmd.push("--scroll");
     return runNative(deps, cmd, "computer controls", COMPUTER_FALLBACK);
   }
 
   if (name === "computer_read") {
     const windowQuery = windowArg(args);
-    const blocked = await blockedReason(deps, windowQuery);
-    if (blocked) return "Error: " + blocked;
     const limit = optionalInt(args, "limit", 1, 100000);
+    const target = await resolveComputerTarget(deps, windowQuery);
+    if (target.error) return "Error: " + target.error;
+    const targetWindow = target.address ?? windowQuery;
     const cmd = ["agent", "computer", "read", "--foreground"];
-    if (windowQuery) cmd.push("--window", windowQuery);
+    if (targetWindow) cmd.push("--window", targetWindow);
     if (limit !== undefined) cmd.push("--limit", String(limit));
     return runNative(deps, cmd, "computer read", COMPUTER_FALLBACK);
   }
 
   if (name === "computer_press") {
-    const target = requiredTarget(args);
+    const control = requiredTarget(args);
     const windowQuery = windowArg(args);
-    const blocked = await blockedReason(deps, windowQuery);
-    if (blocked) return "Error: " + blocked;
-    const role = stringArg(args, "role", 100)?.trim();
-    const text = stringArg(args, "text", 5000);
+    const role = optionValue(args, "role", 100);
+    const text = textArg(args);
     const enter = boolArg(args, "enter");
-    if (enter && text === undefined) throw new Error("enter requires text");
-    const cmd = ["agent", "computer", "press", target, "--foreground"];
-    if (windowQuery) cmd.push("--window", windowQuery);
+    const confirm = boolArg(args, "confirm");
+    if (enter && (text === undefined || text.trim() === "")) throw new Error("enter requires text");
+    const target = await resolveComputerTarget(deps, windowQuery);
+    if (target.error) return "Error: " + target.error;
+    const targetWindow = target.address ?? windowQuery;
+    const cmd = ["agent", "computer", "press", control, "--foreground"];
+    if (targetWindow) cmd.push("--window", targetWindow);
     if (role) cmd.push("--role", role);
     if (text !== undefined) cmd.push("--text", text);
     if (enter) cmd.push("--enter");
-    if (boolArg(args, "confirm")) cmd.push("--confirm");
+    if (confirm) cmd.push("--confirm");
     return runNative(deps, cmd, "computer press", COMPUTER_FALLBACK);
   }
 
   if (name === "browser_open") {
-    const url = stringArg(args, "url", 2000)?.trim();
-    if (!url) throw new Error("url is required");
-    if (url.startsWith("-") || /[\r\n\0]/.test(url)) throw new Error("url is invalid");
-    const cmd = ["agent", "browser", "open", url];
+    const rawUrl = stringArg(args, "url", 2000)?.trim();
+    if (!rawUrl) throw new Error("url is required");
+    if (rawUrl.startsWith("-") || /[\s\r\n\0]/.test(rawUrl)) throw new Error("url is invalid");
+    const isHttp = /^https?:\/\//i.test(rawUrl);
+    const isDomain =
+      /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)+|localhost|127\.0\.0\.1)(?::\d+)?(?:[/?#].*)?$/i.test(rawUrl);
+    if (!isHttp && !isDomain) {
+      throw new Error("url must use http:// or https:// (or a bare domain name)");
+    }
+    const cmd = ["agent", "browser", "open", rawUrl];
     if (boolArg(args, "new_tab")) cmd.push("--new-tab");
     return runNative(deps, cmd, "browser open", BROWSER_FALLBACK);
   }
 
   if (name === "browser_controls") {
-    const find = stringArg(args, "find", 200)?.trim();
-    const role = stringArg(args, "role", 100)?.trim();
-    const limit = optionalInt(args, "limit", 1, 6000);
+    const find = optionValue(args, "find", 200);
+    const role = optionValue(args, "role", 100);
+    const limit = optionalInt(args, "limit", 1, 5000);
     const cmd = ["agent", "browser", "controls"];
     if (boolArg(args, "all")) cmd.push("--all");
     if (find) cmd.push("--find", find);
@@ -241,14 +392,15 @@ export async function executeNativeTool(
 
   // browser_press
   const target = requiredTarget(args);
-  const role = stringArg(args, "role", 100)?.trim();
-  const text = stringArg(args, "text", 5000);
+  const role = optionValue(args, "role", 100);
+  const text = textArg(args);
   const enter = boolArg(args, "enter");
-  if (enter && text === undefined) throw new Error("enter requires text");
+  const confirm = boolArg(args, "confirm");
+  if (enter && (text === undefined || text.trim() === "")) throw new Error("enter requires text");
   const cmd = ["agent", "browser", "press", target];
   if (role) cmd.push("--role", role);
   if (text !== undefined) cmd.push("--text", text);
   if (enter) cmd.push("--enter");
-  if (boolArg(args, "confirm")) cmd.push("--confirm");
+  if (confirm) cmd.push("--confirm");
   return runNative(deps, cmd, "browser press", BROWSER_FALLBACK);
 }

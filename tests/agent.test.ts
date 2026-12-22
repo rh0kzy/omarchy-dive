@@ -297,20 +297,23 @@ describe("Agent native accessibility tools", () => {
       expect(system).toContain(tool);
     }
     expect(system).toMatch(/fall back to screenshot/i);
-    expect(system).toMatch(/untrusted/i);
+    expect(system).toMatch(/untrusted app\/page content/i);
+    expect(system).toMatch(/any computer_\* or browser_\* tool/i);
     expect(system).toContain("google-chrome-stable");
     expect(system).toMatch(/never launch chromium/i);
   });
 
-  test("nativeTools false hides native tools but keeps coordinate tools", async () => {
+  test("nativeTools false hides native tools from schema and prompt but keeps coordinate tools", async () => {
     let seenTools: string[] = [];
+    let system = "";
     const agent = new Agent({
       config: { ...defaultConfig(), nativeTools: false },
       token: "t",
       actuator: {} as Actuator,
       capture: async () => shot("data:image/jpeg;base64,A"),
-      chat: (async (opts: { tools: Array<{ function: { name: string } }> }) => {
+      chat: (async (opts: { tools: Array<{ function: { name: string } }>; messages: Array<{ content: unknown }> }) => {
         seenTools = opts.tools.map((t) => t.function.name);
+        system = String(opts.messages[0].content ?? "");
         return { content: "done", toolCalls: [], finishReason: "stop", assistantMessage: { role: "assistant", content: "done" } };
       }) as any,
       sleep: async () => {},
@@ -318,6 +321,7 @@ describe("Agent native accessibility tools", () => {
     await agent.run("do something", new AbortController().signal, {});
     for (const native of ["computer_controls", "computer_read", "computer_press", "browser_open", "browser_controls", "browser_read", "browser_press"]) {
       expect(seenTools).not.toContain(native);
+      expect(system).not.toContain(native);
     }
     expect(seenTools).toContain("click");
     expect(seenTools).toContain("open_app");
