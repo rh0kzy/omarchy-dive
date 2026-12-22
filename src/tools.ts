@@ -89,11 +89,32 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
     type: "function",
     function: {
       name: "click",
-      description: "Move the mouse to a point on the current screenshot and click a mouse button in one step.",
+      description: "Move the mouse to a point on the current screenshot and click a mouse button in one step. Set clicks to 2 for a double-click.",
       parameters: {
         type: "object",
-        properties: { ...pointProps(), button: { type: "string", enum: [...MOUSE_BUTTONS], description: "Mouse button (default left)" } },
+        properties: {
+          ...pointProps(),
+          button: { type: "string", enum: [...MOUSE_BUTTONS], description: "Mouse button (default left)" },
+          clicks: { type: "integer", enum: [1, 2], description: "1 for a single click (default), 2 for a double-click" },
+        },
         required: ["x", "y"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "click_and_type",
+      description: "Click a point, type text into the focused field, and optionally press Enter or Tab to commit — one step for form fields.",
+      parameters: {
+        type: "object",
+        properties: {
+          ...pointProps(),
+          text: { type: "string", description: "Text to type after clicking" },
+          button: { type: "string", enum: [...MOUSE_BUTTONS], description: "Mouse button (default left)" },
+          commit: { type: "string", enum: ["none", "enter", "tab"], description: "Key to press after typing (default none)" },
+        },
+        required: ["x", "y", "text"],
       },
     },
   },
@@ -327,9 +348,48 @@ export async function executeToolCall(call: ToolCall, ctx: ToolContext): Promise
         const x = intArg(args, "x", 0, ctx.screenshotWidth - 1);
         const y = intArg(args, "y", 0, ctx.screenshotHeight - 1);
         const button = buttonArg(args);
+        const clicksValue = args.clicks ?? 1;
+        if (clicksValue !== 1 && clicksValue !== 2) throw new Error("clicks must be 1 or 2");
+        const clicks = clicksValue as 1 | 2;
+        const p = layoutPoint(ctx, x, y);
+        if (clicks === 2) await ctx.actuator.click(p.x, p.y, button, 2);
+        else await ctx.actuator.click(p.x, p.y, button);
+        return { name, output: "Clicked " + button + " at screenshot (" + String(x) + "," + String(y) + "), layout (" + String(p.x) + "," + String(p.y) + ")", finished: false };
+      }
+      case "click_and_type": {
+        const x = intArg(args, "x", 0, ctx.screenshotWidth - 1);
+        const y = intArg(args, "y", 0, ctx.screenshotHeight - 1);
+        const text = optionalString(args, "text", 5000);
+        if (text === undefined) throw new Error("text is required");
+        const button = buttonArg(args);
+        const commit = args.commit ?? "none";
+        if (commit !== "none" && commit !== "enter" && commit !== "tab") {
+          throw new Error("commit must be none, enter or tab");
+        }
         const p = layoutPoint(ctx, x, y);
         await ctx.actuator.click(p.x, p.y, button);
-        return { name, output: "Clicked " + button + " at screenshot (" + String(x) + "," + String(y) + "), layout (" + String(p.x) + "," + String(p.y) + ")", finished: false };
+        await ctx.actuator.type(text);
+        if (commit === "enter") await ctx.actuator.key("return");
+        else if (commit === "tab") await ctx.actuator.key("tab");
+        return {
+          name,
+          output:
+            "Clicked " +
+            button +
+            " at screenshot (" +
+            String(x) +
+            "," +
+            String(y) +
+            "), layout (" +
+            String(p.x) +
+            "," +
+            String(p.y) +
+            ") and typed " +
+            String(text.length) +
+            " characters" +
+            (commit === "none" ? "" : " and pressed " + commit),
+          finished: false,
+        };
       }
       case "move_mouse": {
         const x = intArg(args, "x", 0, ctx.screenshotWidth - 1);

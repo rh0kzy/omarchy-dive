@@ -45,6 +45,25 @@ describe("Actuator", () => {
     expect(calls[1].args).toEqual(["click", "0xC0"]);
   });
 
+  test("double click moves once and clicks twice with a short gap", async () => {
+    const sleeps: number[] = [];
+    const { run, calls } = runRecorder();
+    const actuator = new Actuator({
+      run,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    await actuator.click(1150, 443, "left", 2);
+    expect(calls.map((c) => [c.cmd, c.args])).toEqual([
+      ["hyprctl", ["dispatch", "hl.dsp.cursor.move({x=1150, y=443})"]],
+      ["ydotool", ["click", "0xC0"]],
+      ["ydotool", ["click", "0xC0"]],
+    ]);
+    expect(sleeps).toEqual([80]);
+    await expect(actuator.click(1, 2, "left", 3 as 1 | 2)).rejects.toThrow(/clicks/);
+  });
+
   test("right click and drag use the right button codes", async () => {
     const { run, calls } = runRecorder();
     const actuator = new Actuator({ run, sleep: async () => {} });

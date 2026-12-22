@@ -270,6 +270,8 @@ describe("Agent fast action guidance", () => {
     expect(system).toMatch(/never call wait after move_mouse|never wait after move_mouse/i);
     expect(system).toMatch(/prefer click/i);
     expect(system).toMatch(/200.800 ms|200–800 ms/i);
+    expect(system).toContain("click_and_type");
+    expect(system).toMatch(/double-click|clicks: 2|clicks.*2/i);
   });
 });
 

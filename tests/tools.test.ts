@@ -49,6 +49,41 @@ describe("tools", () => {
     expect(calls[0]).toEqual(["click", 768, 432, "left"]);
   });
 
+  test("click supports double-click and click_and_type composes form entry", async () => {
+    const { ctx, calls } = makeCtx();
+    const clickSchema = TOOL_SCHEMAS.find((t) => t.function.name === "click");
+    expect((clickSchema?.function.parameters as any).properties.clicks.enum).toEqual([1, 2]);
+    expect(TOOL_SCHEMAS.map((t) => t.function.name)).toContain("click_and_type");
+
+    const single = await executeToolCall(call("click", { x: 960, y: 540, button: "left" }), ctx);
+    expect(single.output).toContain("Clicked left");
+    const double = await executeToolCall(call("click", { x: 960, y: 540, clicks: 2 }), ctx);
+    expect(double.output).toContain("Clicked left");
+    expect(calls).toEqual([
+      ["click", 768, 432, "left"],
+      ["click", 768, 432, "left", 2],
+    ]);
+    const badClicks = await executeToolCall(call("click", { x: 1, y: 2, clicks: 3 }), ctx);
+    expect(badClicks.output).toContain("Error:");
+
+    calls.length = 0;
+    const tab = await executeToolCall(call("click_and_type", { x: 960, y: 540, text: "hello", commit: "tab" }), ctx);
+    expect(tab.output).toContain("typed 5 characters");
+    expect(tab.output).toContain("tab");
+    const enter = await executeToolCall(call("click_and_type", { x: 960, y: 540, text: "world", commit: "enter" }), ctx);
+    expect(enter.output).toContain("enter");
+    expect(calls).toEqual([
+      ["click", 768, 432, "left"],
+      ["type", "hello"],
+      ["key", "tab"],
+      ["click", 768, 432, "left"],
+      ["type", "world"],
+      ["key", "return"],
+    ]);
+    const badCommit = await executeToolCall(call("click_and_type", { x: 1, y: 2, text: "x", commit: "space" }), ctx);
+    expect(badCommit.output).toContain("Error:");
+  });
+
   test("annotate converts circle/arrow/text coordinates and clears", async () => {
     const { ctx, notifications, annotations } = makeCtx();
     await executeToolCall(call("annotate", { type: "circle", x: 960, y: 540, radius: 50 }), ctx);

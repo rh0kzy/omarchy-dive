@@ -151,11 +151,16 @@ export class Actuator {
     await this.must("hyprctl", ["dispatch", "hl.dsp.cursor.move({x=" + String(px) + ", y=" + String(py) + "})"], { timeoutMs: 5000 });
   }
 
-  async click(x: number, y: number, button: MouseButton = "left"): Promise<void> {
+  async click(x: number, y: number, button: MouseButton = "left", clicks: 1 | 2 = 1): Promise<void> {
     const codes = BUTTONS[button];
     if (!codes) throw new Error("unknown mouse button: " + String(button));
+    if (clicks !== 1 && clicks !== 2) throw new Error("clicks must be 1 or 2");
     await this.moveTo(x, y);
     await this.must("ydotool", ["click", codes.click], { timeoutMs: 5000 });
+    if (clicks === 2) {
+      await this.sleep(80);
+      await this.must("ydotool", ["click", codes.click], { timeoutMs: 5000 });
+    }
   }
 
   async type(text: string): Promise<void> {

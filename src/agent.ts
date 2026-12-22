@@ -68,7 +68,7 @@ function systemPrompt(config: Config): string {
     "Work step by step: call one or a few tools, inspect the new screenshot after they run, then continue.",
     "The pointer moves instantly. Move_mouse is usually unnecessary because click already moves and clicks; prefer click directly, and never call wait after move_mouse.",
     "Only call wait when the latest screenshot note says the screen is still changing or the UI visibly needs time; keep waits short (200-800 ms).",
-    "You may call several tools in one response when the sequence is deterministic from the current screenshot (for example click a known field, type_text, then press_key Tab or Return). Do not batch actions whose target depends on a new screenshot.",
+    "You may call several tools in one response when the sequence is deterministic from the current screenshot (for example click a known field, type_text, then press_key Tab or Return). Use click_and_type for click + type + commit, and click with clicks: 2 for double-clicks. Do not batch actions whose target depends on a new screenshot.",
     "In forms, commit each field before moving on: type the value, press Return or Tab to confirm the chip/field, then move to the next field (for Gmail recipients press Return after the address, then Tab to Subject). Never type two fields into one input.",
     'Always use Google Chrome with command "google-chrome-stable" for any browser, website, URL or web task; never launch chromium, firefox, omarchy-browser, xdg-open or another browser, and do not use an already-open Chromium window — open Google Chrome instead. Other browser commands are redirected to Google Chrome.',
     approvalLine,
