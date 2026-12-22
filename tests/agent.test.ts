@@ -517,6 +517,41 @@ describe("Agent non-visual tool recapture skip", () => {
     expect(images).toHaveLength(1);
   });
 
+  test("browser tools skip desktop recapture and use native browser output", async () => {
+    let afterCalls = 0;
+    const chatCalls: any[] = [];
+    const responses = [
+      toolResult(call("browser_open", { url: "https://example.com" })),
+      toolResult(call("finish", { message: "opened" }, "c2")),
+    ];
+    const agent = new Agent({
+      config: { ...defaultConfig(), maxSteps: 4 },
+      token: "t",
+      actuator: {} as unknown as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,INITIAL"),
+      captureAfterAction: async () => {
+        afterCalls += 1;
+        throw new Error("should not recapture desktop after browser tool");
+      },
+      run: (async (cmd: string, args: string[]) => {
+        expect(cmd).toBe("omarchy");
+        expect(args[0]).toBe("agent");
+        expect(args[1]).toBe("browser");
+        return { code: 0, stdout: 'page "Example Domain" https://example.com/', stderr: "", timedOut: false };
+      }) as any,
+      chat: (async (opts: { messages: any[] }) => {
+        chatCalls.push({ messages: JSON.parse(JSON.stringify(opts.messages)) });
+        return responses.shift();
+      }) as any,
+      sleep: async () => {},
+    });
+    const result = await agent.run("open example", new AbortController().signal, {});
+    expect(result.finalMessage).toBe("opened");
+    expect(afterCalls).toBe(0);
+    const toolMessages = chatCalls[1].messages.filter((m: any) => m.role === "tool");
+    expect(toolMessages[0].content).toContain("Example Domain");
+  });
+
   test("mixed move_mouse and click batch still recaptures once", async () => {
     let afterCalls = 0;
     const calls = [call("move_mouse", { x: 10, y: 10 }, "a1"), call("click", { x: 20, y: 20 }, "a2")];

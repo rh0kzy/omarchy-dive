@@ -249,3 +249,14 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
 - Validation: `bun test` **337 pass, 0 fail**; `bun run typecheck`, `lint`, `format:check`, clean-archive `omarchy plugin validate`, `qmllint` all clean.
 - Isolated live smoke (temporary runtime/config, model unchanged `deepseek-v4.1-flash`, `voice.bargeIn=false` to avoid mic interference, installed released plugin untouched): `ask "Move the mouse pointer to the center of the screen and then call finish with the message done."` → 2 steps, **5.78 s total** (`modelMs` 5676, `captureMs` 76, `settleMs` 0, `toolsMs` 19); audit shows `move_mouse` at 23:25:48.452 then `finish` at 23:25:51.003 — no `wait` call and no post-move recapture (settleMs 0).
 - Note: model latency still dominates (`modelMs` ~5.7 s for 2 decisions); benchmark earlier showed `deepseek-v4.1-flash-fast` much faster but model intentionally unchanged per user request.
+
+## Native accessibility & browser fast path (2026-12-23, local branch `feat/faster-actions`)
+
+- Added optional native tools (config `nativeTools`, default `true`; `false` hides them):
+  - `computer_controls`, `computer_read`, `computer_press` over `omarchy agent computer --foreground` (read/press/fill controls by name via AT-SPI).
+  - `browser_open`, `browser_controls`, `browser_read`, `browser_press` over `omarchy agent browser` (Omarchy's hidden Chromium profile).
+- Safety/fallback: computer tools enforce `safety.blockedApps` (active-window check via `hyprctl activewindow -j`, fail closed if unverifiable; explicit blocked window queries refused); all failures include actionable fallback guidance (screenshot + click/type/scroll/drag for computer; `open_app google-chrome-stable` + screenshots for browser); missing accessibility reports `omarchy pkg add python-gobject at-spi2-core`; native `read`/`controls` output flagged untrusted in prompt; browser tools skip desktop recapture; outputs truncated at 20k chars.
+- Validation: `bun test` **354 pass, 0 fail** (36 files); typecheck, lint, format:check clean.
+- Isolated live smoke (temp runtime/config, model unchanged `deepseek-v4.1-flash`, `voice.bargeIn=false`, installed released plugin untouched): `ask "Open https://example.com with browser_open, read the page, and finish with the page title."` → 3 steps, **6.96 s** (`modelMs` 6128, `captureMs` 71, `settleMs` 0, `toolsMs` 745); audit `browser_open`, `browser_read`, `finish`; page title Example Domain returned; `omarchy agent browser quit` cleanup.
+- Direct `executeNativeTool("computer_controls", {}, {})` on this machine returned: `Error: desktop accessibility is not available (... No module named 'gi'). Fix: omarchy pkg add python-gobject at-spi2-core. Fall back to screenshot + click/click_and_type/type_text/press_key/scroll/drag tools.`
+- Installed released plugin daemon remained idle/healthy.

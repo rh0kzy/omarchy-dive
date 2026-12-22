@@ -1,6 +1,7 @@
 import { Actuator } from "./actuator";
 import { ChatMessage, chatCompletion, createAbortError, ToolCall } from "./chat";
 import { Config, ProviderName } from "./config";
+import type { RunCommand } from "./exec";
 import { NATIVE_TOOL_NAMES } from "./native-tools";
 import { captureScreen, captureSettledScreen, Screenshot } from "./screen";
 import { Annotation } from "./state";
@@ -32,6 +33,7 @@ export interface AgentDeps {
   captureAfterAction?: CaptureAfterAction;
   chat?: typeof chatCompletion;
   sleep?: (ms: number) => Promise<void>;
+  run?: RunCommand;
 }
 
 export interface AgentUsageEvent {
@@ -82,7 +84,16 @@ function systemPrompt(config: Config): string {
   ].join("\n");
 }
 
-const NON_VISUAL_TOOLS = new Set(["move_mouse", "annotate", "clear_annotations", "request_approval"]);
+const NON_VISUAL_TOOLS = new Set([
+  "move_mouse",
+  "annotate",
+  "clear_annotations",
+  "request_approval",
+  "browser_open",
+  "browser_controls",
+  "browser_read",
+  "browser_press",
+]);
 
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -137,6 +148,7 @@ export class Agent {
   private captureAfterActionFn: CaptureAfterAction;
   private chatFn: typeof chatCompletion;
   private sleepFn: (ms: number) => Promise<void>;
+  private runFn?: RunCommand;
 
   constructor(deps: AgentDeps) {
     this.config = deps.config;
@@ -170,6 +182,7 @@ export class Agent {
     }
     this.chatFn = deps.chat ?? chatCompletion;
     this.sleepFn = deps.sleep ?? defaultSleep;
+    this.runFn = deps.run;
   }
 
   private async capture(hooks: AgentHooks): Promise<Screenshot> {
@@ -260,6 +273,7 @@ export class Agent {
             screenshotHeight: currentShot.height,
             annotations,
             sleep: this.sleepFn,
+            run: this.runFn,
             blockedApps: this.config.safety.blockedApps,
             onAnnotations: hooks.onAnnotations,
             requestApproval: hooks.onRequestApproval
