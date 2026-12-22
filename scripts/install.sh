@@ -7,7 +7,7 @@ BIN_DIR="$HOME/.local/bin"
 UNIT_DIR="$HOME/.config/systemd/user"
 DESKTOP_DIR="$HOME/.local/share/applications"
 ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
-PLUGIN_DIR="$CONFIG_ROOT/omarchy/plugins/rh0kzy.dive"
+PLUGIN_DIR="$CONFIG_ROOT/omarchy/plugins/io.github.rh0kzy.omarchy-dive"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/dive"
 
 if ! command -v omarchy >/dev/null 2>&1; then
@@ -141,22 +141,22 @@ cp -R "$REPO_DIR/plugin" "$PLUGIN_DIR/plugin"
 omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
 discovered=0
 for _ in $(seq 1 40); do
-  if omarchy plugin list --json 2>/dev/null | jq -e 'any(.[]; .id == "rh0kzy.dive")' >/dev/null 2>&1; then
+  if omarchy plugin list --json 2>/dev/null | jq -e 'any(.[]; .id == "io.github.rh0kzy.omarchy-dive")' >/dev/null 2>&1; then
     discovered=1
     break
   fi
   sleep 0.05
 done
 if (( discovered == 1 )); then
-  if omarchy plugin list --json 2>/dev/null | jq -e 'any(.[]; .id == "rh0kzy.dive" and .enabled == true)' >/dev/null 2>&1; then
-    echo "Plugin rh0kzy.dive already enabled"
-  elif omarchy plugin enable rh0kzy.dive >/dev/null 2>&1; then
-    echo "Plugin rh0kzy.dive enabled"
+  if omarchy plugin list --json 2>/dev/null | jq -e 'any(.[]; .id == "io.github.rh0kzy.omarchy-dive" and .enabled == true)' >/dev/null 2>&1; then
+    echo "Plugin io.github.rh0kzy.omarchy-dive already enabled"
+  elif omarchy plugin enable io.github.rh0kzy.omarchy-dive >/dev/null 2>&1; then
+    echo "Plugin io.github.rh0kzy.omarchy-dive enabled"
   else
-    echo "Warning: could not enable plugin rh0kzy.dive; run: omarchy plugin enable rh0kzy.dive"
+    echo "Warning: could not enable plugin io.github.rh0kzy.omarchy-dive; run: omarchy plugin enable io.github.rh0kzy.omarchy-dive"
   fi
 else
-  echo "Warning: plugin rh0kzy.dive was not discovered by the running shell"
+  echo "Warning: plugin io.github.rh0kzy.omarchy-dive was not discovered by the running shell"
 fi
 echo "If the HUD does not appear, run: omarchy restart shell"
 

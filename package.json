@@ -1,6 +1,6 @@
 {
   "name": "omarchy-dive",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Voice computer-use assistant for Omarchy",
   "license": "MIT",
   "type": "module",

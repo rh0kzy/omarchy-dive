@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PLUGIN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/rh0kzy.dive"
+PLUGIN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/io.github.rh0kzy.omarchy-dive"
 
 systemctl --user disable --now omarchy-dive-voice.service omarchy-dive.service opendive.service opendive-hud.service 2>/dev/null || true
 rm -f "$HOME/.config/systemd/user/omarchy-dive-voice.service" "$HOME/.config/systemd/user/omarchy-dive.service" "$HOME/.config/systemd/user/opendive.service" "$HOME/.config/systemd/user/opendive-hud.service"

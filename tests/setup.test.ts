@@ -321,7 +321,7 @@ describe("runSetup", () => {
       "hyprctl monitors -j": { stdout: JSON.stringify([{ name: "eDP-1", width: 1920, height: 1080, scale: 1 }]) },
       "systemctl --user is-active ydotool.service": { stdout: "active\n" },
       "systemctl --user is-active omarchy-dive.service": { stdout: "active\n" },
-      "omarchy plugin list --json": { stdout: JSON.stringify([{ id: "rh0kzy.dive", enabled: true }]) },
+      "omarchy plugin list --json": { stdout: JSON.stringify([{ id: "io.github.rh0kzy.omarchy-dive", enabled: true }]) },
     };
     try {
       const result = await runSetup(

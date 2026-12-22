@@ -1,9 +1,10 @@
-import { createInterface } from "node:readline/promises";
 import { resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { Config, DivePaths, getPaths, loadConfig } from "./config";
 import { DoctorCheck, DoctorDeps, runDoctor } from "./doctor";
-import { ProviderAuthOptions, ProviderCheckResult, checkProvider, isLocalApiBaseUrl } from "./provider";
 import { RunCommand, runCommand } from "./exec";
+import { PLUGIN_ID } from "./plugin-meta";
+import { checkProvider, isLocalApiBaseUrl, ProviderAuthOptions, ProviderCheckResult } from "./provider";
 
 export interface SetupOptions {
   yes?: boolean;
@@ -172,7 +173,7 @@ export async function runSetup(options: SetupOptions = {}, deps: SetupDeps = {})
     write("Install: skipped (" + skippedReason + ")");
   } else if (!needsInstall) {
     skippedReason = "plugin already installed";
-    write("Install: not needed (rh0kzy.dive already enabled)");
+    write("Install: not needed (" + PLUGIN_ID + " already enabled)");
   } else if (!omarchyOk) {
     skippedReason = "Omarchy check failed";
     write("Install: skipped (" + skippedReason + "; fix Omarchy first)");

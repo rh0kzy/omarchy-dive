@@ -28,7 +28,7 @@ function stubRun(overrides: Record<string, Partial<ExecResult>> = {}): RunComman
     "omarchy plugin list --json": {
       stdout: JSON.stringify([
         {
-          id: "rh0kzy.dive",
+          id: "io.github.rh0kzy.omarchy-dive",
           name: "Omarchy Dive",
           kinds: ["panel"],
           enabled: true,
@@ -109,7 +109,7 @@ describe("doctor Omarchy checks", () => {
     expect(plugin).toBeDefined();
     expect(plugin?.ok).toBe(true);
     expect(plugin?.required).toBe(true);
-    expect(plugin?.detail).toContain("rh0kzy.dive");
+    expect(plugin?.detail).toContain("io.github.rh0kzy.omarchy-dive");
   });
 
   test("reports plugin missing or disabled", async () => {
@@ -194,7 +194,7 @@ test("failing checks include exact remediation fixes and formatDoctor prints the
   expect(byName("ydotool").fix).not.toContain("(");
   expect(byName("clipboard").fix).toBe("omarchy pkg add wl-clipboard");
   expect(byName("audio").fix).toBe("omarchy pkg add libpulse");
-  expect(byName("plugin").fix).toBe("bash scripts/install.sh; omarchy plugin enable rh0kzy.dive; omarchy restart shell");
+  expect(byName("plugin").fix).toBe("bash scripts/install.sh; omarchy plugin enable io.github.rh0kzy.omarchy-dive; omarchy restart shell");
   expect(byName("omarchy-shell").fix).toBe("omarchy restart shell");
   expect(byName("dictation").fix).toBe("omarchy default dictation hex");
   expect(byName("plugin").detail).toContain("scripts/install.sh");

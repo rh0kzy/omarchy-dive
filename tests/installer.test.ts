@@ -18,7 +18,7 @@ function fakeEnv(base: string): string {
     `#!/usr/bin/env bash
 case "$1 $2" in
   "plugin validate") exit 0 ;;
-  "plugin list") echo '[{"id":"rh0kzy.dive","name":"Omarchy Dive","kinds":["panel"],"enabled":true}]' ;;
+  "plugin list") echo '[{"id":"io.github.rh0kzy.omarchy-dive","name":"Omarchy Dive","kinds":["panel"],"enabled":true}]' ;;
   "plugin enable") exit 0 ;;
   *) exit 0 ;;
 esac
@@ -90,7 +90,7 @@ describe("installer migration", () => {
       expect(existsSync(join(home, ".local", "bin", "omarchy-dive-voice"))).toBe(false);
       expect(readFileSync(systemctlLog, "utf8")).toContain("--user disable --now omarchy-dive-voice.service");
       expect(existsSync(join(home, ".config", "systemd", "user", "omarchy-dive.service"))).toBe(true);
-      const pluginDir = join(configHome, "omarchy", "plugins", "rh0kzy.dive");
+      const pluginDir = join(configHome, "omarchy", "plugins", "io.github.rh0kzy.omarchy-dive");
       expect(existsSync(join(pluginDir, "manifest.json"))).toBe(true);
       expect(existsSync(join(pluginDir, "plugin", "Dive.qml"))).toBe(true);
       expect(existsSync(join(home, ".local", "bin", "omarchy-dive"))).toBe(true);
@@ -120,8 +120,8 @@ describe("installer migration", () => {
       const configHome = join(home, ".config");
       const bin = fakeEnv(base);
       const systemctlLog = join(base, "systemctl.log");
-      mkdirSync(join(configHome, "omarchy", "plugins", "rh0kzy.dive"), { recursive: true });
-      writeFileSync(join(configHome, "omarchy", "plugins", "rh0kzy.dive", "manifest.json"), "{}");
+      mkdirSync(join(configHome, "omarchy", "plugins", "io.github.rh0kzy.omarchy-dive"), { recursive: true });
+      writeFileSync(join(configHome, "omarchy", "plugins", "io.github.rh0kzy.omarchy-dive", "manifest.json"), "{}");
       mkdirSync(join(home, ".local", "share", "applications"), { recursive: true });
       writeFileSync(join(home, ".local", "share", "applications", "omarchy-dive.desktop"), "old");
       mkdirSync(join(home, ".config", "systemd", "user", "omarchy-dive-voice.service.d"), { recursive: true });
@@ -141,7 +141,7 @@ describe("installer migration", () => {
         },
       });
       expect(result.exitCode, result.stderr.toString()).toBe(0);
-      expect(existsSync(join(configHome, "omarchy", "plugins", "rh0kzy.dive"))).toBe(false);
+      expect(existsSync(join(configHome, "omarchy", "plugins", "io.github.rh0kzy.omarchy-dive"))).toBe(false);
       expect(existsSync(join(home, ".local", "share", "applications", "omarchy-dive.desktop"))).toBe(false);
       expect(existsSync(join(home, ".config", "omarchy", "icons", "papercraft", "omarchy-dive.svg.tpl"))).toBe(false);
       expect(existsSync(join(home, ".local", "share", "icons", "hicolor", "scalable", "apps", "omarchy-dive.svg"))).toBe(false);

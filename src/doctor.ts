@@ -1,12 +1,13 @@
 import { accessSync, constants, existsSync } from "node:fs";
-import { loadConfig, getPaths, Config, DivePaths } from "./config";
-import { runCommand, RunCommand } from "./exec";
+import { Config, DivePaths, getPaths, loadConfig } from "./config";
+import { RunCommand, runCommand } from "./exec";
+import { PLUGIN_ID } from "./plugin-meta";
 import {
   CredentialInspection,
-  PROVIDER_PRESETS,
   checkProvider,
   inspectProviderCredentials,
   isLocalApiBaseUrl,
+  PROVIDER_PRESETS,
 } from "./provider";
 
 export interface DoctorCheck {
@@ -327,11 +328,11 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
     try {
       const parsed = JSON.parse(pluginList.stdout) as unknown;
       const entries = Array.isArray(parsed) ? (parsed as Array<{ id?: string; enabled?: boolean }>) : [];
-      const entry = entries.find((item) => item?.id === "rh0kzy.dive");
+      const entry = entries.find((item) => item?.id === PLUGIN_ID);
       pluginOk = entry?.enabled === true;
       pluginDetail = pluginOk
-        ? "rh0kzy.dive enabled"
-        : "rh0kzy.dive not installed or not enabled (run: bash scripts/install.sh)";
+        ? PLUGIN_ID + " enabled"
+        : PLUGIN_ID + " not installed or not enabled (run: bash scripts/install.sh)";
     } catch (error) {
       pluginDetail = "Could not parse omarchy plugin list: " + (error instanceof Error ? error.message : String(error));
     }
@@ -343,7 +344,7 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
     pluginOk,
     pluginDetail,
     true,
-    "bash scripts/install.sh; omarchy plugin enable rh0kzy.dive; omarchy restart shell",
+    "bash scripts/install.sh; omarchy plugin enable " + PLUGIN_ID + "; omarchy restart shell",
   );
 
   const daemonService = await run("systemctl", ["--user", "is-active", "omarchy-dive.service"], { timeoutMs: 5000 });
