@@ -22,6 +22,7 @@ export const SETTING_KEYS = [
   "voice.silenceMs",
   "voice.speakReplies",
   "voice.language",
+  "nativeTools",
 ] as const;
 
 export type SettingKey = (typeof SETTING_KEYS)[number];
@@ -45,6 +46,7 @@ export function settingsFromConfig(config: Config): SettingsMap {
     "voice.silenceMs": config.voice.silenceMs,
     "voice.speakReplies": config.voice.speakReplies,
     "voice.language": config.voice.language,
+    nativeTools: config.nativeTools,
   };
 }
 
@@ -143,6 +145,8 @@ export function applySetting(
     next.capture = capture;
   } else if (key === "safety.requireConfirmation") {
     next.safety = { ...childObject(next, "safety"), requireConfirmation: parseBoolean(key, value) };
+  } else if (key === "nativeTools") {
+    next.nativeTools = parseBoolean(key, value);
   } else if (key === "voice.autoStopOnSilence") {
     next.voice = { ...childObject(next, "voice"), autoStopOnSilence: parseBoolean(key, value) };
   } else if (key === "voice.bargeIn") {

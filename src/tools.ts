@@ -1,5 +1,7 @@
 import { Actuator, MouseButton } from "./actuator";
 import { ToolCall, ToolSchema } from "./chat";
+import type { RunCommand } from "./exec";
+import { executeNativeTool } from "./native-tools";
 import { Monitor, pixelToLayout } from "./screen";
 import { Annotation } from "./state";
 
@@ -12,8 +14,11 @@ export interface ToolContext {
   sleep: (ms: number) => Promise<void>;
   onAnnotations?: (annotations: Annotation[]) => void;
   requestApproval?: (action: string, detail: string) => Promise<boolean>;
-  /** When not false (secure default), open_app requires explicit user approval before launching. */
+  /** When not false (secure default), mutating tools require explicit user approval. */
   requireConfirmation?: boolean;
+  run?: RunCommand;
+  blockedApps?: string[];
+  nativeTools?: boolean;
 }
 
 export interface ToolExecution {
@@ -233,6 +238,123 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
           detail: { type: "string", description: "Optional details about what will happen" },
         },
         required: ["action"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "computer_controls",
+      description:
+        "Fast desktop path: list numbered accessibility controls of the focused desktop window (or a window matched by query) via omarchy agent computer. Prefer this over pixel hunting when controls exist; fall back to screenshot + click/type tools on error.",
+      parameters: {
+        type: "object",
+        properties: {
+          window: { type: "string", description: "Window address or part of its class/title (default focused window)" },
+          find: { type: "string", description: "Only controls whose name or value contains this text" },
+          role: { type: "string", description: "Only controls with this role, e.g. button or text field" },
+          limit: { type: "integer", minimum: 1, maximum: 6000 },
+          scroll: { type: "boolean", description: "Bring a unique find match into view" },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "computer_read",
+      description:
+        "Read the focused desktop window's text (or a window matched by query) from its accessibility tree, without a screenshot. Fall back to screenshot if accessibility is unavailable.",
+      parameters: {
+        type: "object",
+        properties: {
+          window: { type: "string", description: "Window address or part of its class/title (default focused window)" },
+          limit: { type: "integer", minimum: 1, maximum: 100000 },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "computer_press",
+      description:
+        "Press a desktop window control by number or accessible name via omarchy agent computer, or fill/select a field with text and optional enter. Prefer this over clicking pixels; fall back to screenshot + click/type tools on error.",
+      parameters: {
+        type: "object",
+        properties: {
+          target: { type: "string", description: "Control number from computer_controls, or its accessible name" },
+          window: { type: "string", description: "Window address or part of its class/title (default focused window)" },
+          role: { type: "string", description: "Control role when needed to disambiguate, e.g. push button" },
+          text: { type: "string", description: "Text to fill in a field or option to choose" },
+          enter: { type: "boolean", description: "Press Enter after filling (requires text)" },
+          confirm: { type: "boolean", description: "Only after user approval: ask the desktop to confirm this action" },
+        },
+        required: ["target"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "browser_open",
+      description:
+        "Fast web path: open a URL in Omarchy's own browser (omarchy agent browser) and list visible controls. Try this first for web pages; fall back to open_app google-chrome-stable + screenshots when it fails or needs the user's Chrome session.",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "URL or domain to open" },
+          new_tab: { type: "boolean", description: "Open in a new tab" },
+        },
+        required: ["url"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "browser_controls",
+      description: "List links, buttons and fields on the current page in Omarchy's browser, optionally filtered by text or role.",
+      parameters: {
+        type: "object",
+        properties: {
+          find: { type: "string", description: "Search the whole page for controls matching text" },
+          role: { type: "string", description: "Only controls with this role, e.g. button, link, textbox" },
+          all: { type: "boolean", description: "List the whole page, not only controls in view" },
+          limit: { type: "integer", minimum: 1, maximum: 6000 },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "browser_read",
+      description: "Read the current page's text in Omarchy's browser.",
+      parameters: {
+        type: "object",
+        properties: {
+          limit: { type: "integer", minimum: 1, maximum: 100000 },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "browser_press",
+      description:
+        "Press a control by number or accessible name in Omarchy's browser, or fill/select a field with text and optional enter. Reports changed controls or new page.",
+      parameters: {
+        type: "object",
+        properties: {
+          target: { type: "string", description: "Control number from the latest listing, or its accessible name" },
+          role: { type: "string", description: "Control role when needed to disambiguate" },
+          text: { type: "string", description: "Text to fill a field or option to choose" },
+          enter: { type: "boolean", description: "Press Enter after filling (requires text)" },
+          confirm: { type: "boolean", description: "Only after user approval: confirm a dialog/prompt" },
+        },
+        required: ["target"],
       },
     },
   },
@@ -572,8 +694,11 @@ export async function executeToolCall(call: ToolCall, ctx: ToolContext): Promise
         if (!message || !message.trim()) throw new Error("message is required");
         return { name, output: "Finished", finished: true, finalMessage: message.trim() };
       }
-      default:
+      default: {
+        const native = await executeNativeTool(name, args, { run: ctx.run, blockedApps: ctx.blockedApps });
+        if (native !== null) return { name, output: native, finished: false };
         return { name, output: "Error: unknown tool " + name, finished: false };
+      }
     }
   } catch (error) {
     return {

@@ -82,6 +82,18 @@ describe("config", () => {
     });
   });
 
+  test("nativeTools defaults on, parses boolean and rejects other types", () => {
+    expect(defaultConfig().nativeTools).toBe(true);
+    withConfigFile(JSON.stringify({ nativeTools: false }), (path) => {
+      expect(loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path }).nativeTools).toBe(false);
+    });
+    withConfigFile(JSON.stringify({ nativeTools: "no" }), (path) => {
+      expect(() => loadConfig({ HOME: "/home/u", OMARCHY_DIVE_CONFIG: path })).toThrow(
+        "config.nativeTools must be a boolean",
+      );
+    });
+  });
+
   test("quick cleanup defaults on", () => {
     expect(defaultConfig().quick.cleanup).toBe(true);
   });

@@ -107,6 +107,17 @@ describe("settings", () => {
     });
   });
 
+  test("nativeTools setting toggles and validates booleans", () => {
+    withEnvFile(null, (env) => {
+      setSetting("nativeTools", "false", env);
+      expect(loadConfig(env).nativeTools).toBe(false);
+      expect(listSettings(env).nativeTools).toBe(false);
+      setSetting("nativeTools", "on", env);
+      expect(loadConfig(env).nativeTools).toBe(true);
+      expect(() => setSetting("nativeTools", "maybe", env)).toThrow(ConfigError);
+    });
+  });
+
   test("provider switch resets provider defaults while preserving unrelated keys", () => {
     withEnvFile(
       { provider: "opencode", model: "old-model", apiBaseUrl: "https://old", apiKeyEnv: "OLD", keep: 1 },

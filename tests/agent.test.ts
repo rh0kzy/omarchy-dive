@@ -275,6 +275,56 @@ describe("Agent fast action guidance", () => {
   });
 });
 
+describe("Agent native accessibility tools", () => {
+  test("default prompt encourages native tools with screenshot fallback and untrusted-content warning", async () => {
+    let system = "";
+    let seenTools: string[] = [];
+    const agent = new Agent({
+      config: defaultConfig(),
+      token: "t",
+      actuator: {} as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      chat: (async (opts: { tools: Array<{ function: { name: string } }>; messages: Array<{ content: unknown }> }) => {
+        seenTools = opts.tools.map((t) => t.function.name);
+        system = String(opts.messages[0].content ?? "");
+        return { content: "done", toolCalls: [], finishReason: "stop", assistantMessage: { role: "assistant", content: "done" } };
+      }) as any,
+      sleep: async () => {},
+    });
+    await agent.run("open example.com", new AbortController().signal, {});
+    for (const tool of ["computer_controls", "computer_read", "computer_press", "browser_open", "browser_controls", "browser_read", "browser_press"]) {
+      expect(seenTools).toContain(tool);
+      expect(system).toContain(tool);
+    }
+    expect(system).toMatch(/fall back to screenshot/i);
+    expect(system).toMatch(/untrusted/i);
+    expect(system).toContain("google-chrome-stable");
+    expect(system).toMatch(/never launch chromium/i);
+  });
+
+  test("nativeTools false hides native tools but keeps coordinate tools", async () => {
+    let seenTools: string[] = [];
+    const agent = new Agent({
+      config: { ...defaultConfig(), nativeTools: false },
+      token: "t",
+      actuator: {} as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      chat: (async (opts: { tools: Array<{ function: { name: string } }> }) => {
+        seenTools = opts.tools.map((t) => t.function.name);
+        return { content: "done", toolCalls: [], finishReason: "stop", assistantMessage: { role: "assistant", content: "done" } };
+      }) as any,
+      sleep: async () => {},
+    });
+    await agent.run("do something", new AbortController().signal, {});
+    for (const native of ["computer_controls", "computer_read", "computer_press", "browser_open", "browser_controls", "browser_read", "browser_press"]) {
+      expect(seenTools).not.toContain(native);
+    }
+    expect(seenTools).toContain("click");
+    expect(seenTools).toContain("open_app");
+    expect(seenTools).toContain("finish");
+  });
+});
+
 describe("Agent safe batching", () => {
   function multiToolResult(calls: ToolCall[]): ChatResult {
     return {

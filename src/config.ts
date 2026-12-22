@@ -64,6 +64,7 @@ export interface Config {
   voice: VoiceConfig;
   quick: QuickConfig;
   maxScreenshotBytes: number;
+  nativeTools: boolean;
 }
 
 export interface DivePaths {
@@ -178,6 +179,7 @@ export function defaultConfig(): Config {
     },
     quick: { cleanup: true },
     maxScreenshotBytes: 8 * 1024 * 1024,
+    nativeTools: true,
   };
 }
 
@@ -337,6 +339,10 @@ function applyConfigFile(base: Config, raw: unknown): Config {
       if (typeof raw.quick.cleanup !== "boolean") fail("config.quick.cleanup must be a boolean");
       next.quick.cleanup = raw.quick.cleanup;
     }
+  }
+  if (raw.nativeTools !== undefined) {
+    if (typeof raw.nativeTools !== "boolean") fail("config.nativeTools must be a boolean");
+    next.nativeTools = raw.nativeTools;
   }
   return next;
 }
