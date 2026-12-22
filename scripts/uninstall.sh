@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PLUGIN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/io.github.rh0kzy.omarchy-dive"
+CONFIG_ROOT="${XDG_CONFIG_HOME:-$HOME/.config}"
+PLUGIN_ID="io.github.rh0kzy.omarchy-dive"
+LEGACY_PLUGIN_ID="rh0kzy.dive"
+PLUGIN_DIR="$CONFIG_ROOT/omarchy/plugins/$PLUGIN_ID"
+LEGACY_PLUGIN_DIR="$CONFIG_ROOT/omarchy/plugins/$LEGACY_PLUGIN_ID"
+
+if command -v omarchy >/dev/null 2>&1; then
+  omarchy plugin remove "$PLUGIN_ID" --yes >/dev/null 2>&1 || true
+fi
+rm -rf "$PLUGIN_DIR" "$LEGACY_PLUGIN_DIR"
 
 systemctl --user disable --now omarchy-dive-voice.service omarchy-dive.service opendive.service opendive-hud.service 2>/dev/null || true
 rm -f "$HOME/.config/systemd/user/omarchy-dive-voice.service" "$HOME/.config/systemd/user/omarchy-dive.service" "$HOME/.config/systemd/user/opendive.service" "$HOME/.config/systemd/user/opendive-hud.service"
@@ -23,12 +32,10 @@ if command -v omarchy-dock >/dev/null 2>&1; then
   omarchy-dock unpin omarchy-dive >/dev/null 2>&1 || true
   omarchy-dock unpin opendive >/dev/null 2>&1 || true
 fi
-rm -rf "$PLUGIN_DIR"
 if command -v omarchy-shell >/dev/null 2>&1; then
   omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
 fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
 fi
-echo "Omarchy Dive user services, CLI symlinks, shell plugin, desktop entry and dock pin removed (project files and config kept)."
-echo "Legacy voice engine service, drop-in, and binary were removed if present."
+echo "Omarchy Dive plugin, legacy services, CLI symlinks, desktop entry and dock pin removed (config and project files kept)."

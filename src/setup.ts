@@ -158,10 +158,8 @@ export async function runSetup(options: SetupOptions = {}, deps: SetupDeps = {})
   write("");
 
   const pluginCheck = checks.find((check) => check.name === "plugin");
-  const serviceCheck = checks.find((check) => check.name === "service");
   const omarchyCheck = checks.find((check) => check.name === "omarchy");
-  const needsInstall =
-    (pluginCheck ? !pluginCheck.ok : false) || (serviceCheck ? !serviceCheck.ok : false);
+  const needsInstall = pluginCheck ? !pluginCheck.ok : false;
   const omarchyOk = omarchyCheck ? omarchyCheck.ok : true;
   let installed = false;
   let installAttempted = false;
@@ -186,14 +184,14 @@ export async function runSetup(options: SetupOptions = {}, deps: SetupDeps = {})
     } else {
       const confirm = deps.confirm ?? defaultConfirm;
       accepted = await confirm(
-        "Install the Omarchy Dive plugin, daemon service and print Hyprland bindings? [y/N] ",
+        "Install the Omarchy Dive plugin and print Hyprland bindings? [y/N] ",
       );
       if (!accepted) skippedReason = "declined";
     }
     if (accepted) {
       installAttempted = true;
-      write("Installing plugin, daemon service and Hyprland bindings (scripts/install.sh)...");
-      const result = await run("bash", [scriptPath], {
+      write("Installing plugin and Hyprland bindings (scripts/install.sh)...");
+      const result = await run("bash", [scriptPath, "--yes"], {
         timeoutMs: deps.timeoutMs ?? 180000,
         env,
       });

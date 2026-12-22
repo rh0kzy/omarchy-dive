@@ -55,6 +55,7 @@ function doctorEnv(overrides: Record<string, Partial<ExecResult>> = {}) {
     which: (cmd: string) => "/usr/bin/" + cmd,
     fileExists: () => true,
     accessWritable: () => true,
+    daemonStatus: async () => true,
     fetch: (async () =>
       new Response(JSON.stringify({ data: [{ id: defaultConfig().model, name: "DeepSeek V4.1 Flash 1214" }] }), {
         status: 200,
@@ -117,7 +118,7 @@ describe("doctor Omarchy checks", () => {
     const plugin = checks.find((c) => c.name === "plugin");
     expect(plugin).toBeDefined();
     expect(plugin?.ok).toBe(false);
-    expect(plugin?.detail).toContain("scripts/install.sh");
+    expect(plugin?.detail).toContain("omarchy plugin add");
   });
 });
 
@@ -194,11 +195,12 @@ test("failing checks include exact remediation fixes and formatDoctor prints the
   expect(byName("ydotool").fix).not.toContain("(");
   expect(byName("clipboard").fix).toBe("omarchy pkg add wl-clipboard");
   expect(byName("audio").fix).toBe("omarchy pkg add libpulse");
-  expect(byName("plugin").fix).toBe("bash scripts/install.sh; omarchy plugin enable io.github.rh0kzy.omarchy-dive; omarchy restart shell");
+  expect(byName("plugin").fix).toBe("omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable; omarchy restart shell");
   expect(byName("omarchy-shell").fix).toBe("omarchy restart shell");
   expect(byName("dictation").fix).toBe("omarchy default dictation hex");
-  expect(byName("plugin").detail).toContain("scripts/install.sh");
-  expect(byName("service").fix).toBeUndefined();
+  expect(byName("plugin").detail).toContain("omarchy plugin add");
+  expect(byName("daemon").ok).toBe(true);
+  expect(byName("daemon").fix).toBeUndefined();
   for (const check of checks) {
     if (check.fix) {
       expect(check.fix).not.toMatch(/install |then |verify |\(|\)|<|>/i);
@@ -218,19 +220,19 @@ test("failing checks include exact remediation fixes and formatDoctor prints the
   expect(json.find((c: { name: string }) => c.name === "grim").fix).toBe("omarchy pkg add grim");
 });
 
-test("hex install vs permissions fixes and daemon service fix are exact commands", async () => {
-  const checks = await runDoctor(
-    doctorEnv({
+test("hex install vs permissions fixes and daemon fix are exact commands", async () => {
+  const checks = await runDoctor({
+    ...doctorEnv({
       "hex status --json": { code: 1, stderr: "not installed" },
-      "systemctl --user is-active omarchy-dive.service": { code: 3, stdout: "inactive\n" },
     }),
-  );
+    daemonStatus: async () => false,
+  });
   const hex = checks.find((c) => c.name === "hex")!;
   expect(hex.fix).toBe("omarchy install dictation hex; hex status --json");
-  const service = checks.find((c) => c.name === "service")!;
-  expect(service.ok).toBe(false);
-  expect(service.required).toBe(false);
-  expect(service.fix).toBe("systemctl --user enable --now omarchy-dive.service");
+  const daemon = checks.find((c) => c.name === "daemon")!;
+  expect(daemon.ok).toBe(false);
+  expect(daemon.required).toBe(false);
+  expect(daemon.fix).toBe("omarchy plugin enable io.github.rh0kzy.omarchy-dive; omarchy restart shell");
 });
 
 test("provider remediation is tailored and never suggests provider use", async () => {

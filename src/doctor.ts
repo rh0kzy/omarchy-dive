@@ -9,6 +9,7 @@ import {
   isLocalApiBaseUrl,
   PROVIDER_PRESETS,
 } from "./provider";
+import { sendControlCommand } from "./state";
 
 export interface DoctorCheck {
   name: string;
@@ -28,6 +29,7 @@ export interface DoctorDeps {
   paths?: DivePaths;
   fileExists?: (path: string) => boolean;
   accessWritable?: (path: string) => boolean;
+  daemonStatus?: () => Promise<boolean>;
 }
 
 const defaultWhich = (cmd: string): string | null => {
@@ -88,6 +90,16 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
   const config = deps.config ?? loadConfig(env);
   const paths = deps.paths ?? getPaths(env);
   const fileExists = deps.fileExists ?? existsSync;
+  const daemonStatus =
+    deps.daemonStatus ??
+    (async () => {
+      try {
+        await sendControlCommand(paths.controlSocket, "status");
+        return true;
+      } catch {
+        return false;
+      }
+    });
   const accessWritable =
     deps.accessWritable ??
     ((p: string) => {
@@ -332,7 +344,7 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
       pluginOk = entry?.enabled === true;
       pluginDetail = pluginOk
         ? PLUGIN_ID + " enabled"
-        : PLUGIN_ID + " not installed or not enabled (run: bash scripts/install.sh)";
+        : PLUGIN_ID + " not installed or not enabled (run: omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable)";
     } catch (error) {
       pluginDetail = "Could not parse omarchy plugin list: " + (error instanceof Error ? error.message : String(error));
     }
@@ -344,17 +356,16 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorCheck[]> {
     pluginOk,
     pluginDetail,
     true,
-    "bash scripts/install.sh; omarchy plugin enable " + PLUGIN_ID + "; omarchy restart shell",
+    "omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable; omarchy restart shell",
   );
 
-  const daemonService = await run("systemctl", ["--user", "is-active", "omarchy-dive.service"], { timeoutMs: 5000 });
-  const serviceActive = daemonService.code === 0 && daemonService.stdout.trim() === "active";
+  const daemonRunning = await daemonStatus();
   add(
-    "service",
-    serviceActive,
-    "daemon service=" + (daemonService.stdout.trim() || "unknown"),
+    "daemon",
+    daemonRunning,
+    daemonRunning ? "daemon running" : "daemon not running (started by the plugin service)",
     false,
-    "systemctl --user enable --now omarchy-dive.service",
+    "omarchy plugin enable " + PLUGIN_ID + "; omarchy restart shell",
   );
 
   add(

@@ -14,10 +14,10 @@ watch it. The default opens a terminal window and finishes with
 "Terminal opened." The prompt can be overridden with a custom harmless task.
 
 Watch timings in another terminal:
-  journalctl --user -u omarchy-dive -f | grep --line-buffered 'omarchy-dive timings'
+  journalctl --user -f | grep --line-buffered 'omarchy-dive timings'
 
 Stop at any time:
-  omarchy-dive stop   (or HUD Stop / Super+Alt+X)
+  omarchy-shell -q dive stop   (or HUD Stop / Super+Alt+X)
 EOF
   exit 0
 fi
@@ -38,7 +38,7 @@ fi
 
 if ! "$DIVE_BIN" status >/dev/null 2>&1; then
   echo "demo-task: Omarchy Dive daemon is not reachable." >&2
-  echo "Start it with: systemctl --user start omarchy-dive.service" >&2
+  echo "The plugin service starts it automatically; enable the plugin with: omarchy plugin enable io.github.rh0kzy.omarchy-dive" >&2
   echo "Then check: omarchy-dive status --json" >&2
   exit 1
 fi
@@ -46,9 +46,9 @@ fi
 cat <<EOF
 Omarchy Dive task-success demo
   Task:   $PROMPT
-  Watch:  journalctl --user -u omarchy-dive -f | grep --line-buffered 'omarchy-dive timings'
+  Watch:  journalctl --user -f | grep --line-buffered 'omarchy-dive timings'
   Status: omarchy-dive status --json
-  Stop:   omarchy-dive stop (or HUD Stop / Super+Alt+X)
+  Stop:   omarchy-shell -q dive stop (or HUD Stop / Super+Alt+X)
 
 This sends a desktop screenshot to the configured provider. The task only opens
 a terminal window; close it afterwards to clean up.

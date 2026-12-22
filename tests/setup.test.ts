@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { defaultConfig, type DivePaths } from "../src/config";
+import { type DivePaths, defaultConfig } from "../src/config";
 import type { DoctorCheck } from "../src/doctor";
 import type { ExecResult, RunCommand } from "../src/exec";
 import { dataFlowNotice, runSetup, type SetupDeps } from "../src/setup";
@@ -269,7 +269,7 @@ describe("runSetup", () => {
     }
   });
 
-  test("triggers install when plugin is enabled but the daemon service is inactive", async () => {
+  test("does not trigger install when only the non-required daemon check fails", async () => {
     const dirPaths = paths();
     const calls: string[][] = [];
     let doctorCalls = 0;
@@ -282,12 +282,9 @@ describe("runSetup", () => {
           write: () => {},
           runDoctor: async () => {
             doctorCalls += 1;
-            if (doctorCalls === 1) {
-              return baseChecks(true).concat([
-                check("service", false, false, "systemctl --user enable --now omarchy-dive.service"),
-              ]);
-            }
-            return baseChecks(true);
+            return baseChecks(true).concat([
+              check("daemon", false, false, "omarchy plugin enable io.github.rh0kzy.omarchy-dive; omarchy restart shell"),
+            ]);
           },
           checkProvider: async () => ({ ok: true, detail: "ok" }),
           run: async (cmd, args) => {
@@ -297,9 +294,10 @@ describe("runSetup", () => {
         },
       );
       expect(result.exitCode).toBe(0);
-      expect(result.installed).toBe(true);
-      expect(doctorCalls).toBe(2);
-      expect(calls.length).toBe(1);
+      expect(result.installed).toBe(false);
+      expect(result.installAttempted).toBe(false);
+      expect(doctorCalls).toBe(1);
+      expect(calls.length).toBe(0);
     } finally {
       rmSync(join(dirPaths.configDir, ".."), { recursive: true, force: true });
     }
