@@ -238,3 +238,14 @@ All checks run on the target machine: Omarchy 4.6.0, Hyprland 0.57.2 (Wayland), 
 - Public repository: force-pushed rewritten history (`main` only; 16 legacy remote branches deleted), verified from a fresh anonymous clone that no old personal email/path exists in history and author email is `rh0kzy@users.noreply.github.com`. Visibility is PUBLIC.
 - Real GitHub install path: `omarchy plugin add https://github.com/rh0kzy/omarchy-dive.git --enable --yes` (after initial visibility propagation) + `omarchy restart shell` → plugin enabled, `plugin/Service.qml` starts daemon from the installed clone commit `542df98`, `omarchy-shell -q dive hold` → `phase=listening`, stop → `phase=idle`, `hex.json` cleared; `doctor --json` shows bun/plugin/daemon/data-flow all ok.
 - `bun test` 326 pass; typecheck, lint, format:check pass; clean-archive `omarchy plugin validate` and `qmllint` pass.
+
+## Faster actions with the same model (2026-12-23, local branch `feat/faster-actions`)
+
+- Scope items 1–4 implemented on local branch (not pushed; `main` stays `d7c7e28` while marketplace listing #19351 awaits approval):
+  1. Prompt/tool guidance: pointer moves instantly, never `wait` after `move_mouse`, prefer `click`, wait only when screen is still changing (200–800 ms); `wait` schema and execution capped at 2000 ms (was 5000).
+  2. Safe batching: prompt encourages deterministic multi-tool batches; denied `request_approval` sets `blocked: true`, remaining calls in the same batch are skipped and still receive `Skipped: an earlier approval request in this batch was denied.` tool messages for provider validity.
+  3. Non-visual tools (`move_mouse`, `annotate`, `clear_annotations`, `request_approval`) no longer trigger settle/capture or append a new screenshot user message; visual tools in the same batch still recapture once.
+  4. `click` supports `clicks: 2` (one move + two ydotool clicks with 80 ms gap); new `click_and_type` tool (click + type + optional Enter/Tab commit); prompt mentions both.
+- Validation: `bun test` **335 pass, 0 fail**; `bun run typecheck`, `lint`, `format:check`, clean-archive `omarchy plugin validate`, `qmllint` all clean.
+- Isolated live smoke (temporary runtime/config, model unchanged `deepseek-v4.1-flash`, `voice.bargeIn=false` to avoid mic interference, installed released plugin untouched): `ask "Move the mouse pointer to the center of the screen and then call finish with the message done."` → 2 steps, **5.78 s total** (`modelMs` 5676, `captureMs` 76, `settleMs` 0, `toolsMs` 19); audit shows `move_mouse` at 23:25:48.452 then `finish` at 23:25:51.003 — no `wait` call and no post-move recapture (settleMs 0).
+- Note: model latency still dominates (`modelMs` ~5.7 s for 2 decisions); benchmark earlier showed `deepseek-v4.1-flash-fast` much faster but model intentionally unchanged per user request.

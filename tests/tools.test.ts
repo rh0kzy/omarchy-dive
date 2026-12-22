@@ -51,8 +51,8 @@ describe("tools", () => {
 
   test("click supports double-click and click_and_type composes form entry", async () => {
     const { ctx, calls } = makeCtx();
-    const clickSchema = TOOL_SCHEMAS.find((t) => t.function.name === "click");
-    expect((clickSchema?.function.parameters as any).properties.clicks.enum).toEqual([1, 2]);
+    const clickSchema = TOOL_SCHEMAS.find((t) => t.function.name === "click")!;
+    expect((clickSchema.function.parameters as any).properties.clicks.enum).toEqual([1, 2]);
     expect(TOOL_SCHEMAS.map((t) => t.function.name)).toContain("click_and_type");
 
     const single = await executeToolCall(call("click", { x: 960, y: 540, button: "left" }), ctx);
@@ -173,8 +173,8 @@ describe("tools", () => {
   });
 
   test("wait schema and execution cap waits at 2000 ms", async () => {
-    const waitSchema = TOOL_SCHEMAS.find((t) => t.function.name === "wait");
-    const msSchema = (waitSchema?.function.parameters as any).properties.ms;
+    const waitSchema = TOOL_SCHEMAS.find((t) => t.function.name === "wait")!;
+    const msSchema = (waitSchema.function.parameters as any).properties.ms;
     expect(msSchema.maximum).toBe(2000);
     const { ctx } = makeCtx();
     const tooLong = await executeToolCall(call("wait", { ms: 2001 }), ctx);
