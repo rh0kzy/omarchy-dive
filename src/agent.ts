@@ -58,7 +58,7 @@ export interface AgentResult {
 
 function systemPrompt(config: Config): string {
   const approvalLine = config.safety.requireConfirmation
-    ? "Before sending a message or email, deleting, paying, submitting an order/form, entering credentials, or doing anything irreversible, you MUST call request_approval with a short description of the action. If the user denies, do not perform the action and call finish explaining that the user declined. Never bypass this."
+    ? "Before sending a message or email, deleting, paying, submitting an order/form, entering credentials, or doing anything irreversible, you MUST call request_approval with a short description of the action. If the user denies, the task is cancelled immediately and the action is not performed; never attempt to bypass a denial. When batching tools, put request_approval before the risky action; if it is denied, the remaining calls in that batch are skipped. The open_app tool is gated by code: every executable launch asks the user to approve the exact command line, so do not call request_approval before open_app — call open_app and wait for its result."
     : "You have full access and full permission to do everything the user asked, including sending messages or emails, deleting, paying, submitting forms, entering credentials, and any other action. Do not ask for confirmation or permission and never pause for approval; carry out every step autonomously until the task is complete.";
   return [
     "Your name is Omarchy Dive. You are a voice-controlled computer-use assistant on Omarchy Linux (Hyprland/Wayland). Always identify the assistant and project as Omarchy Dive.",
@@ -227,8 +227,19 @@ export class Agent {
         }
 
         let finished = false;
+        let cancelled = false;
+        let cancelMessage = "";
+        let batchBlocked = false;
         for (const call of response.toolCalls) {
           throwIfAborted(signal);
+          if (batchBlocked) {
+            messages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              content: "Skipped: an earlier approval request in this batch was denied.",
+            });
+            continue;
+          }
           hooks.onAction?.("Running " + call.function.name + "...");
           const ctx: ToolContext = {
             actuator: this.actuator,
@@ -241,12 +252,25 @@ export class Agent {
             requestApproval: hooks.onRequestApproval
               ? (action, detail) => hooks.onRequestApproval!({ action, detail })
               : async () => !this.config.safety.requireConfirmation,
+            requireConfirmation: this.config.safety.requireConfirmation,
           };
           hooks.onToolCall?.(call);
           const toolStarted = Date.now();
           const execution = await executeToolCall(call, ctx);
           toolsMs += Math.max(0, Date.now() - toolStarted);
           messages.push({ role: "tool", tool_call_id: call.id, content: execution.output });
+          if (execution.approvalDenied) {
+            cancelled = true;
+            cancelMessage = execution.cancelMessage || "Cancelled — approval was denied.";
+            batchBlocked = true;
+            continue;
+          }
+          if (
+            execution.blocked ||
+            (call.function.name === "request_approval" && !execution.output.startsWith("APPROVED:"))
+          ) {
+            batchBlocked = true;
+          }
           if (execution.finished) {
             finished = true;
             finalMessage = execution.finalMessage || "Done.";
@@ -254,6 +278,10 @@ export class Agent {
           }
         }
         if (finished) break;
+        if (cancelled) {
+          finalMessage = cancelMessage;
+          break;
+        }
         throwIfAborted(signal);
         pruneImages(messages);
         await hooks.onBeforeCapture?.();

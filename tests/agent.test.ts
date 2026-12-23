@@ -280,6 +280,7 @@ describe("Agent safety gate", () => {
     expect(system).toContain("Your name is Omarchy Dive");
     expect(system).toContain("google-chrome-stable");
     expect(system).toMatch(/never launch chromium/i);
+    expect(system).toMatch(/open_app[^\n]*(approv|confirm)/i);
   });
 
   test("explicit full access hides request_approval and instructs autonomous execution", async () => {
@@ -311,6 +312,212 @@ describe("Agent safety gate", () => {
     expect(seenTools).toContain("finish");
     expect(system).toMatch(/full access/i);
     expect(system).not.toContain("request_approval");
+  });
+});
+
+describe("Agent enforced approval gate", () => {
+  test("open_app requires a live user approval and denial cancels the task and batch", async () => {
+    const opened: unknown[][] = [];
+    const clicks: unknown[][] = [];
+    const approvals: Array<{ action: string; detail: string }> = [];
+    const calls = [call("open_app", { command: "gedit", args: ["/tmp/notes.txt"] }, "a1"), call("click", { x: 10, y: 10 }, "a2")];
+    const responses: ChatResult[] = [
+      {
+        content: "",
+        toolCalls: calls,
+        finishReason: "tool_calls",
+        assistantMessage: { role: "assistant", content: null, tool_calls: calls },
+      },
+      toolResult(call("finish", { message: "should not run" }, "c3")),
+    ];
+    let chatCalls = 0;
+    const agent = new Agent({
+      config: defaultConfig(),
+      token: "t",
+      actuator: {
+        openApp: async (...args: unknown[]) => opened.push(args),
+        click: async (...args: unknown[]) => clicks.push(args),
+      } as unknown as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      captureAfterAction: async () => {
+        throw new Error("should not recapture after refusal");
+      },
+      chat: (async () => {
+        chatCalls += 1;
+        return responses.shift();
+      }) as any,
+      sleep: async () => {},
+    });
+    const result = await agent.run("open my notes", new AbortController().signal, {
+      onRequestApproval: async (request) => {
+        approvals.push(request);
+        return false;
+      },
+    });
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0].action).toContain("Launch");
+    expect(approvals[0].action).toContain("gedit");
+    expect(approvals[0].detail).toContain("gedit /tmp/notes.txt");
+    expect(opened).toEqual([]);
+    expect(clicks).toEqual([]);
+    expect(chatCalls).toBe(1);
+    expect(result.steps).toBe(1);
+    expect(result.finalMessage).toMatch(/Cancelled/);
+    expect(result.finalMessage).toContain("gedit");
+  });
+
+  test("open_app launches only after approval and keeps going", async () => {
+    const opened: unknown[][] = [];
+    const approvals: Array<{ action: string; detail: string }> = [];
+    const responses = [
+      toolResult(call("open_app", { command: "gedit", args: ["/tmp/notes.txt"] })),
+      toolResult(call("finish", { message: "opened" }, "c2")),
+    ];
+    const agent = new Agent({
+      config: { ...defaultConfig(), maxSteps: 4 },
+      token: "t",
+      actuator: { openApp: async (...args: unknown[]) => opened.push(args) } as unknown as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      chat: (async () => responses.shift()) as any,
+      sleep: async () => {},
+    });
+    const result = await agent.run("open my notes", new AbortController().signal, {
+      onRequestApproval: async (request) => {
+        approvals.push(request);
+        return true;
+      },
+    });
+    expect(approvals).toHaveLength(1);
+    expect(opened).toEqual([["gedit", ["/tmp/notes.txt"]]]);
+    expect(result).toEqual({ finalMessage: "opened", steps: 2 });
+  });
+
+  test("open_app fails closed without an approval hook when confirmation is enabled", async () => {
+    const opened: unknown[][] = [];
+    const responses = [toolResult(call("open_app", { command: "gedit", args: ["/tmp/notes.txt"] }))];
+    let chatCalls = 0;
+    const agent = new Agent({
+      config: defaultConfig(),
+      token: "t",
+      actuator: { openApp: async (...args: unknown[]) => opened.push(args) } as unknown as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      captureAfterAction: async () => {
+        throw new Error("should not recapture after refusal");
+      },
+      chat: (async () => {
+        chatCalls += 1;
+        return responses.shift();
+      }) as any,
+      sleep: async () => {},
+    });
+    const result = await agent.run("open my notes", new AbortController().signal, {});
+    expect(opened).toEqual([]);
+    expect(chatCalls).toBe(1);
+    expect(result.steps).toBe(1);
+    expect(result.finalMessage).toMatch(/Cancelled/);
+    expect(result.finalMessage).toContain("gedit");
+  });
+
+  test("full access launches open_app without approval prompts", async () => {
+    const opened: unknown[][] = [];
+    const fullConfig = {
+      ...defaultConfig(),
+      safety: { ...defaultConfig().safety, requireConfirmation: false },
+    };
+    const responses = [
+      toolResult(call("open_app", { command: "gedit", args: ["/tmp/notes.txt"] })),
+      toolResult(call("finish", { message: "opened" }, "c2")),
+    ];
+    const agent = new Agent({
+      config: fullConfig,
+      token: "t",
+      actuator: { openApp: async (...args: unknown[]) => opened.push(args) } as unknown as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      chat: (async () => responses.shift()) as any,
+      sleep: async () => {},
+    });
+    const result = await agent.run("open my notes", new AbortController().signal, {
+      onRequestApproval: async () => {
+        throw new Error("should not ask for approval when full access is enabled");
+      },
+    });
+    expect(opened).toEqual([["gedit", ["/tmp/notes.txt"]]]);
+    expect(result).toEqual({ finalMessage: "opened", steps: 2 });
+  });
+
+  test("denied request_approval cancels the task instead of returning control to the model", async () => {
+    const clicks: unknown[][] = [];
+    const batch = [call("request_approval", { action: "Delete draft" }, "a1"), call("click", { x: 10, y: 10 }, "a2")];
+    const responses: ChatResult[] = [
+      {
+        content: "",
+        toolCalls: batch,
+        finishReason: "tool_calls",
+        assistantMessage: { role: "assistant", content: null, tool_calls: batch },
+      },
+      toolResult(call("finish", { message: "should not run" }, "c3")),
+    ];
+    let chatCalls = 0;
+    const agent = new Agent({
+      config: defaultConfig(),
+      token: "t",
+      actuator: { click: async (...args: unknown[]) => clicks.push(args) } as unknown as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      captureAfterAction: async () => {
+        throw new Error("should not recapture after denial");
+      },
+      chat: (async () => {
+        chatCalls += 1;
+        return responses.shift();
+      }) as any,
+      sleep: async () => {},
+    });
+    const result = await agent.run("delete draft", new AbortController().signal, {
+      onRequestApproval: async () => false,
+    });
+    expect(clicks).toEqual([]);
+    expect(chatCalls).toBe(1);
+    expect(result.steps).toBe(1);
+    expect(result.finalMessage).toMatch(/Cancelled/);
+    expect(result.finalMessage).toContain("Delete draft");
+  });
+
+  test("approval hook failure cancels the task without running later calls", async () => {
+    const clicks: unknown[][] = [];
+    const batch = [call("request_approval", { action: "Send email" }, "a1"), call("click", { x: 10, y: 10 }, "a2")];
+    const responses: ChatResult[] = [
+      {
+        content: "",
+        toolCalls: batch,
+        finishReason: "tool_calls",
+        assistantMessage: { role: "assistant", content: null, tool_calls: batch },
+      },
+      toolResult(call("finish", { message: "should not run" }, "c3")),
+    ];
+    let chatCalls = 0;
+    const agent = new Agent({
+      config: defaultConfig(),
+      token: "t",
+      actuator: { click: async (...args: unknown[]) => clicks.push(args) } as unknown as Actuator,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      captureAfterAction: async () => {
+        throw new Error("should not recapture after failure");
+      },
+      chat: (async () => {
+        chatCalls += 1;
+        return responses.shift();
+      }) as any,
+      sleep: async () => {},
+    });
+    const result = await agent.run("send email", new AbortController().signal, {
+      onRequestApproval: async () => {
+        throw new Error("approval UI failed");
+      },
+    });
+    expect(clicks).toEqual([]);
+    expect(chatCalls).toBe(1);
+    expect(result.steps).toBe(1);
+    expect(result.finalMessage).toMatch(/Cancelled/);
   });
 });
 

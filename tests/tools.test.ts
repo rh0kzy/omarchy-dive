@@ -29,6 +29,7 @@ function makeCtx() {
     annotations,
     sleep: async () => {},
     onAnnotations: (list) => notifications.push(list.map((a) => ({ ...a }))),
+    requireConfirmation: false,
   };
   return { ctx, calls, annotations, notifications };
 }
@@ -78,6 +79,9 @@ describe("tools", () => {
     const missing = await executeToolCall(call("request_approval", { action: "Send email" }), ctx);
     expect(missing.output).toContain("DENIED");
     expect(missing.finished).toBe(false);
+    expect(missing.blocked).toBe(true);
+    expect(missing.approvalDenied).toBe(true);
+    expect(missing.cancelMessage).toContain("Cancelled");
     const seen: string[][] = [];
     ctx.requestApproval = async (action, detail) => {
       seen.push([action, detail]);
@@ -86,11 +90,32 @@ describe("tools", () => {
     const ok = await executeToolCall(call("request_approval", { action: "Send email", detail: "to Aymen" }), ctx);
     expect(seen).toEqual([["Send email", "to Aymen"]]);
     expect(ok.output).toContain("APPROVED");
+    expect(ok.output).toMatch(/open_app/);
+    expect(ok.blocked).toBeUndefined();
+    expect(ok.approvalDenied).toBeUndefined();
     ctx.requestApproval = async () => false;
     const denied = await executeToolCall(call("request_approval", { action: "Delete draft" }), ctx);
     expect(denied.output).toContain("DENIED");
+    expect(denied.blocked).toBe(true);
+    expect(denied.approvalDenied).toBe(true);
+    expect(denied.cancelMessage).toContain("Cancelled");
+    expect(denied.cancelMessage).toContain("Delete draft");
+    ctx.requestApproval = async () => "yes" as unknown as boolean;
+    const truthy = await executeToolCall(call("request_approval", { action: "Send email" }), ctx);
+    expect(truthy.output).toContain("DENIED");
+    expect(truthy.approvalDenied).toBe(true);
+    ctx.requestApproval = async () => {
+      throw new Error("approval UI failed");
+    };
+    const failed = await executeToolCall(call("request_approval", { action: "Send email" }), ctx);
+    expect(failed.output).toContain("DENIED");
+    expect(failed.output).toContain("approval UI failed");
+    expect(failed.blocked).toBe(true);
+    expect(failed.approvalDenied).toBe(true);
+    expect(failed.cancelMessage).toContain("Cancelled");
     const invalid = await executeToolCall(call("request_approval", {}), ctx);
     expect(invalid.output).toContain("Error:");
+    expect(invalid.approvalDenied).toBeUndefined();
   });
 
   test("type, key, scroll, drag, open_app, wait dispatch safely", async () => {
@@ -137,5 +162,63 @@ describe("tools", () => {
     expect(calls[10]).toEqual(["openApp", "google-chrome-stable", ["https://example.com"]]);
     expect(calls[11]).toEqual(["openApp", "xdg-open", ["/tmp/file.pdf"]]);
     expect(calls[12]).toEqual(["openApp", "gedit", ["/tmp/notes.txt"]]);
+  });
+
+  test("open_app enforces user approval before launching and fails closed", async () => {
+    const { ctx, calls } = makeCtx();
+    delete ctx.requireConfirmation;
+    const missing = await executeToolCall(call("open_app", { command: "gedit", args: ["/tmp/notes.txt"] }), ctx);
+    expect(missing.output).toContain("DENIED");
+    expect(missing.output).toContain("approval is unavailable");
+    expect(missing.blocked).toBe(true);
+    expect(missing.approvalDenied).toBe(true);
+    expect(missing.cancelMessage).toContain("Cancelled");
+    expect(missing.cancelMessage).toContain("gedit");
+    expect(calls).toEqual([]);
+
+    ctx.requireConfirmation = true;
+    const seen: Array<{ action: string; detail: string }> = [];
+    ctx.requestApproval = async (action, detail) => {
+      seen.push({ action, detail });
+      return false;
+    };
+    const denied = await executeToolCall(call("open_app", { command: "gedit", args: ["/tmp/notes.txt"] }), ctx);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].action).toContain("Launch");
+    expect(seen[0].action).toContain("gedit");
+    expect(seen[0].detail).toContain("Run: gedit /tmp/notes.txt");
+    expect(denied.output).toContain("DENIED");
+    expect(denied.blocked).toBe(true);
+    expect(denied.approvalDenied).toBe(true);
+    expect(denied.cancelMessage).toContain("gedit");
+    expect(calls).toEqual([]);
+
+    ctx.requestApproval = async (action, detail) => {
+      seen.push({ action, detail });
+      return "yes" as unknown as boolean;
+    };
+    const truthy = await executeToolCall(call("open_app", { command: "gedit", args: [] }), ctx);
+    expect(truthy.output).toContain("DENIED");
+    expect(truthy.approvalDenied).toBe(true);
+    expect(calls).toEqual([]);
+
+    ctx.requestApproval = async (action, detail) => {
+      seen.push({ action, detail });
+      return true;
+    };
+    const approved = await executeToolCall(call("open_app", { command: "gedit", args: ["/tmp/notes.txt"] }), ctx);
+    expect(approved.output).toBe("Launched gedit");
+    expect(approved.approvalDenied).toBeUndefined();
+    expect(calls).toEqual([["openApp", "gedit", ["/tmp/notes.txt"]]]);
+
+    ctx.requestApproval = async () => {
+      throw new Error("approval UI failed");
+    };
+    const failed = await executeToolCall(call("open_app", { command: "gedit", args: [] }), ctx);
+    expect(failed.output).toContain("DENIED");
+    expect(failed.output).toContain("approval UI failed");
+    expect(failed.blocked).toBe(true);
+    expect(failed.approvalDenied).toBe(true);
+    expect(calls).toEqual([["openApp", "gedit", ["/tmp/notes.txt"]]]);
   });
 });

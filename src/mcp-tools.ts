@@ -96,13 +96,14 @@ export async function callMcpTool(name: string, args: Record<string, unknown>, d
       screenshotHeight: session.screenshotHeight ?? monitor.height,
       annotations: [],
       sleep: deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
+      requireConfirmation: deps.config.safety.requireConfirmation,
     };
     const execution = await executeToolCall(
       { id: "mcp", type: "function", function: { name, arguments: JSON.stringify(args) } },
       context,
     );
     const result: McpToolResult = { content: [{ type: "text", text: execution.output }] };
-    if (execution.output.startsWith("Error:")) result.isError = true;
+    if (execution.output.startsWith("Error:") || execution.output.startsWith("DENIED:")) result.isError = true;
     return result;
   } catch (error) {
     return {

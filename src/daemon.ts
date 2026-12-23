@@ -1058,7 +1058,7 @@ export class DiveDaemon {
       }
       const pending = this.pendingApproval;
       this.pendingApproval = null;
-      this.setState({ phase: "working", action: "Continuing after denial...", confirmation: undefined });
+      this.setState({ phase: "working", action: "Cancelling after denial...", confirmation: undefined });
       pending.resolve(false);
       return { ok: true, message: "Denied." };
     }

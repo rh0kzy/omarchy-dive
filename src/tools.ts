@@ -12,6 +12,8 @@ export interface ToolContext {
   sleep: (ms: number) => Promise<void>;
   onAnnotations?: (annotations: Annotation[]) => void;
   requestApproval?: (action: string, detail: string) => Promise<boolean>;
+  /** When not false (secure default), open_app requires explicit user approval before launching. */
+  requireConfirmation?: boolean;
 }
 
 export interface ToolExecution {
@@ -19,6 +21,12 @@ export interface ToolExecution {
   output: string;
   finished: boolean;
   finalMessage?: string;
+  /** True when an approval denial or failure must stop later calls in the same batch. */
+  blocked?: boolean;
+  /** True when user approval was denied, unavailable, or failed; the caller must stop the task. */
+  approvalDenied?: boolean;
+  /** Deterministic user-facing message for when the task stops after approvalDenied. */
+  cancelMessage?: string;
 }
 
 const MOUSE_BUTTONS = ["left", "right", "middle"] as const;
@@ -254,13 +262,42 @@ function layoutPoint(ctx: ToolContext, x: number, y: number): { x: number; y: nu
   return pixelToLayout(ctx.monitor, x, y);
 }
 
+function displayCommandLine(command: string, args: string[]): string {
+  const token = (value: string) => (/^[A-Za-z0-9_@%+=.,:/-]+$/.test(value) ? value : JSON.stringify(value));
+  return [command, ...args].map(token).join(" ");
+}
+
+type ApprovalOutcome =
+  | { approved: true }
+  | { approved: false; failure: "unavailable" | "denied" }
+  | { approved: false; failure: "error"; errorMessage: string };
+
+async function requireUserApproval(ctx: ToolContext, action: string, detail: string): Promise<ApprovalOutcome> {
+  if (!ctx.requestApproval) return { approved: false, failure: "unavailable" };
+  try {
+    const approved = await ctx.requestApproval(action, detail);
+    return approved === true ? { approved: true } : { approved: false, failure: "denied" };
+  } catch (error) {
+    return {
+      approved: false,
+      failure: "error",
+      errorMessage: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 export async function executeToolCall(call: ToolCall, ctx: ToolContext): Promise<ToolExecution> {
   const name = call.function?.name ?? "unknown";
   let args: Record<string, unknown>;
   try {
     args = parseArguments(call.function?.arguments ?? "{}");
   } catch (error) {
-    return { name, output: "Error: " + (error instanceof Error ? error.message : String(error)), finished: false };
+    return {
+      name,
+      output: "Error: " + (error instanceof Error ? error.message : String(error)),
+      finished: false,
+      ...(name === "request_approval" ? { blocked: true } : {}),
+    };
   }
   try {
     switch (name) {
@@ -315,8 +352,48 @@ export async function executeToolCall(call: ToolCall, ctx: ToolContext): Promise
         if (args.args !== undefined) {
           if (!Array.isArray(args.args) || args.args.some((a) => typeof a !== "string")) throw new Error("args must be an array of strings");
           list = args.args as string[];
+          if (list.length > 100 || list.some((arg) => arg.length > 1000)) {
+            throw new Error("args too long to approve (max 100 arguments, 1000 characters each)");
+          }
         }
         const launch = normalizeOpenAppCommand(command, list);
+        if (ctx.requireConfirmation !== false) {
+          const display = displayCommandLine(launch.command, launch.args);
+          if (display.length > 2000) {
+            throw new Error("command line too long to show for approval (max 2000 characters)");
+          }
+          const approval = await requireUserApproval(ctx, "Launch " + launch.command, "Run: " + display);
+          if (!approval.approved) {
+            if (approval.failure === "unavailable") {
+              return {
+                name,
+                output: "DENIED: approval is unavailable; " + launch.command + " was not launched. The task was cancelled.",
+                finished: false,
+                blocked: true,
+                approvalDenied: true,
+                cancelMessage: "Cancelled — approval is unavailable; " + launch.command + " was not launched.",
+              };
+            }
+            if (approval.failure === "error") {
+              return {
+                name,
+                output: "DENIED: approval failed (" + approval.errorMessage + "); " + launch.command + " was not launched. The task was cancelled.",
+                finished: false,
+                blocked: true,
+                approvalDenied: true,
+                cancelMessage: "Cancelled — approval failed; " + launch.command + " was not launched.",
+              };
+            }
+            return {
+              name,
+              output: "DENIED: the user denied launching " + display + "; the executable was not launched. The task was cancelled.",
+              finished: false,
+              blocked: true,
+              approvalDenied: true,
+              cancelMessage: "Cancelled — launching " + launch.command + " was denied.",
+            };
+          }
+        }
         await ctx.actuator.openApp(launch.command, launch.args);
         return { name, output: "Launched " + launch.command, finished: false };
       }
@@ -365,19 +442,44 @@ export async function executeToolCall(call: ToolCall, ctx: ToolContext): Promise
         const action = optionalString(args, "action", 300);
         if (!action || !action.trim()) throw new Error("action is required");
         const detail = optionalString(args, "detail", 1000) ?? "";
-        if (!ctx.requestApproval) {
+        const trimmed = action.trim();
+        const approval = await requireUserApproval(ctx, trimmed, detail);
+        if (!approval.approved) {
+          if (approval.failure === "unavailable") {
+            return {
+              name,
+              output: "DENIED: approval is unavailable; do not perform this action. The task was cancelled.",
+              finished: false,
+              blocked: true,
+              approvalDenied: true,
+              cancelMessage: "Cancelled — approval is unavailable; the action was not performed.",
+            };
+          }
+          if (approval.failure === "error") {
+            return {
+              name,
+              output: "DENIED: approval failed (" + approval.errorMessage + "); do not perform this action. The task was cancelled.",
+              finished: false,
+              blocked: true,
+              approvalDenied: true,
+              cancelMessage: "Cancelled — approval failed; " + trimmed + " was not performed.",
+            };
+          }
           return {
             name,
-            output: "DENIED: approval is unavailable; do not perform this action. Call finish explaining that approval is required.",
+            output: "DENIED: the user denied \"" + trimmed + "\". Do not perform this action; the task was cancelled.",
             finished: false,
+            blocked: true,
+            approvalDenied: true,
+            cancelMessage: "Cancelled — the user denied \"" + trimmed + "\".",
           };
         }
-        const approved = await ctx.requestApproval(action.trim(), detail);
         return {
           name,
-          output: approved
-            ? "APPROVED: the user approved \"" + action.trim() + "\". You may proceed with the approved action."
-            : "DENIED: the user denied \"" + action.trim() + "\". Do not perform this action; call finish explaining that the user declined.",
+          output:
+            "APPROVED: the user approved \"" +
+            trimmed +
+            "\". You may proceed with only that approved action. open_app launches are always confirmed separately by the user.",
           finished: false,
         };
       }
@@ -390,6 +492,11 @@ export async function executeToolCall(call: ToolCall, ctx: ToolContext): Promise
         return { name, output: "Error: unknown tool " + name, finished: false };
     }
   } catch (error) {
-    return { name, output: "Error: " + (error instanceof Error ? error.message : String(error)), finished: false };
+    return {
+      name,
+      output: "Error: " + (error instanceof Error ? error.message : String(error)),
+      finished: false,
+      ...(name === "request_approval" ? { blocked: true } : {}),
+    };
   }
 }

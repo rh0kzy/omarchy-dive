@@ -26,7 +26,7 @@
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
   <img alt="Bun 1.4+" src="https://img.shields.io/badge/Bun-1.4%2B-black?style=flat-square">
   <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/rh0kzy/omarchy-dive/ci.yml?branch=main&style=flat-square">
-  <img alt="Tests 326 passing" src="https://img.shields.io/badge/tests-326%20passing-brightgreen?style=flat-square">
+  <img alt="Tests 336 passing" src="https://img.shields.io/badge/tests-336%20passing-brightgreen?style=flat-square">
   <img alt="Plugin io.github.rh0kzy.omarchy-dive" src="https://img.shields.io/badge/plugin-io.github.rh0kzy.omarchy--dive-7d82d9?style=flat-square">
 </p>
 
@@ -61,7 +61,7 @@
 - **Bring the AI you already use:** OpenCode Go works out of the box; OpenAI, Anthropic (native Messages API), Google, OpenRouter, DeepSeek, Fireworks, MiniMax, Synthetic, Z.ai, Mistral, xAI, Groq, Ollama and any OpenAI-compatible server are one `provider use` away — reusing keys already in env vars, the Omarchy Voice keyring, Omarchy agent files, or OpenCode auth.
 - **Native Omarchy shell plugin HUD:** the redesigned tall pixel D (Omarchy wordmark grid, five-band accent shading and an animated diagonal sheen like Omarchy's splash/About branding and `ttfx` screensaver effects), status pill, Stop button and click-through annotations render inside `omarchy-shell` with live Omarchy theme colors and translations. No second Quickshell process.
 - **Theme-following icon:** registered as an Omarchy icon template (accent gradient `{{ icon_main }}` → `{{ icon_main_end }}`, same as the Papercraft icon set), redrawn by `omarchy-theme-set-icons` on every theme switch.
-- **Confirmation gate on by default:** risky task keywords pause for Allow/Deny and the model gets `request_approval` for sensitive actions; set `"safety": { "requireConfirmation": false }` to opt into full access (every step runs autonomously). Stop always cancels.
+- **Confirmation gate on by default:** risky task keywords pause for Allow/Deny, mid-task sensitive actions use `request_approval`, and `open_app` executable launches are gated in code — each launch asks Allow/Deny for the exact command line and a denial cancels the task. Set `"safety": { "requireConfirmation": false }` to opt into full access (every step runs autonomously). Stop always cancels.
 - **MCP server built in:** `omarchy-dive mcp` exposes screenshot + mouse/keyboard tools to OpenCode or any MCP client.
 - **Zero runtime npm dependencies:** Bun + TypeScript, hand-rolled HTTP, JSON-RPC and config validation.
 
@@ -73,12 +73,12 @@
 | **Quick write** | `omarchy-dive quick` dictates cleaned text at the cursor (Hex + VAD, no screenshots); `--rewrite` edits selected/copied text from a spoken instruction; `--raw` skips the cleanup model; works on Wayland/Hyprland. |
 | **Branding** | Tall pixel D on Omarchy's 15-unit wordmark grid (11×16 cells, 3-unit strokes, stepped right corners), five-band accent shading from Omarchy's `Logo.qml`, animated diagonal sheen while active, and a `{{ icon_main }}` → `{{ icon_main_end }}` icon template for dock/app theming. |
 | **Screen** | `grim` capture of the monitor containing the active window (falling back to the focused monitor, then the first monitor; a valid pinned `capture.monitor` wins, unknown names are ignored and fall through), optional `capture.mode: "window"` focused-window capture, settle-aware capture after actions (in-memory PPM `grim` motion probes share one locked capture target with the final JPEG, including locked window geometry, bounded wait, motion note to the model), screenshot pixel → Hyprland logical coordinate mapping for fractional scaling and negative/offset monitor origins. |
-| **Tools** | `click`, `move_mouse`, `type_text`, `press_key`, `scroll`, `drag`, `open_app`, `annotate` (circle / arrow / text), `clear_annotations`, `wait`, `finish` (plus `request_approval` only when the safety gate is opted in). Up to 30 steps per task. Browser rule: any browser/URL launch is forced to Google Chrome (`google-chrome-stable`); chromium, firefox, omarchy-browser and `xdg-open` URLs are redirected to Chrome. |
+| **Tools** | `click`, `move_mouse`, `type_text`, `press_key`, `scroll`, `drag`, `open_app`, `annotate` (circle / arrow / text), `clear_annotations`, `wait`, `finish` (plus `request_approval` only when the safety gate is opted in). `open_app` always requires explicit user approval of the exact command line before launching when confirmation is on; denial cancels the task (enforced in code, not model-mediated). Up to 30 steps per task. Browser rule: any browser/URL launch is forced to Google Chrome (`google-chrome-stable`); chromium, firefox, omarchy-browser and `xdg-open` URLs are redirected to Chrome. |
 | **Input reliability** | Clipboard paste (`wl-copy` + Ctrl+V / Ctrl+Shift+V) for `type_text` so `@` and symbols work regardless of keyboard layout; original clipboard restored. |
 | **HUD** | Omarchy shell `panel` plugin (`keepLoaded: true`): transparent theme-accent tall pixel D (five-band accent shading + animated diagonal sheen while active), status pill (Listening / Thinking / tool labels / errors / final messages), Stop button, click-through annotation layer; lock-screen probe cancels active tasks. |
 | **Providers** | 15 presets; OpenAI-compatible + native Anthropic Messages adapters; credential discovery from config env, standard env vars, Omarchy Voice keyring, `~/.config/omarchy/agents/*.json`, and `opencode auth export`; `provider list/use/test` CLI; live config reload in the daemon. |
 | **MCP** | `omarchy-dive mcp` stdio JSON-RPC server: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `scroll`, `drag`, `open_app`, `wait`. |
-| **Safety/control** | Confirmation gate on by default (opt-out full access); emergency Stop via Super+Alt+X, `omarchy-dive stop`, HUD Stop button; no shell tool; credentials never logged. |
+| **Safety/control** | Confirmation gate on by default (opt-out full access), with code-enforced per-launch approval for `open_app`; emergency Stop via Super+Alt+X, `omarchy-dive stop`, HUD Stop button; no shell tool; credentials never logged. |
 | **Installation** | Self-contained Omarchy shell plugin (`panel` + `service`): `omarchy plugin add … --enable` installs the HUD and supervises the bundled daemon. Optional `scripts/install.sh` adds a global CLI symlink, icon theme overlay, desktop launcher and dock pin; `--migrate` migrates legacy `opendive` config/MCP paths. |
 
 ## Built exclusively for Omarchy
@@ -211,7 +211,7 @@ omarchy-dive doctor
 | **Usage** | `omarchy-dive usage [--json] [--reset]` shows local totals (requests/tasks, prompt/completion/total tokens, estimated cost when the provider reports it, last task timing/model/provider) from `$XDG_STATE_HOME/omarchy-dive/usage.json` (mode 0600). No telemetry or network calls. |
 | **Provider management** | `omarchy-dive provider list [--json]` · `provider use <provider> [model]` · `provider test` |
 | **HUD IPC** | `omarchy-shell -q dive hold` / `release` / `listen` / `stop` / `quick` / `rewrite` / `refresh` / `close` / `settings` / `update '<json>'` |
-| **Confirmation gate** | On by default: risky task keywords pause for Allow/Deny and mid-task sensitive actions call `request_approval`. Set `"safety": { "requireConfirmation": false }` for full access (no prompts). Stop remains the emergency cancel. |
+| **Confirmation gate** | On by default: risky task keywords pause for Allow/Deny, mid-task sensitive actions call `request_approval`, and every `open_app` launch waits for explicit user approval of its exact command line in code; a denial cancels the task immediately. Set `"safety": { "requireConfirmation": false }` for full access (no prompts). Stop remains the emergency cancel. |
 
 **Flow:** hold **Super+D** → speak → release **Super+D** → HUD shows the current action while the agent reads the screen and acts step by step → final message appears in the HUD for a few seconds (or call `finish` for results). Omarchy Dive never pastes the transcript into the focused app.
 
@@ -306,7 +306,7 @@ Config path: `~/.config/omarchy/dive.json` (override with `OMARCHY_DIVE_CONFIG`)
 
 - `reasoningEffort` (`low`/`high`/`max`) and the `x-opencode-session` header are only sent for `opencode`.
 - `capture.mode`: `"monitor"` (default) or `"window"` (focused window only). In monitor mode the default target is the monitor containing the active window (falling back to the focused monitor, then the first monitor), so tasks started from a secondary display capture that display with its own scale and layout origin; pin an existing output with `"capture": { "monitor": "HDMI-A-1" }` (a name not present in `hyprctl monitors -j` is ignored and falls through to active-window selection). Use `capture.mode: "window"` for cross-monitor tasks that operate on one focused window's geometry (the window's monitor scale and origin are used for coordinates).
-- `safety.requireConfirmation`: **default `true`** — risky task keywords (send/email/delete/pay/...) pause for Allow/Deny and the model receives `request_approval` for sensitive actions. Set `false` to restore full access (no prompts; Stop remains emergency cancel). `safety.riskyKeywords` overrides the keyword list when the gate is enabled.
+- `safety.requireConfirmation`: **default `true`** — risky task keywords (send/email/delete/pay/...) pause for Allow/Deny, the model receives `request_approval` for sensitive actions, and every `open_app` executable launch is paused in code for Allow/Deny of the exact command line; a denial cancels the task. Set `false` to restore full access (no prompts; Stop remains emergency cancel). `safety.riskyKeywords` overrides the keyword list when the gate is enabled.
 - `safety.blockedApps`: default list of password-manager apps (`keepassxc`, `bitwarden`, `1password`, `lastpass`, `protonpass`, `seahorse`, `kwallet`, `enpass`, `dashlane`). Screen capture is refused while the focused window matches a pattern (case-insensitive substring of Hyprland `class` or `initialClass` — never `title`). Set `[]` to disable.
 - `voice.autoStopOnSilence`: default `true`; `silenceMs` how long silence must last after speech before auto-submitting; raise `speechRmsThreshold` / `silenceRmsThreshold` for noisy rooms. Set `autoStopOnSilence: false` to require an explicit toggle every time.
 - `voice.bargeIn`: default `true`; while a task runs Hex and the VAD watcher stay armed so starting to speak aborts the running task immediately and dictates a new instruction ("stop"/"cancel"/"never mind" cancel it without calling the model). Requires `voice.autoStopOnSilence: true`. Set `false` in noisy rooms where background speech false-triggers.
@@ -331,6 +331,8 @@ Local OpenAI-compatible / LM Studio / vLLM example:
 
 Tools exposed: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `scroll`, `drag`, `open_app`, `wait`. Coordinates are pixels of the last screenshot — call `screenshot` first and again after actions.
 
+With the default confirmation gate on, `open_app` over MCP is denied because MCP has no Allow/Deny UI; full access (`safety.requireConfirmation: false`) is required to launch apps over MCP. The other tools are un-gated for trusted MCP clients.
+
 ```jsonc
 // ~/.config/opencode/opencode.jsonc
 "mcp": {
@@ -340,17 +342,17 @@ Tools exposed: `screenshot`, `click`, `move_mouse`, `type_text`, `press_key`, `s
 }
 ```
 
-> These tools control your real mouse and keyboard without an approval gate. Only connect trusted MCP clients and keep an eye on what the agent does.
+> These tools control your real mouse and keyboard without per-action approval prompts (except `open_app`, which is denied under the default confirmation gate because MCP has no Allow/Deny UI). Only connect trusted MCP clients and keep an eye on what the agent does.
 
 ## Full access, privacy & safety
 
 - **Voice** stays local: Hex transcribes on your machine; only the transcript and screenshots needed for the task are sent to your configured provider.
 - **Screenshots** of your monitor (or focused window with `capture.mode: "window"`) are sent to the configured AI provider. Default OpenCode Go is cloud; use `ollama` / local `openai-compatible` to keep screen data local. Screenshots stay in memory/temp files and are never written to history.
 - **Quick write** sends no screenshots: in cleanup/rewrite mode only the transcript (and selected/copied text for rewrite) goes to the configured provider; `--raw` sends nothing to the model.
-- **Confirmation gate is on by default:** risky task keywords pause for Allow/Deny, and the model is instructed to call `request_approval` before sending messages/emails, deleting, paying, submitting forms, entering credentials, or anything irreversible. Set `"safety": { "requireConfirmation": false }` to restore full access: there is no Allow/Deny prompt and the agent is told it has full permission to complete every step autonomously — treat that like handing a model your mouse and keyboard.
+- **Confirmation gate is on by default:** risky task keywords pause for Allow/Deny, and the model is instructed to call `request_approval` before sending messages/emails, deleting, paying, submitting forms, entering credentials, or anything irreversible. `open_app` executable launches are enforced in code: while the gate is on, each launch pauses for Allow/Deny showing the exact command line, only runs after an explicit Allow, and a denial (or unavailable/failed approval UI) cancels the task without launching anything. Set `"safety": { "requireConfirmation": false }` to restore full access: there is no Allow/Deny prompt and the agent is told it has full permission to complete every step autonomously — treat that like handing a model your mouse and keyboard.
 - **Always in control:** press **Super+Alt+X**, click the HUD **Stop** button, or run `omarchy-dive stop` to abort immediately (cancels listening or a running task). Max 30 steps per task; the HUD also closes and stops the task on session lock.
 - **No sandbox, no shell tool:** Omarchy Dive has mouse/keyboard control and can launch apps (`open_app`); launched apps can do anything you can, and prompt-injection from on-screen content is a real risk.
-- **Policy-level gate:** the keyword/approval gate (`omarchy-dive confirm` / `deny` or HUD buttons) and `request_approval` are policy-level/model-mediated, not a kernel sandbox.
+- **Policy-level vs enforced gate:** task keyword checks are heuristic and click/type/keyboard actions rely on model-mediated `request_approval` — they are not a kernel sandbox. `open_app` launches are enforced in code before the process is spawned, and MCP `open_app` is refused while confirmation is enabled because MCP has no approval UI.
 - **Credentials** are never written to logs or state. `secret-tool` receives only fixed lookup arguments; provider keys are read from the sources above at runtime.
 - **Password-manager guard:** screen capture is refused before `grim` runs while the focused window matches `safety.blockedApps` (defaults include keepassxc, bitwarden, 1password, lastpass, protonpass, seahorse, kwallet, enpass, dashlane; matched case-insensitively on Hyprland `class`/`initialClass`, never `title`).
 - **Local audit log:** each tool call is appended to `$XDG_STATE_HOME/omarchy-dive/audit.jsonl` as a redacted summary (tool name + coordinates/counts — never typed text, final messages, transcripts or credentials); inspect it with `omarchy-dive history [--limit N] [--json]`.

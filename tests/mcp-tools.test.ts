@@ -85,6 +85,36 @@ describe("mcp-tools", () => {
     expect(calls[0]).toEqual(["click", 1168, 422, "left"]);
   });
 
+  test("open_app respects the confirmation gate over MCP and fails closed without an approval UI", async () => {
+    const calls: unknown[][] = [];
+    const result = await callMcpTool(
+      "open_app",
+      { command: "gedit", args: ["/tmp/notes.txt"] },
+      deps({ actuator: fakeActuator(calls) }),
+    );
+    expect(result.isError).toBe(true);
+    expect(result.content[0]).toEqual({
+      type: "text",
+      text: expect.stringContaining("DENIED: approval is unavailable"),
+    });
+    expect(calls).toEqual([]);
+  });
+
+  test("open_app over MCP launches when full access disables confirmation", async () => {
+    const calls: unknown[][] = [];
+    const fullConfig = {
+      ...defaultConfig(),
+      safety: { ...defaultConfig().safety, requireConfirmation: false },
+    };
+    const result = await callMcpTool(
+      "open_app",
+      { command: "gedit", args: ["/tmp/notes.txt"] },
+      deps({ actuator: fakeActuator(calls), config: fullConfig }),
+    );
+    expect(result.isError).toBeUndefined();
+    expect(calls).toEqual([["openApp", "gedit", ["/tmp/notes.txt"]]]);
+  });
+
   test("screenshot returns image content and updates the session", async () => {
     const session: McpToolSession = {};
     const seen: { options: CaptureOptions | null } = { options: null };

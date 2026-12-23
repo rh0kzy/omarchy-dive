@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig, type Config } from "../src/config";
 import { DiveDaemon, formatTiming, type QuickRequest } from "../src/daemon";
-import type { AgentHooks, AgentResult } from "../src/agent";
+import { Agent, type AgentHooks, type AgentResult } from "../src/agent";
 import type { HexStopResult } from "../src/hex";
 import { readState, sendControlCommand } from "../src/state";
 import { readUsage } from "../src/usage";
@@ -671,6 +671,71 @@ describe("DiveDaemon", () => {
       expect(denied.ok).toBe(true);
       await waitFor(() => daemon.getState().phase === "idle" && daemon.getState().message === "denied");
       expect(approvals).toEqual([true, false]);
+      expect(daemon.getState().confirmation).toBeUndefined();
+    } finally {
+      await daemon.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("open_app launch pauses in confirming with the exact command and deny cancels the task", async () => {
+    const { dir, paths } = makePaths();
+    const { hex } = makeHex();
+    const opened: unknown[][] = [];
+    const config = { ...noBarge(), safety: { ...noBarge().safety, requireConfirmation: true } };
+    const agent = new Agent({
+      config,
+      token: "t",
+      actuator: {
+        openApp: async (...args: unknown[]) => {
+          opened.push(args);
+        },
+      } as any,
+      capture: async () => ({
+        dataUrl: "data:image/jpeg;base64,A",
+        mime: "image/jpeg",
+        width: 1920,
+        height: 1080,
+        bytes: 1,
+        monitor: { name: "eDP-1", width: 1920, height: 1080, scale: 1, x: 0, y: 0, focused: true },
+      }),
+      captureAfterAction: async () => {
+        throw new Error("should not recapture after denial");
+      },
+      chat: (async () => {
+        const toolCall = {
+          id: "a1",
+          type: "function",
+          function: { name: "open_app", arguments: JSON.stringify({ command: "gedit", args: ["/tmp/notes.txt"] }) },
+        };
+        return {
+          content: "",
+          toolCalls: [toolCall],
+          finishReason: "tool_calls",
+          assistantMessage: { role: "assistant", content: null, tool_calls: [toolCall] },
+        };
+      }) as any,
+      sleep: async () => {},
+    });
+    const daemon = new DiveDaemon({
+      createMicWatcher: () => ({ start: () => {}, stop: () => {} }),
+      config,
+      paths,
+      hex,
+      sleep: async () => {},
+      createRunner: () => (transcript, signal, hooks) => agent.run(transcript, signal, hooks),
+    });
+    await daemon.start();
+    try {
+      await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "open my notes" });
+      await waitFor(() => daemon.getState().phase === "confirming" && daemon.getState().confirmation?.kind === "action");
+      expect(daemon.getState().confirmation?.title).toBe("Launch gedit");
+      expect(daemon.getState().confirmation?.detail).toBe("Run: gedit /tmp/notes.txt");
+      const denied = await sendControlCommand(paths.controlSocket, "deny");
+      expect(denied.ok).toBe(true);
+      await waitFor(() => daemon.getState().phase === "idle");
+      expect(opened).toEqual([]);
+      expect(daemon.getState().message).toBe("Cancelled — launching gedit was denied.");
       expect(daemon.getState().confirmation).toBeUndefined();
     } finally {
       await daemon.close();
