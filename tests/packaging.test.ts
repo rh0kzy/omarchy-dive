@@ -29,7 +29,7 @@ describe("marketplace packaging metadata", () => {
 
     expect(manifest.schemaVersion).toBe(1);
     expect(PLUGIN_ID).toBe("io.github.rh0kzy.omarchy-dive");
-    expect(PLUGIN_VERSION).toBe("1.0.0");
+    expect(PLUGIN_VERSION).toBe("1.0.1");
     expect(PLUGIN_REPO_URL).toBe("https://github.com/rh0kzy/omarchy-dive");
     expect(manifest.id).toBe(PLUGIN_ID);
     expect(manifest.version).toBe(PLUGIN_VERSION);
