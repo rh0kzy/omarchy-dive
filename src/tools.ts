@@ -680,10 +680,9 @@ export async function executeToolCall(call: ToolCall, ctx: ToolContext): Promise
           const native = await executeNativeTool(name, args, {
             run: ctx.run,
             blockedApps: ctx.blockedApps,
-            approve:
-              ctx.requireConfirmation !== false
-                ? (action, detail) => requireUserApproval(ctx, action, detail)
-                : undefined,
+            ...(ctx.requireConfirmation !== false
+              ? { approve: (action, detail) => requireUserApproval(ctx, action, detail) }
+              : { allowUnapproved: true }),
           });
           if (native !== null) {
             return {

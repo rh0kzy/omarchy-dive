@@ -28,8 +28,13 @@ export interface NativeToolResult {
 export interface NativeToolDeps {
   run?: RunCommand;
   blockedApps?: string[];
-  /** Required before mutating native tools run when the safety gate is enabled. */
+  /**
+   * Required before mutating native tools run. When omitted, mutating native tools fail closed
+   * unless `allowUnapproved: true` explicitly opts into full access.
+   */
   approve?: (action: string, detail: string) => Promise<NativeApprovalOutcome>;
+  /** Explicit full-access opt-in; only supplied when the safety gate is disabled. */
+  allowUnapproved?: boolean;
 }
 
 const TIMEOUT_MS = 20000;
@@ -328,19 +333,23 @@ interface NativeApprovalRequest {
 }
 
 async function approveNative(deps: NativeToolDeps, request: NativeApprovalRequest): Promise<NativeToolResult | null> {
-  if (!deps.approve) return null;
   if (request.detail.length > MAX_APPROVAL_DETAIL) {
     throw new Error("approval details too long to show (max 2000 characters)");
   }
   let outcome: NativeApprovalOutcome;
-  try {
-    outcome = await deps.approve(request.action, request.detail);
-  } catch (error) {
-    outcome = {
-      approved: false,
-      failure: "error",
-      errorMessage: error instanceof Error ? error.message : String(error),
-    };
+  if (!deps.approve) {
+    if (deps.allowUnapproved === true) return null;
+    outcome = { approved: false, failure: "unavailable" };
+  } else {
+    try {
+      outcome = await deps.approve(request.action, request.detail);
+    } catch (error) {
+      outcome = {
+        approved: false,
+        failure: "error",
+        errorMessage: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
   if (outcome.approved === true) return null;
   if (outcome.failure === "unavailable") {

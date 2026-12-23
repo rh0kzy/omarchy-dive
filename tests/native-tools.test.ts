@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Actuator } from "../src/actuator";
 import type { ToolCall } from "../src/chat";
 import type { ExecResult, RunCommand } from "../src/exec";
-import { NATIVE_TOOL_NAMES } from "../src/native-tools";
+import { executeNativeTool, NATIVE_TOOL_NAMES } from "../src/native-tools";
 import { executeToolCall, TOOL_SCHEMAS } from "../src/tools";
 import type { ToolContext } from "../src/tools";
 
@@ -573,5 +573,59 @@ describe("native tool approval gate", () => {
     expect(result.output).toContain("approval details too long");
     expect(asked).toBe(0);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("native approval hardening", () => {
+  test("native gate defaults closed when requireConfirmation is omitted", async () => {
+    const { run, calls } = recorder();
+    const ctx = makeCtx(run);
+    delete ctx.requireConfirmation;
+    const result = await executeToolCall(call("computer_press", { target: "Send" }), ctx);
+    expect(result.output).toContain("approval is unavailable");
+    expect(result.blocked).toBe(true);
+    expect(result.approvalDenied).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  test("direct executeNativeTool stays fail-closed without an explicit approver or full-access opt-in", async () => {
+    const { run, calls } = recorder([{ stdout: "pressed" }]);
+    const direct = await executeNativeTool("computer_press", { target: "Send" }, { run });
+    expect(direct).not.toBeNull();
+    expect(direct!.output).toContain("approval is unavailable");
+    expect(direct!.approvalDenied).toBe(true);
+    expect(calls).toEqual([]);
+
+    const allowed = await executeNativeTool("computer_press", { target: "Send" }, { run, allowUnapproved: true });
+    expect(allowed).not.toBeNull();
+    expect(allowed!.output).toBe("pressed");
+    expect(allowed!.approvalDenied).toBeUndefined();
+    expect(calls).toHaveLength(1);
+  });
+
+  test("browser approvals escape bidi, zero-width and control characters", async () => {
+    const { run } = recorder([{ stdout: "changed" }, { stdout: "opened" }]);
+    const seen: Array<{ action: string; detail: string }> = [];
+    const ctx = makeCtx(run, undefined, {
+      requireConfirmation: true,
+      requestApproval: async (action, detail) => {
+        seen.push({ action, detail });
+        return true;
+      },
+    });
+    await executeToolCall(
+      call("browser_press", { target: "Send\u202e", text: "hi\u200b there" }),
+      ctx,
+    );
+    await executeToolCall(call("browser_open", { url: "https://example.com/\u202emal" }), ctx);
+    for (const entry of seen) {
+      expect(entry.action).toMatch(/^[\x20-\x7e]*$/);
+      expect(entry.detail).toMatch(/^[\x20-\x7e]*$/);
+    }
+    const all = seen.map((entry) => entry.action + entry.detail).join("\n");
+    expect(all).toContain("\\u202e");
+    expect(all).toContain("\\u200b");
+    expect(seen[0].detail).toContain("\\u200b");
+    expect(seen[1].detail).toContain("\\u202e");
   });
 });

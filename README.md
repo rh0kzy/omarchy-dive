@@ -26,7 +26,7 @@
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
   <img alt="Bun 1.4+" src="https://img.shields.io/badge/Bun-1.4%2B-black?style=flat-square">
   <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/rh0kzy/omarchy-dive/ci.yml?branch=main&style=flat-square">
-  <img alt="Tests 377 passing" src="https://img.shields.io/badge/tests-377%20passing-brightgreen?style=flat-square">
+  <img alt="Tests 380 passing" src="https://img.shields.io/badge/tests-380%20passing-brightgreen?style=flat-square">
   <img alt="Plugin io.github.rh0kzy.omarchy-dive" src="https://img.shields.io/badge/plugin-io.github.rh0kzy.omarchy--dive-7d82d9?style=flat-square">
 </p>
 
