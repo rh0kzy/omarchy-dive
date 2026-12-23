@@ -104,6 +104,8 @@ describe("tools", () => {
     const truthy = await executeToolCall(call("request_approval", { action: "Send email" }), ctx);
     expect(truthy.output).toContain("DENIED");
     expect(truthy.approvalDenied).toBe(true);
+    const hiddenDenied = await executeToolCall(call("request_approval", { action: "Delete \u202e draft\u200b" }), ctx);
+    expect(hiddenDenied.cancelMessage).toBe('Cancelled — the user denied "Delete \\u202e draft\\u200b".');
     ctx.requestApproval = async () => {
       throw new Error("approval UI failed");
     };
@@ -220,5 +222,62 @@ describe("tools", () => {
     expect(failed.blocked).toBe(true);
     expect(failed.approvalDenied).toBe(true);
     expect(calls).toEqual([["openApp", "gedit", ["/tmp/notes.txt"]]]);
+  });
+
+  test("open_app approval text escapes invisible, bidi, control and non-ASCII characters", async () => {
+    const { ctx, calls } = makeCtx();
+    ctx.requireConfirmation = true;
+    const approvals: Array<{ action: string; detail: string }> = [];
+    ctx.requestApproval = async (action, detail) => {
+      approvals.push({ action, detail });
+      return false;
+    };
+    const tricky = [
+      ["\u202e", "\\u202e"],
+      ["\u202a", "\\u202a"],
+      ["\u2066", "\\u2066"],
+      ["\u2069", "\\u2069"],
+      ["\u200e", "\\u200e"],
+      ["\u200b", "\\u200b"],
+      ["\u200d", "\\u200d"],
+      ["\ufeff", "\\ufeff"],
+      ["\u00ad", "\\u00ad"],
+      ["\u2028", "\\u2028"],
+      ["\u2029", "\\u2029"],
+      ["\u0085", "\\u0085"],
+      ["\u00e9", "\\u00e9"],
+      ["\u{1f600}", "\\ud83d\\ude00"],
+    ];
+    for (const [raw, escaped] of tricky) {
+      const result = await executeToolCall(call("open_app", { command: "gedit", args: ["a" + raw + "b"] }), ctx);
+      const seen = approvals.at(-1)!;
+      expect(seen.detail).toBe('Run: gedit "a' + escaped + 'b"');
+      expect(seen.action).toBe("Launch gedit");
+      expect(seen.detail).not.toContain(raw);
+      expect(/^[\x20-\x7e]+$/.test(seen.detail)).toBe(true);
+      expect(/^[\x20-\x7e]+$/.test(seen.action)).toBe(true);
+      expect(result.approvalDenied).toBe(true);
+    }
+    const hiddenCommand = await executeToolCall(call("open_app", { command: "a\u202eb", args: [] }), ctx);
+    expect(approvals.at(-1)).toEqual({ action: 'Launch "a\\u202eb"', detail: 'Run: "a\\u202eb"' });
+    expect(hiddenCommand.approvalDenied).toBe(true);
+
+    ctx.requestApproval = async (action, detail) => {
+      approvals.push({ action, detail });
+      return true;
+    };
+    const approved = await executeToolCall(
+      call("open_app", {
+        command: "gedit",
+        args: ["/tmp/a\u202eb", "x\u200by", "line\nbreak", "two words"],
+      }),
+      ctx,
+    );
+    expect(approvals.at(-1)).toEqual({
+      action: "Launch gedit",
+      detail: 'Run: gedit "/tmp/a\\u202eb" "x\\u200by" "line\\u000abreak" "two words"',
+    });
+    expect(approved.approvalDenied).toBeUndefined();
+    expect(calls).toEqual([["openApp", "gedit", ["/tmp/a\u202eb", "x\u200by", "line\nbreak", "two words"]]]);
   });
 });

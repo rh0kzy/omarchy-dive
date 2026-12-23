@@ -121,6 +121,24 @@ Item {
     return String(value).slice(0, maxLength)
   }
 
+  // Approval prompts must render unambiguously: escape everything outside
+  // printable ASCII so bidi controls, zero-width and format characters are visible.
+  function escapeApprovalText(value) {
+    var text = String(value || "")
+    var out = ""
+    for (var i = 0; i < text.length; i += 1) {
+      var code = text.charCodeAt(i)
+      if (code >= 32 && code <= 126) {
+        out += text.charAt(i)
+      } else {
+        var hex = code.toString(16)
+        while (hex.length < 4) hex = "0" + hex
+        out += "\\u" + hex
+      }
+    }
+    return out
+  }
+
   function shadeBands(color) {
     const h = color.hslHue < 0 ? 0 : color.hslHue
     const l = color.hslLightness
@@ -201,7 +219,7 @@ Item {
   function computeStatus() {
     if (root.phase === "listening") return strings.t("listening")
     if (root.phase === "confirming") {
-      var detail = root.confirmationDetail !== "" ? root.confirmationDetail : root.confirmationTitle
+      var detail = root.escapeApprovalText(root.confirmationDetail !== "" ? root.confirmationDetail : root.confirmationTitle)
       return strings.t("allowPrompt") + (detail !== "" ? " " + detail : "")
     }
     if (root.phase === "working") {

@@ -706,7 +706,7 @@ describe("DiveDaemon", () => {
         const toolCall = {
           id: "a1",
           type: "function",
-          function: { name: "open_app", arguments: JSON.stringify({ command: "gedit", args: ["/tmp/notes.txt"] }) },
+          function: { name: "open_app", arguments: JSON.stringify({ command: "gedit", args: ["/tmp/notes\u202e.txt"] }) },
         };
         return {
           content: "",
@@ -730,7 +730,9 @@ describe("DiveDaemon", () => {
       await sendControlCommand(paths.controlSocket, { cmd: "ask", text: "open my notes" });
       await waitFor(() => daemon.getState().phase === "confirming" && daemon.getState().confirmation?.kind === "action");
       expect(daemon.getState().confirmation?.title).toBe("Launch gedit");
-      expect(daemon.getState().confirmation?.detail).toBe("Run: gedit /tmp/notes.txt");
+      expect(daemon.getState().confirmation?.detail).toBe('Run: gedit "/tmp/notes\\u202e.txt"');
+      expect(daemon.getState().confirmation?.detail).not.toContain("\u202e");
+      expect(/^[\x20-\x7e]+$/.test(daemon.getState().confirmation?.detail ?? "")).toBe(true);
       const denied = await sendControlCommand(paths.controlSocket, "deny");
       expect(denied.ok).toBe(true);
       await waitFor(() => daemon.getState().phase === "idle");

@@ -47,4 +47,16 @@ describe("Qt 6.12 QML compatibility", () => {
       expect(qml).not.toMatch(/AuthService|omarchy-auth|pluginAuth/);
     }
   });
+
+  test("QML approval status escapes non-ASCII, control and invisible characters before rendering", () => {
+    const qml = readQml("plugin/Dive.qml");
+    expect(qml).toContain("function escapeApprovalText(value)");
+    expect(qml).toMatch(/var detail = root\.escapeApprovalText\(/);
+    const source = qml.match(/function escapeApprovalText\(value\) \{[\s\S]*?\n {2}}/);
+    expect(source).not.toBeNull();
+    const escapeApprovalText = new Function(source![0] + "; return escapeApprovalText;")() as (value: string) => string;
+    expect(escapeApprovalText("Run: gedit /tmp/notes.txt")).toBe("Run: gedit /tmp/notes.txt");
+    expect(escapeApprovalText("a\u202eb\u200bc\u00e9\u{1f600}\n")).toBe("a\\u202eb\\u200bc\\u00e9\\ud83d\\ude00\\u000a");
+    expect(/^[\x20-\x7e]*$/.test(escapeApprovalText("mixed \u2066\u200d caf\u00e9"))).toBe(true);
+  });
 });
