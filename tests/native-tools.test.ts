@@ -26,7 +26,7 @@ function recorder(responses: Array<Partial<ExecResult> | ((cmd: string, args: st
   return { run, calls };
 }
 
-function makeCtx(run: RunCommand, blockedApps?: string[]): ToolContext {
+function makeCtx(run: RunCommand, blockedApps?: string[], options: Partial<ToolContext> = {}): ToolContext {
   return {
     actuator: {} as Actuator,
     monitor: { name: "eDP-1", width: 1920, height: 1080, scale: 1.25, x: 0, y: 0, focused: true },
@@ -35,7 +35,9 @@ function makeCtx(run: RunCommand, blockedApps?: string[]): ToolContext {
     annotations: [],
     sleep: async () => {},
     run,
-    blockedApps,
+    ...(blockedApps !== undefined ? { blockedApps } : {}),
+    requireConfirmation: false,
+    ...options,
   };
 }
 
@@ -408,5 +410,168 @@ describe("browser native tools", () => {
     expect(bare.output).toBeDefined();
     const local = await executeToolCall(call("browser_open", { url: "localhost:3000/app" }), makeCtx(recorder().run));
     expect(local.output).toBeDefined();
+  });
+});
+
+describe("native tool approval gate", () => {
+  test("mutating native tools fail closed without an approval hook when confirmation is enabled", async () => {
+    const { run, calls } = recorder();
+    const ctx = makeCtx(run, undefined, { requireConfirmation: true });
+    for (const [name, args, subject] of [
+      ["computer_press", { target: "Send" }, "pressing desktop control Send"],
+      ["browser_press", { target: "Delete" }, "pressing browser control Delete"],
+      ["browser_open", { url: "https://example.com" }, "opening URL https://example.com"],
+    ] as Array<[string, Record<string, unknown>, string]>) {
+      const result = await executeToolCall(call(name, args), ctx);
+      expect(result.output).toContain("approval is unavailable");
+      expect(result.output).toContain(subject);
+      expect(result.blocked).toBe(true);
+      expect(result.approvalDenied).toBe(true);
+      expect(result.cancelMessage).toContain(subject);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  test("computer_press asks approval with escaped fields and runs only after true", async () => {
+    const { run, calls } = recorder([{ stdout: "pressed" }]);
+    const approvals: Array<{ action: string; detail: string }> = [];
+    const ctx = makeCtx(run, undefined, {
+      requireConfirmation: true,
+      requestApproval: async (action, detail) => {
+        approvals.push({ action, detail });
+        return true;
+      },
+    });
+    const result = await executeToolCall(
+      call("computer_press", {
+        target: "Send\u202e",
+        window: "Gedit\u200b",
+        role: "push button",
+        text: "hello\u202e world",
+        enter: true,
+        confirm: true,
+      }),
+      ctx,
+    );
+    expect(result.output).toBe("pressed");
+    expect(result.approvalDenied).toBeUndefined();
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0].action).toBe('Press desktop control "Send\\u202e"');
+    expect(approvals[0].detail).toBe(
+      'control "Send\\u202e"; window "Gedit\\u200b"; role "push button"; text "hello\\u202e world"; press Enter; confirm',
+    );
+    expect(approvals[0].action).toMatch(/^[\x20-\x7e]*$/);
+    expect(approvals[0].detail).toMatch(/^[\x20-\x7e]*$/);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).toEqual([
+      "agent",
+      "computer",
+      "press",
+      "Send\u202e",
+      "--foreground",
+      "--window",
+      "Gedit\u200b",
+      "--role",
+      "push button",
+      "--text",
+      "hello\u202e world",
+      "--enter",
+      "--confirm",
+    ]);
+  });
+
+  test("denied, error and non-true approvals cancel without running the command", async () => {
+    for (const [hook, expected, expectedCancel] of [
+      [async () => false, "the user denied pressing desktop control Send", "Cancelled — the user denied pressing desktop control Send."],
+      [async () => "yes" as unknown as boolean, "the user denied pressing desktop control Send", "Cancelled — the user denied pressing desktop control Send."],
+      [
+        async () => {
+          throw new Error("approval UI \u202e failed");
+        },
+        "approval failed (approval UI \\u202e failed)",
+        "Cancelled — approval failed; pressing desktop control Send was not performed.",
+      ],
+    ] as Array<[() => Promise<boolean>, string, string]>) {
+      const { run, calls } = recorder();
+      const ctx = makeCtx(run, undefined, { requireConfirmation: true, requestApproval: hook });
+      const result = await executeToolCall(call("computer_press", { target: "Send" }), ctx);
+      expect(result.output).toContain(expected);
+      expect(result.output).toContain("was not performed");
+      expect(result.blocked).toBe(true);
+      expect(result.approvalDenied).toBe(true);
+      expect(result.cancelMessage).toBe(expectedCancel);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  test("browser_press and browser_open require approval and pass detail", async () => {
+    const { run, calls } = recorder([{ stdout: "changed" }, { stdout: "opened" }]);
+    const approvals: Array<{ action: string; detail: string }> = [];
+    const ctx = makeCtx(run, undefined, {
+      requireConfirmation: true,
+      requestApproval: async (action, detail) => {
+        approvals.push({ action, detail });
+        return true;
+      },
+    });
+    const press = await executeToolCall(
+      call("browser_press", { target: "Subscribe", role: "button", text: "me@example.com", enter: true }),
+      ctx,
+    );
+    expect(press.output).toBe("changed");
+    expect(approvals[0]).toEqual({
+      action: "Press browser control Subscribe",
+      detail: "control Subscribe; role button; text me@example.com; press Enter",
+    });
+    const opened = await executeToolCall(
+      call("browser_open", { url: "https://example.com/a?b=1", new_tab: true }),
+      ctx,
+    );
+    expect(opened.output).toBe("opened");
+    expect(approvals[1]).toEqual({
+      action: "Open URL in Omarchy browser",
+      detail: 'URL "https://example.com/a?b=1"; open in a new tab',
+    });
+    expect(calls.map((c) => c.args)).toEqual([
+      ["agent", "browser", "press", "Subscribe", "--role", "button", "--text", "me@example.com", "--enter"],
+      ["agent", "browser", "open", "https://example.com/a?b=1", "--new-tab"],
+    ]);
+  });
+
+  test("read-only native tools do not request approval", async () => {
+    let asked = 0;
+    const { run } = recorder([{ stdout: "controls" }, { stdout: "text" }, { stdout: "links" }, { stdout: "page" }]);
+    const ctx = makeCtx(run, undefined, {
+      requireConfirmation: true,
+      requestApproval: async () => {
+        asked += 1;
+        return true;
+      },
+    });
+    for (const name of ["computer_controls", "computer_read", "browser_controls", "browser_read"]) {
+      const result = await executeToolCall(call(name, {}), ctx);
+      expect(result.approvalDenied).toBeUndefined();
+      expect(result.output).not.toContain("DENIED");
+    }
+    expect(asked).toBe(0);
+  });
+
+  test("approval detail too long is rejected before asking the user", async () => {
+    const { run, calls } = recorder();
+    let asked = 0;
+    const ctx = makeCtx(run, undefined, {
+      requireConfirmation: true,
+      requestApproval: async () => {
+        asked += 1;
+        return true;
+      },
+    });
+    const result = await executeToolCall(
+      call("browser_press", { target: "Send", text: "x".repeat(2100) }),
+      ctx,
+    );
+    expect(result.output).toContain("approval details too long");
+    expect(asked).toBe(0);
+    expect(calls).toEqual([]);
   });
 });

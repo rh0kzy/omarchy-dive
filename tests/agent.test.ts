@@ -339,7 +339,7 @@ describe("Agent safe batching", () => {
     };
   }
 
-  test("denied request_approval skips later calls in the same batch and returns tool messages for every id", async () => {
+  test("denied request_approval cancels the task, skips later calls and returns tool messages for every id", async () => {
     const actuatorCalls: unknown[][] = [];
     const fakeActuator = {
       click: async (...args: unknown[]) => actuatorCalls.push(["click", ...args]),
@@ -362,17 +362,9 @@ describe("Agent safe batching", () => {
     const result = await agent.run("delete draft", new AbortController().signal, {
       onRequestApproval: async () => false,
     });
-    expect(result).toEqual({ finalMessage: "declined", steps: 2 });
+    expect(result).toEqual({ finalMessage: 'Cancelled — the user denied "Delete draft".', steps: 1 });
+    expect(chatCalls).toHaveLength(1);
     expect(actuatorCalls).toEqual([]);
-    const toolMessages = chatCalls[1].messages.filter((m: any) => m.role === "tool");
-    expect(toolMessages).toHaveLength(2);
-    expect(toolMessages[0].tool_call_id).toBe("a1");
-    expect(toolMessages[0].content).toContain("DENIED");
-    expect(toolMessages[1]).toEqual({
-      role: "tool",
-      tool_call_id: "a2",
-      content: "Skipped: an earlier approval request in this batch was denied.",
-    });
     expect(String(chatCalls[0].messages[0].content)).toMatch(/batch/i);
     expect(String(chatCalls[0].messages[0].content)).toMatch(/deterministic/i);
   });
@@ -444,12 +436,12 @@ describe("Agent safe batching", () => {
         throw new Error("approval UI failed");
       },
     });
-    expect(result.finalMessage).toBe("blocked");
+    expect(result).toEqual({
+      finalMessage: "Cancelled — approval failed; Delete draft was not performed.",
+      steps: 1,
+    });
+    expect(chatCalls).toHaveLength(1);
     expect(actuatorCalls).toEqual([]);
-    const toolMessages = chatCalls[1].messages.filter((m: any) => m.role === "tool");
-    expect(toolMessages).toHaveLength(2);
-    expect(toolMessages[0].content).toContain("approval UI failed");
-    expect(toolMessages[1].content).toContain("Skipped:");
   });
 
   test("approved request_approval lets later calls in the same batch run", async () => {
@@ -549,7 +541,9 @@ describe("Agent non-visual tool recapture skip", () => {
       }) as any,
       sleep: async () => {},
     });
-    const result = await agent.run("open example", new AbortController().signal, {});
+    const result = await agent.run("open example", new AbortController().signal, {
+      onRequestApproval: async () => true,
+    });
     expect(result.finalMessage).toBe("opened");
     expect(afterCalls).toBe(0);
     const toolMessages = chatCalls[1].messages.filter((m: any) => m.role === "tool");
@@ -640,6 +634,7 @@ describe("Agent safety gate", () => {
     expect(system).toContain("google-chrome-stable");
     expect(system).toMatch(/never launch chromium/i);
     expect(system).toMatch(/open_app[^\n]*(approv|confirm)/i);
+    expect(system).toContain("Mutating native tools (computer_press, browser_press, browser_open) are also gated by code");
   });
 
   test("explicit full access hides request_approval and instructs autonomous execution", async () => {
@@ -877,6 +872,59 @@ describe("Agent enforced approval gate", () => {
     expect(chatCalls).toBe(1);
     expect(result.steps).toBe(1);
     expect(result.finalMessage).toMatch(/Cancelled/);
+  });
+
+  test("native computer_press approval denial cancels the task and skips later calls", async () => {
+    const runCalls: unknown[][] = [];
+    const clicks: unknown[][] = [];
+    const batch = [
+      call("computer_press", { target: "Send" }, "a1"),
+      call("click", { x: 10, y: 10 }, "a2"),
+    ];
+    const responses: ChatResult[] = [
+      {
+        content: "",
+        toolCalls: batch,
+        finishReason: "tool_calls",
+        assistantMessage: { role: "assistant", content: null, tool_calls: batch },
+      },
+      toolResult(call("finish", { message: "should not run" }, "c3")),
+    ];
+    let chatCalls = 0;
+    const agent = new Agent({
+      config: defaultConfig(),
+      token: "t",
+      actuator: { click: async (...args: unknown[]) => clicks.push(args) } as unknown as Actuator,
+      run: (async (cmd: string, args: string[]) => {
+        if (cmd === "hyprctl") {
+          return {
+            code: 0,
+            stdout: JSON.stringify({ address: "0x1", class: "gedit", initialClass: "gedit", title: "Notes" }),
+            stderr: "",
+            timedOut: false,
+          };
+        }
+        runCalls.push([cmd, ...args]);
+        return { code: 0, stdout: "pressed", stderr: "", timedOut: false };
+      }) as any,
+      capture: async () => shot("data:image/jpeg;base64,A"),
+      captureAfterAction: async () => {
+        throw new Error("should not recapture after denial");
+      },
+      chat: (async () => {
+        chatCalls += 1;
+        return responses.shift();
+      }) as any,
+      sleep: async () => {},
+    });
+    const result = await agent.run("press send", new AbortController().signal, {
+      onRequestApproval: async () => false,
+    });
+    expect(runCalls).toEqual([]);
+    expect(clicks).toEqual([]);
+    expect(chatCalls).toBe(1);
+    expect(result.steps).toBe(1);
+    expect(result.finalMessage).toBe("Cancelled — the user denied pressing desktop control Send.");
   });
 });
 

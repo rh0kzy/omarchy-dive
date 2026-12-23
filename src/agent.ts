@@ -60,8 +60,12 @@ export interface AgentResult {
 }
 
 function systemPrompt(config: Config): string {
+  const nativeGate = config.nativeTools
+    ? " Mutating native tools (computer_press, browser_press, browser_open) are also gated by code: each asks the user to approve the exact action, so call them directly and wait for their result instead of calling request_approval first."
+    : "";
   const approvalLine = config.safety.requireConfirmation
-    ? "Before sending a message or email, deleting, paying, submitting an order/form, entering credentials, or doing anything irreversible, you MUST call request_approval with a short description of the action. If the user denies, the task is cancelled immediately and the action is not performed; never attempt to bypass a denial. When batching tools, put request_approval before the risky action; if it is denied, the remaining calls in that batch are skipped. The open_app tool is gated by code: every executable launch asks the user to approve the exact command line, so do not call request_approval before open_app — call open_app and wait for its result."
+    ? "Before sending a message or email, deleting, paying, submitting an order/form, entering credentials, or doing anything irreversible, you MUST call request_approval with a short description of the action. If the user denies, the task is cancelled immediately and the action is not performed; never attempt to bypass a denial. When batching tools, put request_approval before the risky action; if it is denied, the remaining calls in that batch are skipped. The open_app tool is gated by code: every executable launch asks the user to approve the exact command line, so do not call request_approval before open_app — call open_app and wait for its result." +
+      nativeGate
     : "You have full access and full permission to do everything the user asked, including sending messages or emails, deleting, paying, submitting forms, entering credentials, and any other action. Do not ask for confirmation or permission and never pause for approval; carry out every step autonomously until the task is complete.";
   return [
     "Your name is Omarchy Dive. You are a voice-controlled computer-use assistant on Omarchy Linux (Hyprland/Wayland). Always identify the assistant and project as Omarchy Dive.",

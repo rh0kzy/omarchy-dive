@@ -1,3 +1,4 @@
+import { displayText, displayToken } from "./approval-text";
 import { runCommand, type ExecResult, type RunCommand } from "./exec";
 import { findBlockedApp } from "./screen";
 
@@ -11,12 +12,28 @@ export const NATIVE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "browser_press",
 ]);
 
+export interface NativeApprovalOutcome {
+  approved: boolean;
+  failure?: "unavailable" | "denied" | "error";
+  errorMessage?: string;
+}
+
+export interface NativeToolResult {
+  output: string;
+  blocked?: boolean;
+  approvalDenied?: boolean;
+  cancelMessage?: string;
+}
+
 export interface NativeToolDeps {
   run?: RunCommand;
   blockedApps?: string[];
+  /** Required before mutating native tools run when the safety gate is enabled. */
+  approve?: (action: string, detail: string) => Promise<NativeApprovalOutcome>;
 }
 
 const TIMEOUT_MS = 20000;
+const MAX_APPROVAL_DETAIL = 2000;
 const MAX_OUTPUT = 20000;
 const MAX_ERROR_DETAIL = 4000;
 const COMPUTER_FALLBACK =
@@ -299,11 +316,67 @@ async function runNative(
   return "Done.";
 }
 
+
+function approvalToken(value: string, max = 180): string {
+  return displayToken(value.length > max ? value.slice(0, max) + "..." : value);
+}
+
+interface NativeApprovalRequest {
+  action: string;
+  detail: string;
+  subject: string;
+}
+
+async function approveNative(deps: NativeToolDeps, request: NativeApprovalRequest): Promise<NativeToolResult | null> {
+  if (!deps.approve) return null;
+  if (request.detail.length > MAX_APPROVAL_DETAIL) {
+    throw new Error("approval details too long to show (max 2000 characters)");
+  }
+  let outcome: NativeApprovalOutcome;
+  try {
+    outcome = await deps.approve(request.action, request.detail);
+  } catch (error) {
+    outcome = {
+      approved: false,
+      failure: "error",
+      errorMessage: error instanceof Error ? error.message : String(error),
+    };
+  }
+  if (outcome.approved === true) return null;
+  if (outcome.failure === "unavailable") {
+    return {
+      output: "DENIED: approval is unavailable; " + request.subject + " was not performed. The task was cancelled.",
+      blocked: true,
+      approvalDenied: true,
+      cancelMessage: "Cancelled — approval is unavailable; " + request.subject + " was not performed.",
+    };
+  }
+  if (outcome.failure === "error") {
+    return {
+      output:
+        "DENIED: approval failed (" +
+        displayText(outcome.errorMessage ?? "") +
+        "); " +
+        request.subject +
+        " was not performed. The task was cancelled.",
+      blocked: true,
+      approvalDenied: true,
+      cancelMessage: "Cancelled — approval failed; " + request.subject + " was not performed.",
+    };
+  }
+  return {
+    output: "DENIED: the user denied " + request.subject + "; it was not performed. The task was cancelled.",
+    blocked: true,
+    approvalDenied: true,
+    cancelMessage: "Cancelled — the user denied " + request.subject + ".",
+  };
+}
+
 export async function executeNativeTool(
   name: string,
   args: Record<string, unknown>,
   deps: NativeToolDeps = {},
-): Promise<string | null> {
+): Promise<NativeToolResult | null> {
   if (!NATIVE_TOOL_NAMES.has(name)) return null;
 
   if (name === "computer_controls") {
@@ -313,7 +386,7 @@ export async function executeNativeTool(
     const limit = optionalInt(args, "limit", 1, 6000);
     const scroll = boolArg(args, "scroll");
     const target = await resolveComputerTarget(deps, windowQuery);
-    if (target.error) return "Error: " + target.error;
+    if (target.error) return { output: "Error: " + target.error };
     const targetWindow = target.address ?? windowQuery;
     const cmd = ["agent", "computer", "controls", "--foreground"];
     if (targetWindow) cmd.push("--window", targetWindow);
@@ -321,19 +394,19 @@ export async function executeNativeTool(
     if (role) cmd.push("--role", role);
     if (limit !== undefined) cmd.push("--limit", String(limit));
     if (scroll) cmd.push("--scroll");
-    return runNative(deps, cmd, "computer controls", COMPUTER_FALLBACK);
+    return { output: await runNative(deps, cmd, "computer controls", COMPUTER_FALLBACK) };
   }
 
   if (name === "computer_read") {
     const windowQuery = windowArg(args);
     const limit = optionalInt(args, "limit", 1, 100000);
     const target = await resolveComputerTarget(deps, windowQuery);
-    if (target.error) return "Error: " + target.error;
+    if (target.error) return { output: "Error: " + target.error };
     const targetWindow = target.address ?? windowQuery;
     const cmd = ["agent", "computer", "read", "--foreground"];
     if (targetWindow) cmd.push("--window", targetWindow);
     if (limit !== undefined) cmd.push("--limit", String(limit));
-    return runNative(deps, cmd, "computer read", COMPUTER_FALLBACK);
+    return { output: await runNative(deps, cmd, "computer read", COMPUTER_FALLBACK) };
   }
 
   if (name === "computer_press") {
@@ -345,15 +418,27 @@ export async function executeNativeTool(
     const confirm = boolArg(args, "confirm");
     if (enter && (text === undefined || text.trim() === "")) throw new Error("enter requires text");
     const target = await resolveComputerTarget(deps, windowQuery);
-    if (target.error) return "Error: " + target.error;
+    if (target.error) return { output: "Error: " + target.error };
     const targetWindow = target.address ?? windowQuery;
+    const details = ["control " + displayToken(control)];
+    if (windowQuery) details.push("window " + displayToken(windowQuery));
+    if (role) details.push("role " + displayToken(role));
+    if (text !== undefined) details.push("text " + displayToken(text));
+    if (enter) details.push("press Enter");
+    if (confirm) details.push("confirm");
+    const denied = await approveNative(deps, {
+      action: "Press desktop control " + approvalToken(control),
+      detail: details.join("; "),
+      subject: "pressing desktop control " + approvalToken(control),
+    });
+    if (denied) return denied;
     const cmd = ["agent", "computer", "press", control, "--foreground"];
     if (targetWindow) cmd.push("--window", targetWindow);
     if (role) cmd.push("--role", role);
     if (text !== undefined) cmd.push("--text", text);
     if (enter) cmd.push("--enter");
     if (confirm) cmd.push("--confirm");
-    return runNative(deps, cmd, "computer press", COMPUTER_FALLBACK);
+    return { output: await runNative(deps, cmd, "computer press", COMPUTER_FALLBACK) };
   }
 
   if (name === "browser_open") {
@@ -366,9 +451,16 @@ export async function executeNativeTool(
     if (!isHttp && !isDomain) {
       throw new Error("url must use http:// or https:// (or a bare domain name)");
     }
+    const newTab = boolArg(args, "new_tab");
+    const denied = await approveNative(deps, {
+      action: "Open URL in Omarchy browser",
+      detail: "URL " + displayToken(rawUrl) + (newTab ? "; open in a new tab" : ""),
+      subject: "opening URL " + approvalToken(rawUrl),
+    });
+    if (denied) return denied;
     const cmd = ["agent", "browser", "open", rawUrl];
-    if (boolArg(args, "new_tab")) cmd.push("--new-tab");
-    return runNative(deps, cmd, "browser open", BROWSER_FALLBACK);
+    if (newTab) cmd.push("--new-tab");
+    return { output: await runNative(deps, cmd, "browser open", BROWSER_FALLBACK) };
   }
 
   if (name === "browser_controls") {
@@ -380,14 +472,14 @@ export async function executeNativeTool(
     if (find) cmd.push("--find", find);
     if (role) cmd.push("--role", role);
     if (limit !== undefined) cmd.push("--limit", String(limit));
-    return runNative(deps, cmd, "browser controls", BROWSER_FALLBACK);
+    return { output: await runNative(deps, cmd, "browser controls", BROWSER_FALLBACK) };
   }
 
   if (name === "browser_read") {
     const limit = optionalInt(args, "limit", 1, 100000);
     const cmd = ["agent", "browser", "read"];
     if (limit !== undefined) cmd.push("--limit", String(limit));
-    return runNative(deps, cmd, "browser read", BROWSER_FALLBACK);
+    return { output: await runNative(deps, cmd, "browser read", BROWSER_FALLBACK) };
   }
 
   // browser_press
@@ -397,10 +489,21 @@ export async function executeNativeTool(
   const enter = boolArg(args, "enter");
   const confirm = boolArg(args, "confirm");
   if (enter && (text === undefined || text.trim() === "")) throw new Error("enter requires text");
+  const details = ["control " + displayToken(target)];
+  if (role) details.push("role " + displayToken(role));
+  if (text !== undefined) details.push("text " + displayToken(text));
+  if (enter) details.push("press Enter");
+  if (confirm) details.push("confirm");
+  const denied = await approveNative(deps, {
+    action: "Press browser control " + approvalToken(target),
+    detail: details.join("; "),
+    subject: "pressing browser control " + approvalToken(target),
+  });
+  if (denied) return denied;
   const cmd = ["agent", "browser", "press", target];
   if (role) cmd.push("--role", role);
   if (text !== undefined) cmd.push("--text", text);
   if (enter) cmd.push("--enter");
   if (confirm) cmd.push("--confirm");
-  return runNative(deps, cmd, "browser press", BROWSER_FALLBACK);
+  return { output: await runNative(deps, cmd, "browser press", BROWSER_FALLBACK) };
 }

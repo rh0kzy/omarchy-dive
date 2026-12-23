@@ -1,4 +1,5 @@
 import { Actuator, MouseButton } from "./actuator";
+import { displayCommandLine, displayText, displayToken } from "./approval-text";
 import { ToolCall, ToolSchema } from "./chat";
 import type { RunCommand } from "./exec";
 import { executeNativeTool, NATIVE_TOOL_NAMES } from "./native-tools";
@@ -405,33 +406,6 @@ function layoutPoint(ctx: ToolContext, x: number, y: number): { x: number; y: nu
   return pixelToLayout(ctx.monitor, x, y);
 }
 
-function displayText(value: string): string {
-  let out = "";
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    out += code >= 0x20 && code <= 0x7e ? value[i] : "\\u" + code.toString(16).padStart(4, "0");
-  }
-  return out;
-}
-
-function displayToken(value: string): string {
-  if (/^[A-Za-z0-9_@%+=.,:/-]+$/.test(value)) return value;
-  let out = '"';
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    const char = value[i];
-    if (char === '"') out += '\\"';
-    else if (char === "\\") out += "\\\\";
-    else if (code >= 0x20 && code <= 0x7e) out += char;
-    else out += "\\u" + code.toString(16).padStart(4, "0");
-  }
-  return out + '"';
-}
-
-function displayCommandLine(command: string, args: string[]): string {
-  return [command, ...args].map(displayToken).join(" ");
-}
-
 type ApprovalOutcome =
   | { approved: true }
   | { approved: false; failure: "unavailable" | "denied" }
@@ -703,8 +677,24 @@ export async function executeToolCall(call: ToolCall, ctx: ToolContext): Promise
               finished: false,
             };
           }
-          const native = await executeNativeTool(name, args, { run: ctx.run, blockedApps: ctx.blockedApps });
-          if (native !== null) return { name, output: native, finished: false };
+          const native = await executeNativeTool(name, args, {
+            run: ctx.run,
+            blockedApps: ctx.blockedApps,
+            approve:
+              ctx.requireConfirmation !== false
+                ? (action, detail) => requireUserApproval(ctx, action, detail)
+                : undefined,
+          });
+          if (native !== null) {
+            return {
+              name,
+              output: native.output,
+              finished: false,
+              ...(native.blocked ? { blocked: true } : {}),
+              ...(native.approvalDenied ? { approvalDenied: true } : {}),
+              ...(native.cancelMessage ? { cancelMessage: native.cancelMessage } : {}),
+            };
+          }
         }
         return { name, output: "Error: unknown tool " + name, finished: false };
       }

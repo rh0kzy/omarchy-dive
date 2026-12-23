@@ -28,7 +28,7 @@ Give Omarchy Dive optional, fast tools over Omarchy's own agent interfaces so it
 
 - All desktop computer calls use `--foreground` (the person's real windows), never the isolated agent desktop.
 - Password-manager guard: when `safety.blockedApps` is non-empty, `computer_controls`/`computer_read`/`computer_press` refuse if the focused window (for no `window` query, checked via `hyprctl activewindow -j`) matches a blocked app; fails closed if active window cannot be verified. For explicit `window` query, refuse if the query matches a blocked app name.
-- `computer_press`/`browser_press` `confirm` option only passes `--confirm`; prompt keeps the existing approval policy (request_approval before risky actions).
+- `computer_press`/`browser_press` `confirm` passes `--confirm`, but every mutating native call (`computer_press`, `browser_press`, `browser_open`) is gated in code while `safety.requireConfirmation` is on: the user must approve the exact control, text and modifiers before anything runs; denial, unavailable UI or failure cancels the task. Read-only native tools never prompt. Approval text is rendered ASCII-only with `\uXXXX` escapes.
 - `*_read`/`*_controls` outputs truncated to 20k characters.
 
 ## Non-goals
